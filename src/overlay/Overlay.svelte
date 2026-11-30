@@ -62,6 +62,8 @@
   let hovered = $state(false);
   let askKeys = $state(["Ctrl", "Win", "Shift"]);
   let thread: HTMLElement | undefined = $state();
+  /** The thread is scrolled past its first line: its top edge fades instead of cutting text. */
+  let clipped = $state(false);
   const last = $derived(turns.at(-1));
   /** A research result: its card is headed as one, with the note glyph instead of the voice. */
   const research = $derived(!!last && (!!last.heading || !!last.offer?.action.startsWith("openNote:")));
@@ -82,7 +84,9 @@
     requestAnimationFrame(async () => {
       await tick();
       following = false;
-      thread?.scrollTo({ top: thread.scrollHeight });
+      if (!thread) return;
+      thread.scrollTo({ top: thread.scrollHeight });
+      clipped = thread.scrollTop > 1;
     });
   }
 
@@ -604,16 +608,18 @@
         {#if speaking}<button class="b slim" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
         <button class="b quiet" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
       </header>
-      <div class="thread" bind:this={thread}>
+      <div class="thread" class:clipped bind:this={thread} onscroll={() => (clipped = !!thread && thread.scrollTop > 1)}>
         {#each turns as t, i (i)}
           <article class="turn" class:past={i < turns.length - 1}>
             {#if t.q}<p class="q">{t.q}</p>{/if}
             {#if t.tools.length}
               <ul class="tools">
                 {#each t.tools as tool (tool.id)}
-                  <li class={tool.state}>
+                  <!-- A question the next turn answered is settled: it stops asking in amber. -->
+                  {@const asked = tool.state === "ask" && i < turns.length - 1}
+                  <li class={asked ? "asked" : tool.state}>
                     {#if tool.state === "running"}<span class="spin" aria-hidden="true"></span>{:else}{@html tool.state === "ok" ? icons.check : tool.state === "ask" ? icons.info : icons.alert}{/if}
-                    {tool.label}
+                    {asked ? "Asked first" : tool.label}
                   </li>
                 {/each}
               </ul>
@@ -2111,6 +2117,10 @@
     scrollbar-color: rgb(255 255 255 / 0.16) transparent;
     user-select: text;
   }
+  .thread.clipped {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
+    mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  }
   /* A ringing alarm's label is the card's headline, not a sentence. */
   .answer.alarm .thread {
     padding: 6px 14px 16px;
@@ -2203,6 +2213,9 @@
   .tools li.ask {
     color: var(--warn);
     box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.4);
+  }
+  .tools li.asked :global(svg) {
+    color: var(--text-3);
   }
   .spin {
     width: 10px;

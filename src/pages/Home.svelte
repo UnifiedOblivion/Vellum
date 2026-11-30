@@ -276,7 +276,7 @@
   </div>
 
   <!-- One telemetry strip: four figures between hairlines, each with its last fortnight in dots. -->
-  <dl class="telemetry folio">
+  <dl class="telemetry folio" data-tip-side="bottom">
     <div class="cell" title="Words this week" data-tip-desc="Total words dictated over the last 7 days. The dots are the last 14 days.">
       <dt>Words this week</dt>
       <dd class="num">{stats?.wordsWeek ? fmt(shown.week) : "0"}</dd>

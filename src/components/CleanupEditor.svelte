@@ -300,9 +300,10 @@
     align-items: center;
     gap: 8px;
   }
-  /* The long sample scrolls inside the sheet, so the controls under it keep their place. */
+  /* The long sample shows whole at the usual widths (up to nine lines, or a third of the window
+     on a short one) and scrolls inside the sheet past that, so the controls keep their place. */
   .proof-text.long {
-    max-height: calc(1.72 * 15.5px * 5);
+    max-height: max(calc(1.72 * 15.5px * 5), min(calc(1.72 * 15.5px * 9), 34vh));
     overflow-y: auto;
     overscroll-behavior: contain;
     padding-right: 6px;

@@ -336,7 +336,7 @@
   </header>
 
   <!-- ---------- body ---------- -->
-  <main class="tour-body">
+  <main class="tour-body" class:centred={step !== 0}>
     <div class="backdrop" class:welcome={step === 0} aria-hidden="true">
       {#if step === 0}
         <DotField variant="horizon" seed={7} crest={0.42} />
@@ -876,6 +876,25 @@
     overflow-x: hidden;
     /* Tight enough at 1120×740 that the shortcut steps fit without scrolling. */
     padding: clamp(16px, 3.4vh, 44px) clamp(24px, 5vw, 64px) clamp(20px, 3vh, 40px);
+  }
+  /* The steps after the welcome sit a little above the middle of a tall window instead of leaving
+     its lower third empty; two flexible spacers share the spare height (more of it below), and
+     both fall to nothing when a step needs the full height and scrolls. */
+  .tour-body.centred {
+    display: flex;
+    flex-direction: column;
+  }
+  .tour-body.centred::before,
+  .tour-body.centred::after {
+    content: "";
+    flex: 1 1 0;
+  }
+  .tour-body.centred::after {
+    flex-grow: 1.6;
+  }
+  .tour-body.centred .stage {
+    flex: none;
+    width: 100%;
   }
   .backdrop {
     position: absolute;

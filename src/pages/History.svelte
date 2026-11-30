@@ -1457,9 +1457,13 @@
     margin-top: 3px;
     font: 500 11px / 1.25 var(--face-ui);
     color: var(--text-3);
-    white-space: nowrap;
+    /* A long model name wraps to a second line rather than losing its end. */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .insp-foot {
     flex: none;

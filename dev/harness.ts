@@ -932,6 +932,20 @@ if (overlayMode) {
       await emit("vellum://assistant", { kind: "speaking", on: true });
       return;
     }
+    // ?overlay=confirmed: a held action, then the follow-up turn that confirms it.
+    if (overlayMode === "confirmed") {
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", question: "Move this to Friday at two.", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: "Calendar · 3 events", state: "ok" });
+      await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Waiting for confirmation", state: "ask" });
+      await emit("vellum://assistant", { kind: "delta", text: "Should I move “Design review” to Friday 4 December, 2:00 to 3:00 PM? 2 guests will get the update." });
+      await emit("vellum://assistant", { kind: "done" });
+      await emit("vellum://assistant", { kind: "start", question: "Yes, go ahead.", reminder: false, newThread: false });
+      await emit("vellum://assistant", { kind: "tool", id: "t3", label: "Event updated", state: "ok" });
+      await emit("vellum://assistant", { kind: "delta", text: "Done. Design review is now on Friday at 2:00 PM." });
+      await emit("vellum://assistant", { kind: "done" });
+      return;
+    }
     // ?overlay=idle: the pill at rest; &pill=ready shows it as the pointer comes near (click it
     // for the menu), &pill=answers opens the Answers widget (&read=1 opens the first answer in full).
     if (overlayMode === "idle") {

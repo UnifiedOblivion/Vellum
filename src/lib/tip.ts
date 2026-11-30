@@ -55,9 +55,15 @@ function place(el: HTMLElement) {
     bubble.style.left = `${Math.round(box.right + GAP + 4)}px`;
     return;
   }
-  let top = box.top - b.height - GAP;
-  bubble.dataset.side = "top";
-  if (top < EDGE) {
+  // A row marked data-tip-side="bottom" (the Home figures, under the try-it box) opens its tip
+  // below, so it covers nothing you're using; it flips above only when the window's edge is close.
+  const below = !!el.closest("[data-tip-side='bottom']");
+  let top = below ? box.bottom + GAP : box.top - b.height - GAP;
+  bubble.dataset.side = below ? "bottom" : "top";
+  if (below && top + b.height > window.innerHeight - EDGE) {
+    top = box.top - b.height - GAP;
+    bubble.dataset.side = "top";
+  } else if (!below && top < EDGE) {
     top = box.bottom + GAP;
     bubble.dataset.side = "bottom";
   }
