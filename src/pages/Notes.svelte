@@ -7,9 +7,10 @@
   import Keys from "../components/Keys.svelte";
   import Loader from "../components/Loader.svelte";
   import Segmented from "../components/Segmented.svelte";
-  import Confirm from "../components/Confirm.svelte";
   import PageActions from "../components/PageActions.svelte";
+  import DotField from "../components/DotField.svelte";
   import { toast } from "../lib/toast.svelte";
+  import { undoable, type Waiting } from "../lib/undo";
 
   /** A note to open, e.g. a research report from the overlay's Open report; `at` tells repeats apart. */
   let { open = null }: { open?: { id: number; at: number } | null } = $props();
@@ -27,7 +28,13 @@
   let body = $state("");
   let mode = $state<"read" | "write">("read");
   let saved = $state<"saved" | "saving" | "unsaved">("saved");
-  let confirmDelete = $state(false);
+  /** Notes deleted on screen and still waiting on their Undo: left out of every list until then. */
+  const hidden = new Set<number>();
+  /** Each waiting delete, so leaving the page can carry them out. */
+  const waiting = new Map<number, Waiting>();
+  /** The page has been left: a delete that ends after that changes nothing on it. */
+  let gone = false;
+  const shownOnly = (list: NoteHit[]) => (hidden.size ? list.filter((h) => !hidden.has(h.id)) : list);
   let titleEl = $state<HTMLInputElement>();
   let bodyEl = $state<HTMLTextAreaElement>();
   // Plain fields: the autosave's bookkeeping isn't drawn anywhere.
@@ -41,7 +48,7 @@
   const words = $derived(
     body
       .split("\n")
-      .map((l) => l.replace(/^\s*[-*•]\s+(\[[ xX]\]\s*)?/, ""))
+      .map((l) => l.replace(/^\s*[-*\u{2022}]\s+(\[[ xX]\]\s*)?/u, ""))
       .join(" ")
       .split(/\s+/)
       .filter((w) => /[\p{L}\p{N}]/u.test(w)).length,
@@ -61,17 +68,22 @@
     const q = query.trim();
     if (searchOnly && loaded && q) {
       const found = await api.notesList(q);
-      if (seq === hitsSeq) hits = found;
+      if (seq === hitsSeq) hits = shownOnly(found);
       return;
     }
     const tseq = ++totalSeq;
     const [all, found] = await Promise.all([api.notesList(""), q ? api.notesList(q) : Promise.resolve(null)]);
-    if (tseq === totalSeq) total = all.length;
-    if (seq === hitsSeq) hits = found ?? all;
+    if (tseq === totalSeq) total = shownOnly(all).length;
+    if (seq === hitsSeq) hits = shownOnly(found ?? all);
     loaded = true;
   }
 
   async function select(id: number) {
+    // A note deleted a moment ago and asked for again (the palette, a link, the assistant): the
+    // delete is taken back, which opens the note. Opening it with the delete still armed would
+    // let the timer remove the note from under its own editor.
+    const w = waiting.get(id);
+    if (w) return void w.undo();
     if (current?.id === id) return;
     // A note that didn't save stays open with its text, rather than being swapped out.
     if (!(await leave())) return;
@@ -99,7 +111,7 @@
   async function create() {
     if (!(await leave())) return;
     const n = await api.noteAdd("", "");
-    if (!n) return toast("Could not create note", "error");
+    if (!n) return toast("Could not create note. Try again.", "error");
     query = "";
     await refresh();
     current = n;
@@ -131,7 +143,7 @@
         dirty = true;
         saved = "unsaved";
       }
-      toast("Could not save note", "error");
+      toast("Could not save note. Try again.", "error");
       return false;
     }
     if (current?.id === id) {
@@ -152,7 +164,7 @@
   const flat = (b: string) =>
     b
       .split("\n")
-      .map((l) => l.trim().replace(/^[#>\-*•\s]+/, "").replace(/^\[[ xX]\]\s*/, ""))
+      .map((l) => l.trim().replace(/^[#>\-*\u{2022}\s]+/u, "").replace(/^\[[ xX]\]\s*/, ""))
       .filter(Boolean)
       .join(" · ")
       .replace(/\*\*|`/g, "")
@@ -173,20 +185,49 @@
     if (await api.copyText(text)) toast("Note copied");
   }
 
+  /** Deleting takes the note off the page and offers Undo; it is deleted for real only when the
+   *  Undo runs out (lib/undo.ts). What was typed is saved first, so Undo brings back the note
+   *  as it was a moment ago. */
   async function remove() {
     if (!current) return;
     const id = current.id;
-    const at = hits.findIndex((h) => h.id === id);
-    clearTimeout(saveTimer);
-    dirty = false;
-    await api.noteDelete(id);
-    current = null;
-    toast("Note deleted", "info");
-    await refresh();
-    // A search typed meanwhile can leave `hits` from before the delete: never pick the deleted note.
-    const left = hits.filter((h) => h.id !== id);
-    const next = left[Math.min(at, left.length - 1)];
-    if (next) select(next.id);
+    if (waiting.has(id)) return;
+    if (!(await flush())) return;
+    if (current?.id !== id || waiting.has(id)) return;
+    // The delete names the note by id and by when it was made, and removes only that note: one
+    // the assistant makes in the meantime is never taken for it.
+    const created = current.created;
+    /** Off the page, once Rust has the delete (or has carried it out itself). */
+    const leavePage = () => {
+      hidden.add(id);
+      const at = hits.findIndex((h) => h.id === id);
+      hits = hits.filter((h) => h.id !== id);
+      total = Math.max(0, total - 1);
+      if (current?.id !== id) return;
+      // A key pressed between the click and Rust's answer is not saved into the next note.
+      clearTimeout(saveTimer);
+      dirty = false;
+      current = null;
+      const next = hits[Math.min(at, hits.length - 1)];
+      if (next) void select(next.id);
+    };
+    const w = undoable("Note deleted", {
+      key: { kind: "note", id, created },
+      hide: leavePage,
+      restore: () => {
+        hidden.delete(id);
+        waiting.delete(id);
+        void refresh().then(() => select(id));
+      },
+      commit: async () => {
+        waiting.delete(id);
+        await api.noteDelete(id, created);
+        // Carried out before the note had left the page (Rust did it, on a way out).
+        if (!hidden.has(id) && !gone) leavePage();
+        hidden.delete(id);
+      },
+    });
+    waiting.set(id, w);
   }
 
   function search() {
@@ -293,10 +334,13 @@
       }
     });
     return () => {
+      gone = true;
       document.removeEventListener("visibilitychange", hide);
       off.then((f) => f());
       clearTimeout(searchTimer);
       leave();
+      // A delete still waiting on its Undo goes through: its toast outlives the page otherwise.
+      for (const w of [...waiting.values()]) void w.commit();
     };
   });
 
@@ -325,6 +369,8 @@
   <div class="loading" role="status"><Loader />Loading notes…</div>
 {:else if total === 0 && !current}
   <div class="void">
+    <!-- Nothing yet: the same quiet horizon as History's first run, low behind the way in. -->
+    <div class="void-field"><DotField variant="horizon" seed={11} crest={0.36} /></div>
     <div class="empty-studio">
       <span class="well-ico lg" aria-hidden="true"><Icon name="note" size={18} /></span>
       <h2>No notes yet</h2>
@@ -386,7 +432,7 @@
             </button>
           </li>
         {:else}
-          <li class="none">No notes match "{query.trim()}".</li>
+          <li class="none">No notes match “{query.trim()}”.</li>
         {/each}
       </ul>
       <p class="kept"><Icon name="lock" size={12} />Stored on this PC</p>
@@ -417,7 +463,7 @@
               aria-pressed={current.pinned}><Icon name="pin" size={15} /></button
             >
             <button class="btn sm quiet icon" onclick={copy} title="Copy note" data-tip-desc="Copy title and body as Markdown." aria-label="Copy note"><Icon name="copy" size={15} /></button>
-            <button class="btn sm quiet icon del" onclick={() => (confirmDelete = true)} title="Delete note" data-tip-desc="Delete this note after confirmation. The assistant will no longer have access to it." aria-label="Delete note"
+            <button class="btn sm quiet icon del" onclick={remove} title="Delete note" data-tip-desc="Delete this note from this PC. You can undo this for 6 seconds. The assistant will no longer have access to it." aria-label="Delete note"
               ><Icon name="trash" size={15} /></button
             >
           </span>
@@ -465,23 +511,26 @@
   </div>
 {/if}
 
-<Confirm
-  bind:open={confirmDelete}
-  title={`Delete ${current?.title ? `"${current.title}"` : "this note"}?`}
-  body="This permanently deletes the note from this PC. The assistant will no longer be able to read it."
-  confirm="Delete note"
-  onconfirm={remove}
-/>
-
 <style>
   /* ---- nothing yet: an open canvas in the middle of the workspace ---- */
   .void {
+    position: relative;
     min-height: calc(100vh - 44px);
     display: grid;
     place-items: center;
     padding: 24px;
+    overflow: hidden;
+  }
+  .void-field {
+    position: absolute;
+    inset: 62% 0 0;
+    opacity: 0.5;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 50%);
+    mask-image: linear-gradient(to bottom, transparent, #000 50%);
+    pointer-events: none;
   }
   .void .empty-studio {
+    position: relative;
     padding: 0 0 6vh;
     max-width: 640px;
   }

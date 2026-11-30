@@ -78,7 +78,20 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, due TEXT NOT NULL, text TEXT NOT NULL, timer INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'note', created TEXT NOT NULL, updated TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, sources TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS note_ids (k INTEGER PRIMARY KEY CHECK (k = 0), hi INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS notes_ids_ad AFTER DELETE ON notes BEGIN
+  INSERT OR REPLACE INTO note_ids (k, hi) VALUES (0, MAX(old.id, COALESCE((SELECT hi FROM note_ids WHERE k = 0), 0)));
+END;
 ";
+
+/// The id a new note takes: one above every note there is and every note there ever was.
+///
+/// `notes.id` is a plain rowid, and SQLite hands the highest deleted rowid out again. A delete
+/// that is waiting on its Undo names a note by id, so a reused id could send it to a note made
+/// since. `note_ids` keeps the highest id ever deleted (one row, kept by the trigger above), and
+/// every insert goes above it. This adds a table and a trigger to an existing `assistant.db`
+/// and changes nothing in `notes`, so an older Vellum still opens the file.
+const NEXT_NOTE_ID: &str = "(SELECT MAX(COALESCE((SELECT MAX(id) FROM notes), 0), COALESCE((SELECT hi FROM note_ids WHERE k = 0), 0)) + 1)";
 
 /// Full-text search over notes, kept in step with the table by triggers.
 const NOTES_FTS: &str = "
@@ -401,7 +414,7 @@ impl Recall {
         let at = now();
         let c = self.conn.lock();
         let _ = c.execute(
-            "INSERT INTO notes (title, body, kind, created, updated, sources) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            &format!("INSERT INTO notes (id, title, body, kind, created, updated, sources) VALUES ({NEXT_NOTE_ID}, ?1, ?2, ?3, ?4, ?4, ?5)"),
             params![title.trim(), body.trim_end(), kind, at, sources_json.trim()],
         );
         c.last_insert_rowid()
@@ -465,6 +478,13 @@ impl Recall {
 
     pub fn delete_note(&self, id: i64) -> bool {
         self.conn.lock().execute("DELETE FROM notes WHERE id = ?1", params![id]).map(|n| n > 0).unwrap_or(false)
+    }
+
+    /// Delete a note only if it is still the one made at `created`: the delete that waited on
+    /// an Undo. The stamp counts seconds, so it is a second check beside ids that are never
+    /// given out twice (`NEXT_NOTE_ID`).
+    pub fn delete_note_made(&self, id: i64, created: &str) -> bool {
+        self.conn.lock().execute("DELETE FROM notes WHERE id = ?1 AND created = ?2", params![id, created]).map(|n| n > 0).unwrap_or(false)
     }
 
     /// The note a spoken title means: an exact match (ignoring case and a trailing "note" or
@@ -798,6 +818,58 @@ mod tests {
         assert!(r.delete_note(g));
         assert!(r.note(g).is_none());
         assert!(r.notes("milk", 10).is_empty(), "deleted notes leave the index");
+    }
+
+    #[test]
+    fn a_note_id_is_never_given_out_twice() {
+        let r = Recall::memory();
+        let a = r.add_note("One", "", "note", "");
+        let b = r.add_note("Two", "", "note", "");
+        assert_eq!((a, b), (1, 2));
+        // The newest note goes: plain SQLite would hand its id to the next one.
+        assert!(r.delete_note(b));
+        let c = r.add_note("Three", "", "note", "");
+        assert_eq!(c, 3);
+        // An older one going does not pull the mark back down.
+        assert!(r.delete_note(a));
+        assert!(r.delete_note(c));
+        assert_eq!(r.add_note("Four", "", "note", ""), 4);
+        // With every note gone the count still carries on.
+        assert!(r.delete_note(4));
+        assert_eq!(r.add_note("Five", "", "note", ""), 5);
+        assert_eq!(r.notes("five", 10)[0].id, 5, "search follows the new id");
+    }
+
+    #[test]
+    fn a_waiting_delete_takes_only_the_note_it_was_shown_for() {
+        let r = Recall::memory();
+        let id = r.add_note("Shopping", "milk", "note", "");
+        r.conn.lock().execute("UPDATE notes SET created = '2026-11-01T09:00:00' WHERE id = ?1", [id]).unwrap();
+        assert!(!r.delete_note_made(id, "2026-11-02T09:00:00"));
+        assert!(r.note(id).is_some());
+        assert!(r.delete_note_made(id, "2026-11-01T09:00:00"));
+        assert!(r.note(id).is_none());
+        assert!(!r.delete_note_made(id, "2026-11-01T09:00:00"));
+    }
+
+    #[test]
+    fn an_old_database_takes_the_next_id_above_what_it_holds() {
+        // An assistant.db from before `note_ids`: three notes, the middle one already deleted.
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'note', created TEXT NOT NULL, updated TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, sources TEXT NOT NULL DEFAULT '');
+             INSERT INTO notes (id, title, created, updated) VALUES (1, 'a', '2026-01-01T00:00:00', '2026-01-01T00:00:00'), (3, 'c', '2026-01-01T00:00:00', '2026-01-01T00:00:00');",
+        )
+        .unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch(SCHEMA).unwrap(); // a second open changes nothing
+        migrate(&c).unwrap();
+        let fts = setup_fts(&c);
+        let r = Recall { conn: Mutex::new(c), fts };
+        assert_eq!(r.note(3).unwrap().title, "c", "the notes it held are as they were");
+        assert_eq!(r.add_note("d", "", "note", ""), 4);
+        assert!(r.delete_note(4));
+        assert_eq!(r.add_note("e", "", "note", ""), 5);
     }
 
     #[test]

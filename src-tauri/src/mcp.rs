@@ -553,11 +553,11 @@ async fn sign_in_flow(c: &Connector) -> Result<(), String> {
         }
         let opened =tokio::task::spawn_blocking(move || crate::tools::shell_open(&url)).await.unwrap_or(false);
         if !opened {
-            return Err("Could not open your browser.".to_string());
+            return Err("Could not open your browser. Check your default browser in Windows Settings.".to_string());
         }
         let (mut sock, back) = tokio::time::timeout(SIGN_IN_TIMEOUT, callback(listener, port))
             .await
-            .map_err(|_| "Sign-in timed out.".to_string())??;
+            .map_err(|_| "Sign-in timed out. Try signing in again.".to_string())??;
         let Some(back) = back else {
             reply(&mut sock, false).await;
             return Err("Sign-in was canceled or declined.".to_string());

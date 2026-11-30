@@ -12,6 +12,7 @@
   import Mark from "./components/Mark.svelte";
   import StatusDock from "./components/StatusDock.svelte";
   import Toaster from "./components/Toaster.svelte";
+  import CommandPalette from "./components/CommandPalette.svelte";
   import DotField from "./components/DotField.svelte";
   import { applyMotion, isCalm } from "./lib/motion";
   import { applyAccent } from "./lib/accent";
@@ -29,37 +30,46 @@
   import Tour from "./pages/Tour.svelte";
 
   type Route = "home" | "history" | "dictionary" | "styles" | "assistant" | "notes" | "connectors" | "shortcuts" | "settings";
-  type Area = "dictate" | "assist" | "system";
+  /** The rail's groups. The first is what you come back to every day and carries no label; the
+   *  last (how Vellum is set up) sits at the rail's foot, above the status dock. */
+  type Area = "daily" | "dictate" | "assist" | "setup";
   const nav: { id: Route; label: string; icon: IconName; area: Area; tip: string }[] = [
-    { id: "home", label: "Home", icon: "home", area: "dictate", tip: "Test dictation and check your words, pace, and OpenRouter credit." },
-    { id: "history", label: "History", icon: "history", area: "dictate", tip: "Review past dictations and cleanup changes. Copy, retry, or delete entries." },
-    { id: "dictionary", label: "Dictionary", icon: "book", area: "dictate", tip: "Custom spellings Vellum should keep and spoken triggers for text snippets." },
+    { id: "home", label: "Home", icon: "home", area: "daily", tip: "Test dictation and check your words, pace, and OpenRouter credit." },
+    { id: "history", label: "History", icon: "history", area: "daily", tip: "Review past dictations and cleanup changes. Copy, retry, or delete entries." },
+    { id: "notes", label: "Notes", icon: "note", area: "daily", tip: "View notes you dictated or created with the assistant, plus research reports." },
     { id: "styles", label: "Styles", icon: "quill", area: "dictate", tip: "Set your default cleanup level and create per-app styles." },
+    { id: "dictionary", label: "Dictionary", icon: "book", area: "dictate", tip: "Custom spellings Vellum should keep and spoken triggers for text snippets." },
     { id: "assistant", label: "Assistant", icon: "spark", area: "assist", tip: "Configure the assistant voice, reminders, research, and PC permissions." },
-    { id: "notes", label: "Notes", icon: "note", area: "assist", tip: "View notes you dictated or created with the assistant, plus research reports." },
-    { id: "connectors", label: "Connectors", icon: "plug", area: "assist", tip: "Connect external services the assistant can use, such as Notion or GitHub." },
-    { id: "shortcuts", label: "Shortcuts", icon: "keyboard", area: "system", tip: "View and customize every Vellum shortcut on an interactive keyboard." },
-    { id: "settings", label: "Settings", icon: "gear", area: "system", tip: "Manage your account, models, microphone, text insertion, calendar, and privacy." },
+    { id: "connectors", label: "Connectors", icon: "plug", area: "assist", tip: "Connect external services the assistant can use, such as Notion or GitHub, and your calendar." },
+    { id: "shortcuts", label: "Shortcuts", icon: "keyboard", area: "setup", tip: "View and customize every Vellum shortcut on an interactive keyboard." },
+    { id: "settings", label: "Settings", icon: "gear", area: "setup", tip: "Manage your account, models, microphone, typing, appearance, and privacy." },
   ];
   const groups: { area: Area; label: string }[] = [
+    { area: "daily", label: "" },
     { area: "dictate", label: "Dictation" },
     { area: "assist", label: "Assistant" },
-    { area: "system", label: "System" },
+    { area: "setup", label: "" },
   ];
   /** Overview and list pages take the wider column; forms and settings read at a narrower one. */
-  const WIDE = new Set<Route>(["home", "history", "styles", "shortcuts", "connectors", "notes"]);
+  const WIDE = new Set<Route>(["home", "styles", "shortcuts", "connectors", "notes"]);
   /** Split workspaces fill the area under the top bar edge to edge and lay out their own panes. */
-  const FULL = new Set<Route>(["notes", "settings"]);
+  const FULL = new Set<Route>(["home", "history", "notes", "settings"]);
   /** Whether the welcome tour is open again from Settings (it is also shown until onboarded). */
   let touring = $state(false);
-  // Settings sub-sections reachable from the overlay ("openAccount" etc.)
-  const settingsSections = ["account", "models", "audio", "insertion", "calendar", "privacy", "general", "about"];
+  // Settings sub-sections reachable from the overlay ("openAccount" etc.). "general" is the old
+  // name of what is now Appearance and Startup; Settings still answers to it.
+  const settingsSections = ["account", "models", "audio", "insertion", "privacy", "general", "appearance", "startup", "about"];
 
   let route = $state<Route>("home");
   let section = $state<string | null>(null);
   let sectionAt = $state(0);
   /** A note to open on the Notes page ("notes:12" from a research card's Open report). */
   let noteTarget = $state<{ id: number; at: number } | null>(null);
+  /** A dictation to open on the History page, with the search that found it (the palette). */
+  let historyTarget = $state<{ id: number; query: string; at: number } | null>(null);
+  /** A setting to point at once its section is showing (the palette, by the row's label). */
+  let settingTarget = $state<{ label: string; at: number } | null>(null);
+  let paletteOpen = $state(false);
   let hasKey = $state(true);
   let paused = $state(false);
   /** What the dictation engine is doing right now, mirrored from the overlay's events. */
@@ -83,10 +93,19 @@
     } else {
       noteTarget = null;
     }
+    // A dictation or a setting asked for by name is shown once. Any later move, back to the
+    // same page included, starts clean: no old search run again, no row scrolled to and focused.
+    historyTarget = null;
+    settingTarget = null;
     if (settingsSections.includes(target)) {
       route = "settings";
       section = target;
       // Asking for the section already shown still scrolls to it.
+      sectionAt = Date.now();
+    } else if (target === "calendar") {
+      // The calendar moved from Settings to Connectors; "Settings → Calendar" links still land on it.
+      route = "connectors";
+      section = "calendar";
       sectionAt = Date.now();
     } else if (nav.some((n) => n.id === target)) {
       route = target as Route;
@@ -98,7 +117,16 @@
   }
 
   const current = $derived(nav.find((n) => n.id === route) ?? nav[0]);
-  const areaLabel = $derived(groups.find((g) => g.area === current.area)?.label ?? "");
+  /** From the palette: a dictation opens in History with the search that found it. */
+  function openEntry(id: number, query: string) {
+    go("history");
+    historyTarget = { id, query, at: Date.now() };
+  }
+  /** From the palette or Settings' own search: a setting's section, with the row pointed at. */
+  function openSetting(sectionId: string, label: string) {
+    go(sectionId);
+    settingTarget = { label, at: Date.now() };
+  }
   // The selection sliver slides to the active row; measured, so group heads and scaling stay exact.
   let navEl = $state<HTMLElement>();
   let indY = $state(0);
@@ -236,7 +264,17 @@
    *  voice list), as it would in any list: the top bar's field first, else the first one showing
    *  on the page. A page without one, the tour and an open dialog leave the key alone. */
   function findKey(e: KeyboardEvent) {
-    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.key.toLowerCase() !== "f") return;
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+    // Ctrl+K opens the command palette from anywhere in this window (and closes it again). The
+    // tour and the launch intro have no pages to go to; another open dialog keeps the key.
+    if (e.key.toLowerCase() === "k") {
+      if (!store.settings?.onboarded || touring || intro) return;
+      if (!paletteOpen && document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+      return;
+    }
+    if (e.key.toLowerCase() !== "f") return;
     // An open dialog or menu keeps the key: moving focus out of a menu would strand it open.
     if (document.querySelector('dialog[open], [role="menu"]')) return;
     const field = [...document.querySelectorAll<HTMLInputElement>('.main input[type="search"]')].find((el) => el.offsetParent !== null && !el.disabled);
@@ -267,8 +305,8 @@
           <span class="plate" class:ready={indReady} aria-hidden="true"></span>
           <span class="ind" class:ready={indReady} aria-hidden="true"></span>
           {#each groups as g (g.area)}
-            <div class="group">
-              <span class="group-head">{g.label}</span>
+            <div class="group {g.area}">
+              {#if g.label}<span class="group-head">{g.label}</span>{/if}
               {#each nav.filter((n) => n.area === g.area) as n (n.id)}
                 <button
                   class="nav"
@@ -324,24 +362,25 @@
         </div>
       </aside>
       <div class="main">
-        <TitleBar area={areaLabel} page={current.label} />
+        <TitleBar page={current.label} onpalette={() => (paletteOpen = true)} />
         <main class="page" id="page">
           {#key route}
             <div class="page-inner" class:wide={WIDE.has(route)} class:full={FULL.has(route)}>
-              {#if route === "home"}<Home onnavigate={go} {hasKey} />
-              {:else if route === "history"}<History />
+              {#if route === "home"}<Home onnavigate={go} onentry={(id) => openEntry(id, "")} {hasKey} />
+              {:else if route === "history"}<History open={historyTarget} />
               {:else if route === "dictionary"}<Dictionary />
               {:else if route === "styles"}<Styles />
               {:else if route === "assistant"}<Assistant />
               {:else if route === "notes"}<Notes open={noteTarget} />
-              {:else if route === "connectors"}<Connectors />
+              {:else if route === "connectors"}<Connectors {section} at={sectionAt} />
               {:else if route === "shortcuts"}<Shortcuts />
-              {:else}<Settings {section} at={sectionAt} onkeychange={keyChanged} />{/if}
+              {:else}<Settings {section} at={sectionAt} find={settingTarget} onkeychange={keyChanged} />{/if}
             </div>
           {/key}
         </main>
       </div>
     </div>
+    <CommandPalette bind:open={paletteOpen} {paused} onnavigate={go} onentry={openEntry} onsetting={openSetting} onpause={togglePause} />
   {/if}
   <Toaster />
 {/if}
@@ -402,6 +441,7 @@
     text-box: trim-both cap alphabetic;
   }
   nav {
+    flex: 1;
     display: flex;
     flex-direction: column;
     position: relative;
@@ -410,11 +450,20 @@
     padding-bottom: 8px;
   }
   .group {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 1px;
   }
-  /* Three groups, told apart by a plain label and the space above it. */
+  /* The everyday pages come first, bare. Dictation and Assistant are told apart by a plain label
+     and the space above it. Shortcuts and Settings sit at the rail's foot, just above the dock. */
+  .group.daily {
+    padding-top: 6px;
+  }
+  .group.setup {
+    margin-top: auto;
+    padding-top: 16px;
+  }
   .group-head {
     padding: 16px 10px 5px;
     color: var(--text-3);
@@ -425,9 +474,6 @@
   .group-head {
     position: relative;
     z-index: 1;
-  }
-  .group:first-of-type .group-head {
-    padding-top: 10px;
   }
   /* Flat rows: no borders, gradients, shadows or icon boxes; light alone says hover and here.
      The one moving part is the WinUI selection sliver, 2px of pearl that slides to the row
@@ -639,18 +685,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* The workspace: ink, with one faint overhead light from the top right behind the top bar and
+     the page alike. Static paint; nothing here moves. */
   .main {
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 0;
+    background: var(--ground-light), var(--bg-canvas);
   }
-  /* The workspace: flat matte canvas, no wash. Light appears only where something is live. */
   .page {
     flex: 1;
     overflow-y: auto;
     scrollbar-gutter: stable;
-    background: var(--bg-canvas);
   }
   .page-inner {
     max-width: calc(820px + 64px);

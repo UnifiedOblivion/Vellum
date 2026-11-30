@@ -6,19 +6,19 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting a bug. For security vulnerabilities, please follow `SECURITY.md` and use private reporting instead of opening a public issue.
+        Thanks for reporting a bug. For security vulnerabilities, follow `SECURITY.md` and use private reporting instead of opening a public issue.
   - type: textarea
     id: summary
     attributes:
       label: What happened?
-      description: A clear, concise description of the bug.
+      description: Briefly describe what went wrong.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Exact steps to reproduce the behavior.
+      description: Exact steps to trigger the issue.
       placeholder: |
         1. Hold Ctrl+Win in ...
         2. Speak ...
@@ -37,13 +37,13 @@ body:
     attributes:
       label: Area
       options:
-        - Dictation & audio capture
+        - Dictation & microphone
         - Cleanup, styles & dictionary
         - Text insertion & clipboard
+        - History, notes & command palette
         - Assistant & tools
-        - Calendar, notes & reminders
-        - MCP connectors
-        - Shortcuts & overlay
+        - Connectors & calendar
+        - Shortcuts & overlay pill
         - Settings & UI
         - Build, installation & updates
     validations:
@@ -53,7 +53,7 @@ body:
     attributes:
       label: Environment
       description: Windows 11 version/build and Vellum version or commit SHA.
-      placeholder: "Windows 11 24H2 (build 26100), Vellum 0.1.0 / main"
+      placeholder: "Windows 11 24H2 (build 26100), Vellum 0.2.0 / main"
     validations:
       required: true
   - type: textarea

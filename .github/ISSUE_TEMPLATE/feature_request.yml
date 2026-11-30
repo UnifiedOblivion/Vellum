@@ -22,12 +22,12 @@ body:
     attributes:
       label: Area
       options:
-        - Dictation & audio
+        - Dictation & microphone
         - Cleanup, styles & dictionary
+        - History, notes & command palette
         - Assistant & tools
-        - Calendar, notes & reminders
-        - MCP connectors
-        - Shortcuts & overlay
+        - Connectors & calendar
+        - Shortcuts & overlay pill
         - Accessibility
         - Other
     validations:

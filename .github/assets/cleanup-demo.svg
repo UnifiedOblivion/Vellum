@@ -26,7 +26,11 @@
       .c-v0 { opacity: 1; }
     }
   </style>
-  <rect width="960" height="388" rx="18" fill="#08080a"/>
+  <defs>
+    <radialGradient id="c-light" gradientUnits="userSpaceOnUse" cx="640" cy="-40" r="620" gradientTransform="translate(640 -40) scale(1 0.62) translate(-640 40)"><stop offset="0" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="960" height="388" rx="18" fill="#060607"/>
+  <rect width="960" height="388" rx="18" fill="url(#c-light)"/>
   <rect x="0.5" y="0.5" width="959" height="387" rx="17.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>
 
   <!-- Original / Changes / Final text -->
@@ -43,7 +47,7 @@
   </g>
   <!-- tallies -->
   <g class="c-ui" font-size="17" font-weight="500">
-    <text x="904" y="70" text-anchor="end" fill="#a6a6ae"><tspan fill="#f0717c" font-weight="700">6</tspan> removed<tspan dx="18" fill="#b4a7ff" font-weight="700">2</tspan> rewritten</text>
+    <text x="904" y="70" text-anchor="end" fill="#a6a6ae"><tspan fill="#f0717c" font-weight="700">− 6</tspan> removed<tspan dx="18" fill="#b4a7ff" font-weight="700">⇄ 2</tspan> rewritten</text>
   </g>
 
   <g stroke="#fff" stroke-opacity="0.05"><path d="M56 172.5H904M56 232.5H904M56 292.5H904"/></g>

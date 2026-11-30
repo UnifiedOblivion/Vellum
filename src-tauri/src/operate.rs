@@ -862,6 +862,9 @@ fn mouse(flags: MOUSE_EVENT_FLAGS, data: i32) -> INPUT {
 }
 
 fn click_at(x: i32, y: i32, t: &Target) -> Result<(), String> {
+    if !crate::sandbox::keys() {
+        return Err(crate::sandbox::NO_INPUT.into());
+    }
     hit_ok(x, y, t)?;
     unsafe {
         SetCursorPos(x, y).map_err(|e| format!("could not move the pointer: {e}"))?;
@@ -884,6 +887,9 @@ fn kb(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 }
 
 fn send_combo(c: &Combo) -> bool {
+    if !crate::sandbox::keys() {
+        return false;
+    }
     let mut seq: Vec<INPUT> = c.mods.iter().map(|m| kb(*m, false)).collect();
     seq.push(kb(c.key, false));
     seq.push(kb(c.key, true));
@@ -1022,7 +1028,23 @@ fn value_now(el: &IUIAutomationElement) -> Option<String> {
     unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok().map(|b| b.to_string()) }
 }
 
+/// Whether this build may act on other apps at all. A sandbox build may not (unless its
+/// dev-only switch is on): UI Automation presses buttons and sets text without any keyboard or
+/// mouse input, so the guards on `click_at` and `send_combo` alone do not hold it back.
+fn gate(may_act: bool) -> Result<(), String> {
+    if may_act {
+        Ok(())
+    } else {
+        Err(crate::sandbox::NO_INPUT.into())
+    }
+}
+
+fn allowed() -> Result<(), String> {
+    gate(crate::sandbox::keys())
+}
+
 fn do_click(u: &Uia, i: usize, e: &Elem, t: &Target) -> Result<String, String> {
+    allowed()?;
     let el = u.els.get(i).ok_or("that control is gone")?;
     if !e.enabled {
         return Err(format!("{} is disabled", quoted(e)));
@@ -1076,6 +1098,7 @@ fn do_click(u: &Uia, i: usize, e: &Elem, t: &Target) -> Result<String, String> {
 }
 
 fn do_type(u: &Uia, i: Option<usize>, text: &str, clear: bool, t: &Target) -> Result<String, String> {
+    allowed()?;
     let el = match i {
         Some(i) => u.els.get(i).cloned().ok_or("that control is gone")?,
         None => unsafe { u.a.GetFocusedElement() }.map_err(|_| "nothing has the keyboard focus; pick a field by id")?,
@@ -1119,6 +1142,7 @@ fn do_type(u: &Uia, i: Option<usize>, text: &str, clear: bool, t: &Target) -> Re
 }
 
 fn do_key(c: &Combo, t: &Target) -> Result<String, String> {
+    allowed()?;
     if !bring(t) {
         return Err(format!("{} would not come to the front, so the keys were not sent", t.label));
     }
@@ -1133,6 +1157,7 @@ fn do_key(c: &Combo, t: &Target) -> Result<String, String> {
 }
 
 fn do_scroll(u: &Uia, i: Option<usize>, dir: Dir, amount: u32, rect: (i32, i32, i32, i32), t: &Target) -> Result<String, String> {
+    allowed()?;
     let word = format!("{dir:?}").to_lowercase();
     unsafe {
         let start = match i.and_then(|i| u.els.get(i)) {
@@ -1335,6 +1360,10 @@ fn done_so_far(run: &Run) -> String {
 
 /// operate_app: start a run, or carry on with the one that asked for the user's yes.
 pub async fn run(cx: &Ctx<'_>, args: &Value, user_hwnd: isize) -> ToolOutput {
+    // Before anything is read, brought forward or pressed.
+    if let Err(e) = allowed() {
+        return ToolOutput::fail(e);
+    }
     let app = tools::arg(args, "app");
     let task = tools::arg(args, "task");
     if task.is_empty() {
@@ -1650,6 +1679,36 @@ mod tests {
 
     fn el(kind: &'static str, name: &str, rect: (i32, i32, i32, i32)) -> Elem {
         Elem { kind, name: name.into(), enabled: true, rect, ..Default::default() }
+    }
+
+    #[test]
+    fn a_sandbox_build_operates_no_other_app() {
+        assert_eq!(gate(false), Err(crate::sandbox::NO_INPUT.to_string()));
+        assert_eq!(gate(true), Ok(()));
+        // The build decides: a sandbox build is shut unless its dev-only switch is on, and the
+        // released app is always open.
+        assert_eq!(allowed().is_ok(), crate::sandbox::keys());
+        if !crate::sandbox::ON {
+            assert!(allowed().is_ok());
+        } else if std::env::var("VELLUM_SANDBOX_HOTKEYS").is_err() {
+            assert_eq!(allowed(), Err(crate::sandbox::NO_INPUT.to_string()));
+        }
+    }
+
+    /// The finding this guards against: UI Automation acted (Invoke, Toggle, Select, SetValue,
+    /// Scroll) before the build was asked. Every way into an action asks first.
+    #[test]
+    fn every_action_asks_the_gate_before_anything_else() {
+        let src = include_str!("operate.rs");
+        let first_statement = |sig: &str| {
+            let at = src.find(sig).unwrap_or_else(|| panic!("{sig} is gone"));
+            // The signature is one line; the body starts on the next.
+            src[at..].lines().skip(1).map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap_or("").to_string()
+        };
+        for f in ["fn do_click(", "fn do_type(", "fn do_key(", "fn do_scroll("] {
+            assert_eq!(first_statement(f), "allowed()?;", "{f}");
+        }
+        assert_eq!(first_statement("pub async fn run("), "if let Err(e) = allowed() {");
     }
 
     #[test]

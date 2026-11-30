@@ -96,7 +96,7 @@
     height: 26px;
     padding: 0;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--r-soft);
     background: var(--c);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.28),
@@ -114,21 +114,26 @@
       0 0 0 2px var(--bg-folio),
       0 0 0 4px var(--primary-bg);
   }
+  /* The focus ring follows the swatch's own corners, a step further out. */
   .sw:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 3px;
+    border-radius: var(--r-soft);
   }
-  /* Custom: the hue track's own colours bent into a wheel (blue, violet, pink, orange, amber: no
-     green or teal, so the track's two ends meet in a seam at the top) until a custom hue is set,
-     then that colour inside the wheel rim. */
+  /* Custom: the hue track's own colours swept round the tile (blue, violet, pink, orange, amber:
+     no green or teal, so the track's two ends meet in a seam at the top) until a custom hue is
+     set, then that colour as a smaller tile inside the swept rim. */
   .sw.custom {
     --wheel: conic-gradient(#3b8ff4, #6f84f6, #8b7af0, #b56fd8, #d55da7, #e2646c, #e36d11, #d2901a);
     background: var(--wheel);
   }
-  .sw.custom[style*="--c"] {
-    background:
-      radial-gradient(circle, var(--c) 0 6px, transparent 6.5px),
-      var(--wheel);
+  .sw.custom[style*="--c"]::after {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border-radius: var(--r-soft-sm);
+    background: var(--c);
+    box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25);
   }
   .hue {
     appearance: none;
@@ -141,7 +146,7 @@
   }
   .hue::-webkit-slider-runnable-track {
     height: 10px;
-    border-radius: 5px;
+    border-radius: var(--r-soft-md);
     background: var(--track);
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.12),
@@ -152,7 +157,7 @@
     width: 18px;
     height: 18px;
     margin-top: -4px;
-    border-radius: 50%;
+    border-radius: var(--r-soft);
     background: var(--c);
     border: 3px solid #fff;
     box-shadow: 0 2px 6px rgb(0 0 0 / 0.6);

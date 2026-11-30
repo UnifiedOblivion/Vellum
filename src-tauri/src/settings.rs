@@ -528,7 +528,7 @@ impl Settings {
 }
 
 pub fn data_dir() -> PathBuf {
-    let dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Vellum");
+    let dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join(crate::sandbox::data_folder());
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

@@ -33,15 +33,11 @@
     onpick?: (id: ActionId) => void;
   } = $props();
 
-  // The caps stay pearl and graphite; a shortcut's hue appears only as a 1px rim round its keys
-  // when it is the one in focus, and as the corner mark on a key another shortcut shares.
-  const RGB: Record<Tone, string> = {
-    dictate: "var(--hue-dictate-rgb)",
-    handsfree: "var(--hue-handsfree-rgb)",
-    edit: "var(--hue-edit-rgb)",
-    ask: "var(--hue-ask-rgb)",
-    paste: "var(--hue-paste-rgb)",
-  };
+  // The caps stay pearl and graphite, and so do their rims and corner marks: the shortcuts are
+  // told apart by the mark's shape, not by a hue. Only recording a new chord takes the main
+  // colour, because that is live.
+  const PEARL = "var(--text-rgb)";
+  const LIVE = "var(--live-rgb)";
 
   /** Which actions use each key name. */
   const owners = $derived.by(() => {
@@ -60,17 +56,17 @@
   function state(name: string | null) {
     if (!name) return { cls: "", rgb: "", tip: "", pips: [] as Tone[] };
     const list = owners.get(name) ?? [];
-    if (capB && held.includes(name)) return { cls: conflict ? "held conflict" : "held", rgb: conflict ? "var(--danger-rgb)" : RGB[capB.tone], tip: "", pips: [] };
+    if (capB && held.includes(name)) return { cls: conflict ? "held conflict" : "held", rgb: conflict ? "var(--danger-rgb)" : LIVE, tip: "", pips: [] };
     const mine = focusB && list.find((b) => b.id === focusB.id);
     const pips = list.filter((b) => b !== mine).map((b) => b.tone);
     const tip = list.length ? `Used by ${list.map((b) => b.label).join(", ")}` : "";
-    if (mine && !capB) return { cls: "bound", rgb: RGB[mine.tone], tip, pips };
-    if (list.length) return { cls: "soft", rgb: RGB[list[0].tone], tip, pips: pips.slice(1) };
+    if (mine && !capB) return { cls: "bound", rgb: PEARL, tip, pips };
+    if (list.length) return { cls: "soft", rgb: PEARL, tip, pips: pips.slice(1) };
     return { cls: "", rgb: "", tip, pips: [] };
   }
 </script>
 
-<div class="kb {size}" class:capturing={!!capB} style:--cap-rgb={capB ? RGB[capB.tone] : undefined}>
+<div class="kb {size}" class:capturing={!!capB} style:--cap-rgb={capB ? LIVE : undefined}>
   <div class="deck">
     {#each ROWS as row, r (r)}
       <div class="kb-row" class:frow={r === 0}>
@@ -113,7 +109,7 @@
                 {/if}
                 {#if st.pips.length}
                   <!-- One mark for "another shortcut uses this key too"; the tooltip names them. -->
-                  <span class="pips" aria-hidden="true"><i class={st.pips[0]} style:--p-rgb={RGB[st.pips[0]]}></i></span>
+                  <span class="pips" aria-hidden="true"><i class={st.pips[0]} style:--p-rgb={PEARL}></i></span>
                 {/if}
               </button>
             {/key}
@@ -315,9 +311,10 @@
     display: flex;
     gap: 2px;
   }
-  /* The corner mark: a crisp chip in the other shortcut's hue. On a pearl key it gets a dark
-     hairline so a pale hue still reads. The two shortcuts without a hue of their own are told
-     apart by the mark's shape as well: hands-free is an open ring, paste last a short bar. */
+  /* The corner mark: a crisp pearl chip for the other shortcut that uses this key. On a pearl key
+     it gets a dark hairline so it still reads. The five shortcuts are told apart by the mark's
+     shape: dictate a square, hands-free an open square, edit a diamond, ask an upright bar,
+     paste last a flat bar. */
   .pips i {
     box-sizing: border-box;
     width: 4px;
@@ -329,7 +326,7 @@
     width: 5px;
     height: 5px;
     border: 1px solid rgb(var(--p-rgb));
-    border-radius: 50%;
+    border-radius: 1px;
     background: transparent;
   }
   .pips i.paste {
@@ -337,10 +334,19 @@
     height: 2px;
     margin-top: 1px;
   }
+  .pips i.edit {
+    transform: rotate(45deg);
+    border-radius: 0.5px;
+  }
+  .pips i.ask {
+    width: 2px;
+    height: 6px;
+    margin-top: -1px;
+  }
   .cap.bound .pips i {
     box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45);
   }
-  /* An open ring has no fill to outline: on a pearl key it is drawn in ink instead. */
+  /* An open square has no fill to outline: on a pearl key it is drawn in ink instead. */
   .cap.bound .pips i.handsfree {
     border-color: rgb(0 0 0 / 0.62);
     box-shadow: none;
@@ -360,11 +366,15 @@
   .compact .pips i.handsfree {
     width: 4.5px;
     height: 4.5px;
-    border-radius: 50%;
+    border-radius: 1px;
   }
   .compact .pips i.paste {
     width: 5px;
     height: 2px;
+  }
+  .compact .pips i.ask {
+    width: 2px;
+    height: 5px;
   }
   .compact .cap:has(.pips) .lg-label {
     transform: translateY(2px);
@@ -378,7 +388,7 @@
     gap: 6px;
     height: 26px;
     padding: 0 6px 0 10px;
-    border-radius: 13px;
+    border-radius: var(--r-md);
     background: var(--bg-menu);
     border: 1px solid rgb(255 255 255 / 0.1);
     box-shadow: var(--bevel-top), var(--shadow-menu);

@@ -83,7 +83,7 @@
   }
   function skip() {
     if (capture.action) capture.cancel();
-    if (!replay) toast("Tour skipped. You can replay it anytime in Settings › General.", "info", 4200);
+    if (!replay) toast("Tour skipped. You can replay it anytime in Settings › Startup.", "info", 4200);
     onfinish();
   }
 
@@ -178,7 +178,7 @@
       id: "pc",
       icon: "window",
       name: "Your PC and apps",
-      line: "Settings, apps and windows; asks first before anything risky",
+      line: "Settings, apps, and windows; confirms before risky actions",
       said: "Turn on dark mode and open Spotify.",
       chip: "Windows settings · apps",
       answer: "Dark mode is on.",
@@ -323,7 +323,7 @@
       >
     </div>
     <div class="right">
-      <button class="btn sm quiet skip" onclick={skip} title={replay ? "Close the tour" : "Skip the tour"} data-tip-desc={replay ? undefined : "You can replay it later from Settings › General."}>
+      <button class="btn sm quiet skip" onclick={skip} title={replay ? "Close the tour" : "Skip the tour"} data-tip-desc={replay ? undefined : "Replay it anytime in Settings › Startup."}>
         {replay ? "Close tour" : "Skip tour"}
       </button>
       <span class="divider" aria-hidden="true"></span>
@@ -495,7 +495,7 @@
         {:else if cur.id === "abilities"}
           <div class="head">
             <h1 id="tour-h" class="h-tour">An assistant that <span class="soft">works across Windows.</span></h1>
-            <p class="lede">Hold <Keys keys={s.askHotkey.keys} size="sm" tone="ask" /> in any app and ask. It answers aloud and asks first before anything risky, like sending, deleting or buying.</p>
+            <p class="lede">Hold <Keys keys={s.askHotkey.keys} size="sm" tone="ask" /> in any app and ask. It answers aloud and confirms before risky actions like sending, deleting, or buying.</p>
           </div>
           <div class="abilities">
             <!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -786,7 +786,7 @@
   }
   .pill.on i {
     height: 18px;
-    border-radius: 9px;
+    border-radius: var(--r-soft);
     background: var(--primary-bg);
     box-shadow:
       0 0 0 3px rgb(255 255 255 / 0.07),
@@ -2004,7 +2004,7 @@
     gap: 6px;
     height: 26px;
     padding: 0 10px;
-    border-radius: 13px;
+    border-radius: var(--r-md);
     background: #0e0e11;
     box-shadow:
       0 0 0 1px rgb(255 255 255 / 0.13),

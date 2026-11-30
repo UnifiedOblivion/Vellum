@@ -29,11 +29,11 @@ static CLIENT: Lazy<reqwest::Client> = Lazy::new(|| {
 pub enum OrError {
     #[error("No OpenRouter API key. Add one in Settings › Account.")]
     NoKey,
-    #[error("OpenRouter rejected the API key (401).")]
+    #[error("OpenRouter rejected your API key (401). Check it in Settings › Account.")]
     Unauthorized,
-    #[error("OpenRouter credit is exhausted (402).")]
+    #[error("No OpenRouter credit left (402). Add credit on OpenRouter to continue.")]
     NoCredits,
-    #[error("Request timed out")]
+    #[error("Request timed out. Check your connection and try again.")]
     Timeout,
     #[error("Network error: {0}")]
     Network(String),

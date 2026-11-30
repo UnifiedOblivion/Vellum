@@ -159,6 +159,9 @@ fn unicode_input(unit: u16, up: bool) -> INPUT {
 }
 
 fn send(inputs: &[INPUT]) {
+    if !crate::sandbox::keys() {
+        return;
+    }
     unsafe {
         SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
     }
@@ -327,6 +330,10 @@ fn pop_capture() -> Option<CaptureJob> {
 /// Insert text at the caret. Paste is the default; the clipboard is restored afterwards
 /// unless the user copied something new in the meantime. Blocks until the text is sent.
 pub fn insert(text: &str, paste: bool, restore: bool) -> PasteOutcome {
+    if !crate::sandbox::keys() {
+        // A sandbox build never types into the user's other apps.
+        return PasteOutcome { method: "none" };
+    }
     wait_to_paste();
     let (rtx, rrx) = std::sync::mpsc::channel();
     {
@@ -339,6 +346,9 @@ pub fn insert(text: &str, paste: bool, restore: bool) -> PasteOutcome {
 
 /// Copy the current selection via Ctrl+C without disturbing the user's clipboard.
 pub fn capture_selection() -> Option<String> {
+    if !crate::sandbox::keys() {
+        return None;
+    }
     let (rtx, rrx) = std::sync::mpsc::channel();
     {
         let (lock, cv) = &*QUEUES;

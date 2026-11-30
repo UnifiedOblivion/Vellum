@@ -645,7 +645,7 @@ async fn finish(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, key_at
         let Some(recording) = recording else {
             let message = match device_err {
                 Some(e) => format!("Microphone stopped: {e}"),
-                None => "Recording failed".into(),
+                None => "Recording failed. Try again or check your microphone.".into(),
             };
             emit_overlay(&app, OverlayState { phase: "error", message, action: "openAudio", ..Default::default() });
             return;
@@ -818,7 +818,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
     let Some(speech) = audio::trim_silence(&samples, audio::TARGET_RATE) else {
         r.chunks.into_iter().for_each(|c| c.abort());
         let silent = recording.peak < 0.002;
-        let msg = if silent { "Microphone is silent. Check your input device in Settings." } else { "No speech detected" };
+        let msg = if silent { "Microphone is silent. Check Settings › Microphone." } else { "No speech detected. Try speaking again." };
         emit_overlay(app, OverlayState { phase: "error", message: msg.into(), action: if silent { "openAudio" } else { "" }, ..Default::default() });
         return Ok(());
     };
@@ -1016,7 +1016,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
     }
 
     if final_text.trim().is_empty() {
-        emit_overlay(app, OverlayState { phase: "error", message: "Nothing to insert".into(), ..Default::default() });
+        emit_overlay(app, OverlayState { phase: "error", message: "Nothing to insert. Try dictating again.".into(), ..Default::default() });
         let _ = std::fs::remove_file(&wav_path);
         return Ok(());
     }
@@ -1078,9 +1078,9 @@ pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
         return Err("Retry works on dictations. Ask the assistant again to get a new answer.".into());
     }
     if e.audio_path.is_empty() {
-        return Err("No saved audio for this entry".into());
+        return Err("No saved audio is available to retry this entry.".into());
     }
-    let wav = std::fs::read(&e.audio_path).map_err(|_| "Saved audio file is missing".to_string())?;
+    let wav = std::fs::read(&e.audio_path).map_err(|_| "The saved audio file for this entry is missing.".to_string())?;
     let s = state.settings();
     let key = state.key().ok_or_else(|| OrError::NoKey.to_string())?;
     let t = transcribe_wav(&s, &key, &wav, e.duration_ms as u64).await.map_err(|e| e.to_string())?;

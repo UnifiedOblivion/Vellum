@@ -11,6 +11,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/UnifiedOblivion/Vellum/releases/latest"><img src="https://img.shields.io/github/v/release/UnifiedOblivion/Vellum?style=flat-square&color=0f0f11&labelColor=19191d" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows-11-0f0f11?style=flat-square&labelColor=19191d&logo=windows11&logoColor=f0f0f3" alt="Windows 11">
   <img src="https://img.shields.io/badge/Tauri_2-Rust_%2B_Svelte_5-0f0f11?style=flat-square&labelColor=19191d&logo=tauri&logoColor=b4a7ff" alt="Tauri 2, Rust, and Svelte 5">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0f0f11?style=flat-square&labelColor=19191d" alt="MIT License"></a>
@@ -32,7 +33,7 @@
 Hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> in any app, talk, and let go. Vellum drops the ums, keeps the correction when you change your mind mid-sentence, spells your terms right, and types the result where your cursor is.
 
 <p align="center">
-  <img src=".github/assets/demo-dictation.gif" alt="Recording of Vellum's overlay over an editor: Ctrl+Win is held while a sentence with a filler and a self-correction is spoken, the pill shows Dictating, then Writing, then Inserted, and the cleaned sentence lands at the caret" width="100%">
+  <img src=".github/assets/demo-dictation.gif" alt="Recording of Vellum's pill over a notes window: Ctrl+Win is held while a sentence with fillers and a self-correction is spoken, the pill shows Dictating, then Writing, then Inserted, and the cleaned sentence lands at the cursor" width="100%">
 </p>
 
 <p align="center">
@@ -58,9 +59,9 @@ All shortcuts work globally across Windows 11 apps.
   <img src=".github/assets/demo-shortcuts.gif" alt="Recording of the Shortcuts page: Change is clicked on Ask assistant, a chord already used by Edit or write is refused with a conflict message, Ctrl+Alt+Space is held and saved with the keyboard map lighting each key, and Reset restores the default" width="100%">
 </p>
 
-1. Open **System › Shortcuts**. Hover a card to light its keys on the keyboard map.
+1. Open **Shortcuts**. Hover a card to light its keys on the keyboard map.
 2. Click **Change**, press the new combination, and let go to save. **Esc** cancels.
-3. **Reset** puts one shortcut back; **Reset all** puts back every one.
+3. **Reset** puts one shortcut back; **Reset all** restores every shortcut.
 
 Vellum refuses a combination another action already uses, or one that would get in the way of typing (a lone letter key, or Shift plus a character), and says why. Turn on **Double-tap for hands-free** to start hands-free by tapping Dictate twice.
 
@@ -75,7 +76,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | **A backup transcriber** | A second speech model steps in when the first is slow or fails. Auto-detect or 17 languages. |
 | **Names spelled right** | Reads the names and identifiers in the window you're dictating into, on your PC, and uses them. It never inserts a term you didn't say. |
 | **Clean pasting** | Your clipboard comes back afterwards and dictations stay out of Clipboard History. A typing mode skips the clipboard altogether. |
-| **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd> and say what to change: shorter, friendlier, in Spanish, as a list. With nothing selected, it writes at the cursor. |
+| **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd>, and say what to change: shorter, friendlier, in Spanish, as a list. With nothing selected, it writes at the cursor. |
 
 ### Voice assistant, tools, and MCP
 
@@ -87,12 +88,12 @@ Vellum refuses a combination another action already uses, or one that would get 
 | --- | --- |
 | **Talks back** | Answers out loud a sentence at a time, lowering other apps' audio while it speaks. Ask again within a minute to follow up. |
 | **Sees what you mean** | Ask about the window in front of you, or circle up to 8 things on screen while you talk. |
-| **Researches** | Searches the web, reads the pages, tells you the answer and saves a cited report to Notes. |
-| **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows, apps, files, weather and power. |
-| **Works other apps** | Clicks through other apps' controls with each step highlighted (<kbd>Esc</kbd> stops), and hands coding tasks to agents you have installed, such as Claude Code, Codex, Gemini, Cursor and OpenCode. |
-| **Remembers and reminds** | Timers, reminders and alarms; a Google, Microsoft or on-device calendar; Markdown notes; and a memory you can read and edit. |
-| **Connects to your tools** | 23 ready-made MCP connectors (Notion, Linear, GitHub, Jira, Figma, Stripe and more), plus any remote or local MCP server. |
-| **Asks before acting** | Anything that sends, posts, deletes, pays, notifies guests or shuts down waits for your yes. The check lives in the app's core, so the model can't talk its way past it. |
+| **Researches** | Searches the web, reads the pages, tells you the answer, and saves a cited report to Notes. |
+| **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows, apps, files, weather, and power. |
+| **Works other apps** | Clicks through other apps' controls with each step highlighted (<kbd>Esc</kbd> stops), and hands coding tasks to agents you have installed, such as Claude Code, Codex, Gemini, Cursor, and OpenCode. |
+| **Remembers and reminds** | Timers, reminders, and alarms; a Google, Microsoft, or on-PC calendar (under **Connectors › Calendar**); Markdown notes; and a memory you can read and edit. Save any answer as a note with one click. |
+| **Connects to your tools** | 23 ready-made MCP connectors (Notion, Linear, GitHub, Jira, Figma, Stripe, and more), plus any remote or local MCP server. |
+| **Asks before acting** | Anything that sends, posts, deletes, pays, notifies guests, or shuts down waits for your yes. The check lives in the app's core, so the model can't talk its way past it. |
 
 ### Pill overlay
 
@@ -100,21 +101,28 @@ Vellum refuses a combination another action already uses, or one that would get 
   <img src=".github/assets/demo-pill.gif" alt="Recording of the pill above the taskbar: at rest, opening into the ready pill with the Answers companion as the pointer comes near, its menu of recent dictations and switches, the Answers widget and reader, then one dictation through Dictating, Writing and Inserted" width="100%">
 </p>
 
-- **At rest:** a 58×14 capsule above the taskbar. Point at it to open the ready pill and the **Answers** companion. In **Settings › General** you can hide it until you dictate, or have it reveal itself when the pointer nears its edge of the screen, and put it at the top or bottom.
+- **At rest:** a 58×14 capsule above the taskbar. Point at it to open the ready pill and the **Answers** companion. In **Settings › Appearance** you can hide it until you dictate, have it reveal when the pointer nears its edge of the screen, and place it at the top or bottom.
+- **Halftone dotted voice:** while listening, the pill draws your voice as a single stepped halftone dot sheet rather than animated bars, keeping CPU and GPU usage low.
 - **Click it** for your last 4 dictations, the microphone switcher, sounds, pause shortcuts, and **Hide for 1 hour**.
 - **It never steals focus.** The window you're typing in stays active the whole time.
 
 ### Everything else
 
+<p align="center">
+  <img src=".github/assets/demo-workspace.gif" alt="Recording of Vellum's main window: on Home the 70-day activity horizon is read day by day and switched to the hour-of-day grid, the command palette (Ctrl+K) is opened and a search for &quot;build&quot; finds three dictations, and the chosen one opens in History's list and inspector with its changes, removed words and stage timing" width="100%">
+</p>
+
 | Feature | What it does |
 | --- | --- |
-| **History** | Every dictation in three views (Changes, Final text and Original) with timing, cost, and **Retry** from the saved audio. |
-| **Answers** | The last 20 assistant replies, one click from the pill. |
-| **Home** | A scratch pad and your stats: words this week, streak, words per minute, time saved and the apps you dictate into most. |
+| **Command palette** | Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere in Vellum to jump to any page, setting, action, dictation, or note. Searches only this PC. |
+| **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), inline cleanup changes, three detail views (Changes, Final text, and Original), a dotted stage timing rail, cost, **Save as note** on answers, **Retry** from saved audio, and 6-second **Undo** on delete. |
+| **Answers** | The last 20 assistant replies, one click from the pill, with one-click **Save note** to keep any answer in Notes. |
+| **Home** | A live test box with a proof bar (timing, changes, and **See changes**), four 14-day dot-spark metrics, a 70-day activity horizon, and an hour-of-day grid. |
 | **Dictionary & snippets** | 216 built-in spellings of tech and AI terms, your own words with fixes for misheard ones, and spoken shortcuts that expand into text. |
-| **Styles** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections and spoken commands like "new line"; four tones; and per-app styles for code, chat and email. A live preview shows every change. |
+| **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Redline / Clean proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models**. |
+| **Settings & undo** | Regrouped sidebar and Settings with **Find a setting**, Calendar under **Connectors**, and 6-second **Undo** toasts (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) in place of delete prompts for local items. |
 | **Updates** | Checks GitHub Releases at launch and every 6 hours, verifies the installer's signature, waits until you're not dictating, and keeps your data. |
-| **Accessibility** | Full keyboard navigation, reduced motion, Windows high contrast and your choice of accent colour. |
+| **Accessibility** | Full keyboard navigation, reduced motion, Windows high contrast, and your choice of accent color. |
 
 <table>
   <tr>
@@ -123,7 +131,7 @@ Vellum refuses a combination another action already uses, or one that would get 
       <br><sub><strong>Styles</strong> — Live Redline / Clean proof sheet, independent switches, and per-app overrides.</sub>
     </td>
     <td width="50%">
-      <img src="docs/screens/history.png" alt="History page showing an expanded diff ledger, stage timing bar, and Retry on a failed dictation" width="100%">
+      <img src="docs/screens/history.png" alt="History page showing the list beside the inspector: a dictation's changes, its ledger of removed words, the dotted stage timing rail, and Retry on a failed dictation" width="100%">
       <br><sub><strong>History &amp; retry</strong> — Word-level diff ledger, timing breakdown, cost, and one-click retry.</sub>
     </td>
   </tr>
@@ -168,7 +176,7 @@ Vellum has no telemetry, no analytics, and no Vellum backend server.
 | `settings.json` | Preferences, shortcuts, styles, dictionary, snippets, and connector configs (no secrets) |
 | `history.db` | Local SQLite dictation history and usage stats (optional 1, 7, 30, or 90-day retention; can be disabled) |
 | `assistant.db` | Local SQLite database for notes, research reports, reminders, alarms, and memory facts |
-| `calendar.db` | Local SQLite calendar (used when you select the on-device calendar) |
+| `calendar.db` | Local SQLite calendar (used when you select **On this PC** under **Connectors › Calendar**) |
 | `connectors/` | OAuth refresh tokens, optional Google client secret, and MCP bearer tokens encrypted with Windows DPAPI (`CryptProtectData`) |
 | `recordings/` | 16 kHz WAV audio written prior to STT; deleted immediately after insertion unless **Keep audio recordings** is on or a dictation fails |
 | `icons/` | Cached app icons for History entries |
@@ -193,10 +201,12 @@ npm ci
 npm run tauri dev                         # development build with hot reload
 npm run tauri build                       # NSIS installer in src-tauri/target/release/bundle/nsis
 npx svelte-check --threshold warning      # frontend typecheck
-npm run test:rust                         # Rust unit tests
+npm run build                             # production frontend bundle
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip live_
+node dev/checks/review.mjs                # headless browser UI checks
 ```
 
-Optional environment variables are listed in [`env.example`](env.example) (`VELLUM_OPENROUTER_KEY`, `ELEVENLABS_API_KEY`, and optional build-time Google/Microsoft Calendar OAuth client IDs—builds without them let you paste your own under **Settings › Calendar › Advanced**).
+Optional environment variables are listed in [`env.example`](env.example) (`VELLUM_OPENROUTER_KEY`, `ELEVENLABS_API_KEY`, and optional build-time Google/Microsoft Calendar OAuth client IDs—builds without them let you paste your own under **Connectors › Calendar › Advanced**).
 
 <details>
 <summary>Previewing the Svelte UI in a browser without Tauri</summary>
@@ -215,7 +225,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.1.0 -m "First public release" && git push origin v0.1.0
+git tag -a v0.2.0 -m "Horizon UI, command palette, and history inspector" && git push origin v0.2.0
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.
@@ -227,19 +237,20 @@ git tag -a v0.1.0 -m "First public release" && git push origin v0.1.0
 ```text
 Vellum/
 ├── assets/                   # Dissolve V app icon
-├── dev/                      # Browser-only mocked IPC harness
+├── dev/                      # Browser-only mocked IPC harness and automated UI checks
 ├── docs/
 │   ├── screens/              # App screenshots used in this README
 │   └── sounds/               # Synthesized start, stop, and error cues
 ├── src/                      # Svelte 5 + TypeScript UI
-│   ├── components/           # Obsidian Press components, keyboard map, diff viewer
-│   ├── lib/                  # IPC client, stores, shortcut capture, updater, icons
+│   ├── components/           # Obsidian Press components, command palette, keyboard map, diff viewer, horizon plots
+│   ├── lib/                  # IPC client, stores, shortcut capture, undo, updater, icons
 │   ├── overlay/              # Floating pill, pill menu, Answers panel, answer card
 │   └── pages/                # Home, History, Dictionary, Styles, Assistant, Notes, Connectors, Shortcuts, Settings, Tour
 ├── src-tauri/src/            # Native Rust core (hotkey, audio, pipeline, openrouter, cleanup, vocab,
 │                             # insert, screen, ink, assistant, tools, winsettings, operate, research,
-│                             # coding_agents, mcp, calendar, speech, history, recall, pill, memory, update, secrets)
-├── DESIGN.md                 # Obsidian Press design system
+│                             # coding_agents, mcp, calendar, speech, history, pending, recall, pill,
+│                             # memory, sandbox, update, secrets)
+├── DESIGN.md                 # Obsidian Press / Horizon design system
 └── PRODUCT.md                # Product scope and principles
 ```
 

@@ -1,7 +1,7 @@
 //! API keys live in Windows Credential Manager, never in settings.json.
 //! OpenRouter runs dictation and the assistant's model; ElevenLabs is the assistant's voice.
 
-const SERVICE: &str = "Vellum";
+const SERVICE: &str = crate::sandbox::credential_service();
 const OPENROUTER: (&str, &str) = ("openrouter", "VELLUM_OPENROUTER_KEY");
 const ELEVENLABS: (&str, &str) = ("elevenlabs", "ELEVENLABS_API_KEY");
 

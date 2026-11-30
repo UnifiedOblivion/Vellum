@@ -6,6 +6,19 @@
   box-sizing: border-box;
 }
 
+/* Nothing transitions unless its own rule names what does. The CSS default is "all", and with it
+   Reduced motion's 1ms rule (at the end of this file) started a transition on every element for
+   every change of style. On Home's first measure that was a dozen at once, some on compositor
+   layers of their own, and the GPU process committed more memory to draw them (in a fresh Chrome,
+   189 MB of private bytes against 156 MB without them). Zero specificity, so any rule that
+   declares a transition still wins; a rule that sets only a duration or a delay must sit on an
+   element whose transition is declared. */
+:where(*),
+:where(*)::before,
+:where(*)::after {
+  transition-property: none;
+}
+
 html,
 body {
   margin: 0;
@@ -52,7 +65,7 @@ textarea,
 }
 ::-webkit-scrollbar-thumb {
   background: transparent;
-  border-radius: 999px;
+  border-radius: var(--r-soft-sm);
 }
 :hover::-webkit-scrollbar-thumb {
   background: rgb(255 255 255 / 0.14);
@@ -99,15 +112,18 @@ a:hover,
   font-variant-numeric: tabular-nums lining-nums;
 }
 
-/* ---------- the compact page intro ----------
-   The top bar already says where you are; a page opens with its name and one line of what it
-   is for, then its content. No emblem, no rule under it. A page's primary control lives in the
-   top bar (components/PageActions.svelte), not here. */
+/* ---------- how a page opens ----------
+   The top bar carries the page's one title, so a page opens on a single line of what it is for
+   (.page-lede) and then its content. No second heading, no emblem, no rule. A page's primary
+   control lives in the top bar (components/PageActions.svelte), not here. */
 .page-head {
   margin: 0 0 var(--s-5);
 }
 .page-head .lede {
   margin-top: 4px;
+}
+.lede.page-lede {
+  margin: 0 0 var(--s-5);
 }
 .h-page {
   font: 650 var(--t-page) / 1.2 var(--face-ui);
@@ -422,7 +438,7 @@ a:hover,
 .folio,
 .rows,
 .panel {
-  background: var(--bg-folio);
+  background: var(--pane);
   border: 1px solid var(--border);
   /* The overhead light lands on the top edge: a brighter hairline, still no lip and no shadow. */
   border-top-color: var(--border-lit);
@@ -820,8 +836,11 @@ p .keys,
   .btn.danger.solid {
     background-image: none !important;
   }
+  /* The system's selection colours, taken as written: left to adjust, the label would get the
+     page's backplate and vanish against it. */
   .btn.primary,
   .key.down {
+    forced-color-adjust: none;
     background: Highlight !important;
     color: HighlightText !important;
   }

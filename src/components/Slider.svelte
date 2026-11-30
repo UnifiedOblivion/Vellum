@@ -73,7 +73,7 @@
   }
   input::-webkit-slider-runnable-track {
     height: 4px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft-sm);
     background: linear-gradient(to right, var(--primary-bg) var(--p), rgb(255 255 255 / 0.1) var(--p));
   }
   input::-webkit-slider-thumb {
@@ -81,7 +81,7 @@
     width: 14px;
     height: 14px;
     margin-top: -5px;
-    border-radius: 50%;
+    border-radius: var(--r-soft-md);
     background: var(--text);
     box-shadow:
       0 0 0 2px var(--bg-folio),

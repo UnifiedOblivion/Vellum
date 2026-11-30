@@ -36,7 +36,7 @@
   class:focused
   class:live
   class:bad={live && !!capture.problem}
-  style:--k-rgb="var(--hue-{TONE[action]}-rgb)"
+  style:--k-rgb={live ? "var(--live-rgb)" : "var(--accent-rgb)"}
   onpointerenter={() => onfocus?.(action)}
   onfocusin={() => onfocus?.(action)}
 >

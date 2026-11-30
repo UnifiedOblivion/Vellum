@@ -416,6 +416,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 /// Install the hook on a dedicated thread with its own message loop.
 pub fn start(tx: UnboundedSender<HotkeyEvent>) {
     STATE.lock().tx = Some(tx);
+    if !crate::sandbox::keys() {
+        log::info!("hotkeys: off in the sandbox build (VELLUM_SANDBOX_HOTKEYS=1 turns them on)");
+        return;
+    }
     if cfg!(debug_assertions) && *ALLOW_INJECTED {
         log::info!("hotkeys: accepting synthetic key events (debug)");
     }

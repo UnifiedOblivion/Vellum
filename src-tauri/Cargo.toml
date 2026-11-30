@@ -1,6 +1,6 @@
 [package]
 name = "vellum"
-version = "0.1.0"
+version = "0.2.0"
 description = "Vellum: fast, private-by-default voice dictation for Windows 11"
 edition = "2021"
 rust-version = "1.85"
@@ -102,9 +102,20 @@ features = [
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
+[features]
+# A second copy of Vellum that can run beside the installed one: its own identifier, data folder
+# and Credential Manager name, no keyboard hook, no start with Windows, no updates. See
+# src/sandbox.rs. Releases are never built with it.
+sandbox = []
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# A sandbox build with the release settings, so its memory and speed match the installed app's.
+# It has its own target folder, so a release build is never overwritten by a sandbox one.
+[profile.sandbox]
+inherits = "release"

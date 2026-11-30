@@ -365,6 +365,22 @@ export interface Stats {
   hours?: number[];
   /** The apps most words went to over the last 30 days, most first (at most three). */
   apps?: { app: string; process: string; words: number }[];
+  /** [yyyy-mm-dd, hour of the local day, words] for each hour with words, last twelve weeks. */
+  dayHours?: [string, number, number][];
+  /** [yyyy-mm-dd, words, ms spoken, mean ms from release to text] for the last 14 days with dictation. */
+  fortnight?: [string, number, number, number][];
+}
+
+/** What History's chips filter by: everything, one mode, or the entries that failed. */
+export type HistoryKind = "" | "dictate" | "command" | "ask" | "failed";
+/** What a delete that waits on its Undo removes (pending.rs). */
+export type DeleteKind = "history" | "note";
+export interface HistoryCounts {
+  all: number;
+  dictate: number;
+  command: number;
+  ask: number;
+  failed: number;
 }
 
 export interface KeyInfo {
@@ -431,10 +447,18 @@ export const api = {
   keyInfo: () => invoke<KeyInfo>("key_info"),
   listDevices: () => invoke<string[]>("list_devices"),
   listSttModels: () => invoke<ModelInfo[]>("list_stt_models"),
-  historyList: (query: string, limit = 50, offset = 0) => invoke<Entry[]>("history_list", { query, limit, offset }),
+  /** Entries a search finds, newest first; `kind` narrows them ("" for all). */
+  historyList: (query: string, limit = 50, offset = 0, kind: HistoryKind = "") => invoke<Entry[]>("history_list", { query, kind, limit, offset }),
+  /** How many entries a search finds, by kind (History's filter chips). */
+  historyCounts: (query: string) => invoke<HistoryCounts>("history_counts", { query }),
   /** Recent successful entries of one kind: assistant answers (`asks`) or dictations and edits. */
   historyRecent: (asks: boolean, limit: number) => invoke<Entry[]>("history_recent", { asks, limit }),
-  historyDelete: (id: number) => invoke<void>("history_delete", { id }),
+  /** Delete an entry. With `created`, only the entry made then (a delete that waited on Undo). */
+  historyDelete: (id: number, created?: string) => invoke<void>("history_delete", { id, created }),
+  /** A delete was shown with its Undo: Rust carries it out if the window or the app goes first. */
+  deletePending: (kind: DeleteKind, id: number, created: string) => invoke<void>("delete_pending", { kind, id, created }),
+  /** Undo: that delete is off. False when Rust no longer had it: it has been carried out. */
+  deletePendingDrop: (kind: DeleteKind, id: number) => invoke<boolean>("delete_pending_drop", { kind, id }),
   historyClear: () => invoke<void>("history_clear"),
   historyRetry: (id: number) => invoke<Entry>("history_retry", { id }),
   stats: () => invoke<Stats>("get_stats"),
@@ -487,7 +511,8 @@ export const api = {
   noteAdd: (title: string, body: string) => invoke<Note | null>("note_add", { title, body }),
   noteSave: (id: number, title: string, body: string) => invoke<Note | null>("note_save", { id, title, body }),
   notePin: (id: number, pinned: boolean) => invoke<boolean>("note_pin", { id, pinned }),
-  noteDelete: (id: number) => invoke<boolean>("note_delete", { id }),
+  /** Delete a note. With `created`, only the note made then (a delete that waited on Undo). */
+  noteDelete: (id: number, created?: string) => invoke<boolean>("note_delete", { id, created }),
   connectorsStatus: () => invoke<ConnectorStatus[]>("connectors_status"),
   connectorSignIn: (id: string) => invoke<ConnectorStatus>("connector_sign_in", { id }),
   connectorSetToken: (id: string, token: string) => invoke<ConnectorStatus>("connector_set_token", { id, token }),

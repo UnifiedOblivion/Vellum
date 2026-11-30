@@ -842,6 +842,9 @@ async fn media(args: &Value) -> ToolOutput {
         "" => return missing("action", "media"),
         other => return ToolOutput::fail(format!("Unknown media action '{other}'; use play_pause, next, previous or stop.")),
     };
+    if !crate::sandbox::keys() {
+        return ToolOutput::fail(crate::sandbox::NO_INPUT);
+    }
     let sent = unsafe { SendInput(&[key(vk, false), key(vk, true)], std::mem::size_of::<INPUT>() as i32) };
     if sent == 2 {
         ToolOutput::done(format!("{summary}."), summary)

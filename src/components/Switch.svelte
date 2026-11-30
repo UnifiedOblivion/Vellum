@@ -11,9 +11,9 @@
 </button>
 
 <style>
-  /* A compact 34×19 track. Off is a faint well with a grey thumb; on is pearl with an ink thumb,
-     the brightest thing in its row, with no glow. Pressing stretches the thumb toward where it is
-     going, so it reads as a physical snap. */
+  /* A compact 34×19 track, a softly rounded rectangle with a square thumb. Off is a faint well
+     with a grey thumb; on is pearl with an ink thumb, the brightest thing in its row, with no
+     glow. Pressing stretches the thumb toward where it is going, so it reads as a physical snap. */
   .switch {
     appearance: none;
     position: relative;
@@ -21,7 +21,7 @@
     height: 19px;
     flex: none;
     padding: 0;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft);
     border: 1px solid rgb(255 255 255 / 0.08);
     background: rgb(255 255 255 / 0.12);
     cursor: pointer;
@@ -39,7 +39,7 @@
     left: 2px;
     width: 13px;
     height: 13px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft-md);
     background: var(--text-2);
     box-shadow: 0 1px 1.5px rgb(0 0 0 / 0.4);
     transform-origin: left center;
@@ -71,7 +71,7 @@
   }
   .switch:focus-visible {
     outline-offset: 2px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft);
   }
   @media (forced-colors: active) {
     .switch {

@@ -41,10 +41,7 @@
   </button>
 </PageActions>
 
-<header class="page-head">
-  <h1 class="h-page">Shortcuts</h1>
-  <p class="lede">Shortcuts work across all Windows apps. Hover a card to highlight its keys, or select Change to record a new combination.</p>
-</header>
+<p class="lede page-lede">Shortcuts work across all Windows apps. Hover a card to highlight its keys, or select Change to record a new combination.</p>
 
 <!-- The keyboard spans the same width as the cards under it; the cards are its legend. -->
 <div class="kb-dock">

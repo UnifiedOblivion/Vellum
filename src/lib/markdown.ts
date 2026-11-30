@@ -35,7 +35,11 @@ function emphasis(s: string): string {
 }
 
 /** A task line: "- [ ] text" or "- [x] text" (also * and •). */
-const TASK = /^(\s*[-*•]\s+\[)([ xX])(\]\s+)(.*)$/;
+// A character outside Latin-1 is written as an escape in a regular expression (here the bullet,
+// with the u flag its escape needs): the bundler escapes such characters in strings but not in a
+// regex, and one of them in the built script makes the WebView hold all of it as a two-byte string
+// (vite.config.ts).
+const TASK = /^(\s*[-*\u{2022}]\s+\[)([ xX])(\]\s+)(.*)$/u;
 
 /** Lines as the renderer counts them, with their line breaks kept so a toggle can put them back. */
 const splitLines = (src: string) => src.split(/(\r\n?|\n)/);
@@ -125,7 +129,7 @@ export function renderMarkdown(src: string): string {
       out.push(
         `<li class="task${done ? " done" : ""}"><button type="button" class="box" role="checkbox" aria-checked="${done}" data-task-line="${n}" aria-label="${esc(m[4].replace(/\*\*|`/g, ""))}"></button><span>${inline(m[4])}</span></li>`,
       );
-    } else if ((m = /^\s*[-*•]\s+(.*)$/.exec(line))) {
+    } else if ((m = /^\s*[-*\u{2022}]\s+(.*)$/u.exec(line))) {
       open("ul");
       out.push(`<li>${inline(m[1])}</li>`);
     } else if ((m = /^\s*\d+[.)]\s+(.*)$/.exec(line))) {
