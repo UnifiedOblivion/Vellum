@@ -7,6 +7,7 @@
   import { VoiceEnvelope, restingBars } from "../lib/level";
   import { applyMotion, isCalm } from "../lib/motion";
   import { applyAccent } from "../lib/accent";
+  import { saveAnswer } from "../lib/answer-note";
   import Mark from "../components/Mark.svelte";
   import Loader from "../components/Loader.svelte";
   import ActionGlyph from "../components/ActionGlyph.svelte";
@@ -25,6 +26,26 @@
   const env = new VoiceEnvelope({ ceiling: 0.09, curve: 0.58, attack: 0.78, release: 0.68, gate: 0.004 });
   // Bars feather towards the mic well and the label, so the row reads as one voice shape.
   const taper = Array.from({ length: BARS }, (_, i) => 0.76 + 0.24 * Math.sin((Math.PI * i) / (BARS - 1)));
+  /** How many rows of dots a level lights on each side of the middle row: none under 0.2 (a quiet
+   *  room: the envelope's carrier ripple stays between 0.1 and 0.17, so silence is one still line
+   *  and writes nothing), then one, two or three. Whole rows only, so a dot is never cut. */
+  const rows = (v: number) => (v < 0.2 ? 0 : Math.min(3, 1 + Math.floor(((v - 0.2) / 0.8) * 3)));
+  /** The voice's outline: one stepped clip over a sheet of fixed dots, a step for each column
+   *  (4px wide, from the 28px track's middle row outwards). A column steps a whole row of dots at
+   *  a time, so its edge always falls between dots and a steady level writes nothing; `flat`
+   *  leaves only the middle row (writing). */
+  function outline(ls: number[], flat: boolean) {
+    let top = "";
+    let bottom = "";
+    for (let i = 0; i < ls.length; i++) {
+      const h = flat ? 2 : 2 + 4 * rows(ls[i] * taper[i]);
+      const x0 = 4 * i - 1;
+      const x1 = 4 * i + 3;
+      top += `${x0}px ${14 - h}px,${x1}px ${14 - h}px,`;
+      bottom = `${x1}px ${14 + h}px,${x0}px ${14 + h}px,` + bottom;
+    }
+    return `polygon(${top}${bottom.slice(0, -1)})`;
+  }
 
   const modeLabel = (m: string) => (m === "command" ? "Edit" : m === "ask" ? "Ask" : "Dictating");
 
@@ -41,6 +62,8 @@
   let hovered = $state(false);
   let askKeys = $state(["Ctrl", "Win", "Shift"]);
   let thread: HTMLElement | undefined = $state();
+  /** The thread is scrolled past its first line: its top edge fades instead of cutting text. */
+  let clipped = $state(false);
   const last = $derived(turns.at(-1));
   /** A research result: its card is headed as one, with the note glyph instead of the voice. */
   const research = $derived(!!last && (!!last.heading || !!last.offer?.action.startsWith("openNote:")));
@@ -61,7 +84,9 @@
     requestAnimationFrame(async () => {
       await tick();
       following = false;
-      thread?.scrollTo({ top: thread.scrollHeight });
+      if (!thread) return;
+      thread.scrollTo({ top: thread.scrollHeight });
+      clipped = thread.scrollTop > 1;
     });
   }
 
@@ -430,6 +455,12 @@
     clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => (copiedId = null), 1200);
   }
+  /** Answers kept as notes since the pill started; no timer, the button just stays "Saved". */
+  let savedNotes = $state<number[]>([]);
+  async function saveNote(e: Entry) {
+    if (savedNotes.includes(e.id)) return;
+    if (await saveAnswer(e)) savedNotes = [...savedNotes, e.id];
+  }
 
   function hideForHour() {
     clearTimeout(snoozeTimer);
@@ -577,16 +608,18 @@
         {#if speaking}<button class="b slim" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
         <button class="b quiet" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
       </header>
-      <div class="thread" bind:this={thread}>
+      <div class="thread" class:clipped bind:this={thread} onscroll={() => (clipped = !!thread && thread.scrollTop > 1)}>
         {#each turns as t, i (i)}
           <article class="turn" class:past={i < turns.length - 1}>
             {#if t.q}<p class="q">{t.q}</p>{/if}
             {#if t.tools.length}
               <ul class="tools">
                 {#each t.tools as tool (tool.id)}
-                  <li class={tool.state}>
+                  <!-- A question the next turn answered is settled: it stops asking in amber. -->
+                  {@const asked = tool.state === "ask" && i < turns.length - 1}
+                  <li class={asked ? "asked" : tool.state}>
                     {#if tool.state === "running"}<span class="spin" aria-hidden="true"></span>{:else}{@html tool.state === "ok" ? icons.check : tool.state === "ask" ? icons.info : icons.alert}{/if}
-                    {tool.label}
+                    {asked ? "Asked first" : tool.label}
                   </li>
                 {/each}
               </ul>
@@ -764,6 +797,8 @@
       onclose={() => api.pillMenu(false)}
       onpaste={(text) => api.pillPaste(text)}
       oncopy={copyRecent}
+      savedIds={savedNotes}
+      onsave={saveNote}
       onopenprivacy={() => api.pillAction("openPrivacy")}
       onopenhistory={() => api.pillAction("openHistory")}
     />
@@ -831,9 +866,7 @@
         <span class="lead" class:lock={st?.handsFree}>
           {#if phase === "processing"}<Mark size={18} mode="loop" />{:else if st?.handsFree}{@html icons.lock}{:else}<ActionGlyph action={st?.mode === "command" ? "edit" : st?.mode === "ask" ? "ask" : "dictate"} size={15} />{/if}
         </span>
-        <span class="wave" aria-hidden="true">
-          {#each levels as l, i (i)}<i style:transform="scaleY({phase === 'processing' ? 0.084 : Math.max(0.12, l * taper[i])})"></i>{/each}
-        </span>
+        <span class="wave" aria-hidden="true"><b style:clip-path={outline(levels, phase === "processing")}></b></span>
         <span class="label">{phase === "processing" ? (st?.mode === "ask" ? "Thinking" : "Writing") : modeLabel(st?.mode ?? "")}</span>
         {#if look === "handsfree"}
           <span class="hf-sep" aria-hidden="true"></span>
@@ -1545,7 +1578,7 @@
     height: 19px;
     flex: none;
     padding: 0;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft);
     border: 1px solid rgb(255 255 255 / 0.08);
     background: rgb(255 255 255 / 0.12);
     cursor: pointer;
@@ -1563,7 +1596,7 @@
     left: 2px;
     width: 13px;
     height: 13px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft-md);
     background: var(--text-2);
     box-shadow: 0 1px 1.5px rgb(0 0 0 / 0.4);
     transition:
@@ -1825,34 +1858,39 @@
     }
   }
 
-  /* 32 reeds x 2 px + 31 gaps x 2 px = 126 px; whole pixels keep every reed crisp at 100%. */
+  /* The voice as halftone: a 126 x 28 px sheet of 2px dots on a 4px pitch, 32 columns by seven
+     rows; whole pixels keep every dot crisp at 100%. The middle row is pearl, the next pair the
+     pale main colour, the outer two pairs the main colour. */
   .wave {
-    display: flex;
-    align-items: center;
-    gap: 2px;
+    display: block;
     width: 126px;
-    height: 24px;
+    height: 28px;
     flex: none;
     position: relative;
     overflow: hidden;
   }
-  .wave i {
-    display: block;
-    flex: none;
-    width: 2px;
-    height: 24px;
-    border-radius: 1px;
-    /* a bright core with the main colour at the tips: speech reads sharp, the colour an accent */
-    background: linear-gradient(to bottom, var(--live), #f4f4f6 50%, var(--live));
-    transform-origin: center;
-    /* One reading every 46.9 ms (pipeline::TICK): follow it, don't smear it. */
-    transition: transform 45ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* One element. Its dots are fixed gradients, painted once; a reading (one every 46.9 ms,
+     pipeline::TICK) only rewrites the clip that shows them, a step for each column from the
+     middle row outwards, with no transition. Nothing runs between readings and a quiet room is a
+     single dotted line. Measured while speaking against the 32 reeds this replaced (each a 45 ms
+     transform transition): a third of the main-thread time, a sixth of the GPU process's. */
+  .wave b {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(circle at 1px 2px, #f4f4f6 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 8px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 16px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 4px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 20px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 0 / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 24px / 4px 4px repeat-x;
   }
-  /* Writing: the reeds collapse to 2px points and one razor light glides along them, the one
-     authored motion. The wave clips it, so the light never crosses the badge or the label. */
-  .processing .wave i {
-    background: rgb(var(--text-rgb) / 0.3);
-    transition: transform 260ms var(--ease-out);
+  /* Writing: the voice settles to its middle row of points and one razor light glides along
+     them, the one authored motion. The wave clips it, so the light never crosses the badge or
+     the label. */
+  .processing .wave b {
+    background: radial-gradient(circle at 1px 2px, rgb(var(--text-rgb) / 0.3) 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x;
   }
   .processing .wave::after {
     content: "";
@@ -2079,6 +2117,10 @@
     scrollbar-color: rgb(255 255 255 / 0.16) transparent;
     user-select: text;
   }
+  .thread.clipped {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
+    mask-image: linear-gradient(to bottom, transparent, #000 22px);
+  }
   /* A ringing alarm's label is the card's headline, not a sentence. */
   .answer.alarm .thread {
     padding: 6px 14px 16px;
@@ -2171,6 +2213,9 @@
   .tools li.ask {
     color: var(--warn);
     box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.4);
+  }
+  .tools li.asked :global(svg) {
+    color: var(--text-3);
   }
   .spin {
     width: 10px;
@@ -2433,6 +2478,12 @@
     .rbar,
     .pbar {
       background: CanvasText;
+    }
+    /* the voice's dots in the system's text colour; its clip is unchanged */
+    .wave b,
+    .processing .wave b {
+      forced-color-adjust: none;
+      background: radial-gradient(circle at 1px 2px, CanvasText 0 1px, transparent 1.4px) 0 0 / 4px 4px;
     }
   }
 </style>

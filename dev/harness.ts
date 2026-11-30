@@ -10,6 +10,38 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
 const q = new URLSearchParams(location.search);
+
+// ---- For the checks in dev/checks (window.__harness): every command the page sent, in order;
+// answers that can be held back, to stage a slow search; and the deletes waiting on their Undo,
+// kept the way src-tauri/src/pending.rs keeps them. ?undo=<ms> shortens the six seconds an Undo
+// is offered, ?rows=<n> adds n older entries so History has pages to load, and ?only=<n> leaves
+// History with its first n entries.
+type Args = Record<string, unknown>;
+const H = {
+  calls: [] as { cmd: string; args: Args; at: number }[],
+  /** Milliseconds to hold back an answer, by command; `delayFor` decides call by call. */
+  delay: {} as Record<string, number>,
+  delayFor: null as null | ((cmd: string, args: Args) => number | undefined),
+  waiting: [] as { kind: string; id: number; created: string }[],
+  /** Filled in further down, once the lists they read exist. */
+  entries: (): { id: number; mode: string; status: string; text: string; createdAt: string }[] => [],
+  notes: (): { id: number; title: string; created: string }[] => [],
+  addEntries: (_rows: Args[]): void => {},
+  addNote: (_title: string, _body: string): number => 0,
+  swapNote: (_id: number, _title: string): void => {},
+  /** What pending.rs does on a way out: every waiting delete is carried out, and (unless
+   *  `tell` is false, to stage the moment before the page has heard) the page is told which. */
+  wayOut: (_tell = true): void => {},
+  emit,
+};
+(window as unknown as { __harness: typeof H }).__harness = H;
+const unwait = (kind: string, id: unknown) => (H.waiting = H.waiting.filter((w) => !(w.kind === kind && w.id === id)));
+if (q.has("undo")) {
+  const real = window.setTimeout.bind(window);
+  const short = Number(q.get("undo"));
+  window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) => real(fn, ms === 6000 ? short : ms, ...rest)) as typeof window.setTimeout;
+}
+
 const hotkey = (...keys: string[]) => ({ keys });
 const cleanup = {
   level: "standard",
@@ -56,7 +88,7 @@ const settings = {
   idlePill: "always",
   temperatureUnit: "fahrenheit",
   clockFormat: "12h",
-  motion: q.has("calm") ? "reduced" : "full",
+  motion: q.has("calm") ? "reduced" : q.get("motion") === "system" ? "system" : "full",
   accentHue: q.has("hue") ? Number(q.get("hue")) : null,
   historyEnabled: q.get("history") !== "0",
   historyRetentionDays: 0,
@@ -318,13 +350,28 @@ function demoPhase4(cmd: string, args: Record<string, unknown>): unknown {
       return !!n;
     }
     case "note_delete": {
-      const i = notes.findIndex((x) => x.id === args.id);
+      // With `created`, only the note made then: a delete that waited on its Undo.
+      unwait("note", args.id);
+      const i = notes.findIndex((x) => x.id === args.id && (args.created == null || x.created === args.created));
       if (i >= 0) notes.splice(i, 1);
       return i >= 0;
     }
   }
   return undefined;
 }
+H.notes = () => notes.map((n) => ({ id: n.id, title: n.title, created: n.created }));
+H.addNote = (title, body) => {
+  const id = nextNote++;
+  notes.push({ id, title, body, kind: "note", created: ago(1), updated: ago(1), pinned: false, sources: "" });
+  return id;
+};
+// The assistant deletes a note and takes another, which lands on the same id (as a plain SQLite
+// rowid would; recall.rs no longer lets it, and the delete's own stamp is the second check).
+H.swapNote = (id, title) => {
+  const i = notes.findIndex((n) => n.id === id);
+  if (i >= 0) notes.splice(i, 1);
+  notes.push({ id, title, body: "Made while the other note's Undo was still showing.", kind: "note", created: new Date().toISOString(), updated: new Date().toISOString(), pinned: false, sources: "" });
+};
 
 // ---- ?demo for the Assistant, Connectors and Dictionary pages: speech models and voices,
 // memory, reminders, three connected services in three states, words, snippets and the
@@ -503,9 +550,15 @@ const actStats = (() => {
       { app: "Visual Studio Code", process: "Code.exe", words: 720 },
       { app: "Slack", process: "slack.exe", words: 400 },
     ];
-    return { totalWords: total, totalDictations: 41, wordsToday: 520, wordsWeek: total, avgWpm: 142, minutesSaved: 52, streakDays: 6, medianLatencyMs: 640, totalCost: 0.31, daily, hours, apps };
+    const fortnight = daily.map(([key, words], i): [string, number, number, number] => [key, words, Math.round((words / 142) * 60_000), 700 - i * 12]);
+    const now = new Date().getHours();
+    const dayHours = daily.flatMap(([key, words], i): [string, number, number][] => [
+      [key, i === days.length - 1 ? Math.min(now, 10) : 10, Math.round(words * 0.6)],
+      [key, i === days.length - 1 ? Math.min(now, 14) : 14 + (i % 3), Math.round(words * 0.4)],
+    ]);
+    return { totalWords: total, totalDictations: 41, wordsToday: 520, wordsWeek: total, avgWpm: 142, minutesSaved: 52, streakDays: 6, medianLatencyMs: 640, totalCost: 0.31, daily, hours, apps, fortnight, dayHours };
   }
-  if (ACT === "empty") return { totalWords: 0, totalDictations: 0, wordsToday: 0, wordsWeek: 0, avgWpm: 0, minutesSaved: 0, streakDays: 0, medianLatencyMs: 0, totalCost: 0, daily: [], hours: Array(24).fill(0), apps: [] };
+  if (ACT === "empty") return { totalWords: 0, totalDictations: 0, wordsToday: 0, wordsWeek: 0, avgWpm: 0, minutesSaved: 0, streakDays: 0, medianLatencyMs: 0, totalCost: 0, daily: [], hours: Array(24).fill(0), apps: [], fortnight: [], dayHours: [] };
   // rich: a working day's shape, mornings strongest, a dip at lunch, an evening tail
   const shape = [0, 0, 0, 0, 0, 0, 2, 8, 30, 64, 72, 58, 26, 34, 52, 48, 40, 30, 14, 10, 16, 20, 8, 2];
   const sum = shape.reduce((a, b) => a + b, 0);
@@ -515,7 +568,26 @@ const actStats = (() => {
     { app: "Visual Studio Code", process: "Code.exe", words: 4870 },
     { app: "Word", process: "WINWORD.EXE", words: 2210 },
   ];
-  return { ...stats, daily: daily.map(([k, w]): [string, number] => [k, w]), hours, apps };
+  // The same working day, laid over the last twelve weeks: [day, local hour, words]. Each day's
+  // words fall into its hours by the shape above, with the weekends shifted late and thin.
+  const dayHours: [string, number, number][] = [];
+  for (const [key, words] of daily) {
+    const d = new Date(`${key}T12:00:00`);
+    if ((Date.now() - +d) / 86_400_000 > 84) continue;
+    const weekend = d.getDay() === 0 || d.getDay() === 6;
+    shape.forEach((v, h) => {
+      const share = weekend ? shape[(h + 21) % 24] : v;
+      const n = Math.round((share / sum) * words * (0.6 + 0.8 * Math.abs(Math.sin(d.getDate() * 1.7 + h * 0.9))));
+      if (n > 0) dayHours.push([key, h, n]);
+    });
+  }
+  // The last fortnight, a row a day: words, time spoken (a pace that drifts round 148 a minute)
+  // and the mean wait, which improves over the two weeks.
+  const fortnight = daily
+    .slice(0, 14)
+    .reverse()
+    .map(([key, words], i): [string, number, number, number] => [key, words, Math.round((words / (138 + 14 * Math.sin(i * 1.3))) * 60_000), Math.round(760 - i * 11 + 40 * Math.cos(i * 2.1))]);
+  return { ...stats, daily: daily.map(([k, w]): [string, number] => [k, w]), hours, apps, dayHours, fortnight };
 })();
 const longEntries = [
   entry(26, 0.3, {
@@ -545,10 +617,53 @@ const longEntries = [
   entry(22, 27, { app: "Claude", process: "claude.exe", raw: "summarise this thread in three bullet points", text: "Summarise this thread in three bullet points.", words: 7 }),
 ];
 const actHistory = ACT === "sparse" ? longEntries : ACT === "empty" ? [] : null;
+// The history store's three answers, over whichever list the page is showing: a search, one kind
+// of entry, and the counts behind the filter chips. Newest first, as the store returns them.
+type Row = (typeof history)[number];
+// ?order=id lists by id, as the real store does. Here ids and times disagree, which is what a
+// clock set back between dictations leaves behind: a day comes up twice with others in between.
+const byId = q.get("order") === "id";
+const found = (list: Row[], query: unknown) => {
+  const text = String(query ?? "").toLowerCase();
+  return list.filter((e) => !text || `${e.text} ${e.raw} ${e.app}`.toLowerCase().includes(text)).sort((a, b) => (byId ? b.id - a.id : +new Date(b.createdAt) - +new Date(a.createdAt)));
+};
+const ofKind = (list: Row[], kind: unknown) => (!kind ? list : list.filter((e) => (kind === "failed" ? e.status !== "ok" : e.mode === kind)));
+function historyMock(list: Row[], cmd: string, args: Record<string, unknown>): unknown {
+  if (cmd === "history_list") {
+    const at = Number(args.offset ?? 0);
+    return ofKind(found(list, args.query), args.kind).slice(at, at + Number(args.limit ?? 50));
+  }
+  if (cmd === "history_counts") {
+    // Entries whose delete is waiting on its Undo are left out, as lib.rs leaves them out.
+    const out = new Set(H.waiting.filter((w) => w.kind === "history").map((w) => w.id));
+    const all = found(list, args.query).filter((e) => !out.has(e.id));
+    const n = (kind: string) => ofKind(all, kind).length;
+    return { all: all.length, dictate: n("dictate"), command: n("command"), ask: n("ask"), failed: n("failed") };
+  }
+  if (cmd === "history_delete") {
+    // With `created`, only the entry made then: a delete that waited on its Undo.
+    unwait("history", args.id);
+    const i = list.findIndex((e) => e.id === args.id && (args.created == null || e.createdAt === args.created));
+    if (i >= 0) list.splice(i, 1);
+    return null;
+  }
+  if (cmd === "history_clear") {
+    H.waiting = H.waiting.filter((w) => w.kind !== "history");
+    list.length = 0;
+    return null;
+  }
+  if (cmd === "history_retry") {
+    const e = list.find((x) => x.id === args.id);
+    if (!e) throw new Error("That entry is no longer in your history.");
+    Object.assign(e, { status: "ok", error: "", raw: "send the the notes to Anna before lunch", text: "Send the notes to Anna before lunch.", words: 7, llmMs: 580, totalMs: 1190 });
+    return structuredClone(e);
+  }
+  return undefined;
+}
 function activityMock(cmd: string, args: Record<string, unknown>): unknown {
   if (!ACT) return undefined;
   if (cmd === "get_stats") return structuredClone(actStats);
-  if (cmd === "history_list" && actHistory) return actHistory.slice(Number(args.offset ?? 0), Number(args.offset ?? 0) + Number(args.limit ?? 50));
+  if (actHistory) return historyMock(actHistory, cmd, args);
   return undefined;
 }
 (window as unknown as { __dictate: (n?: number) => Promise<void> }).__dictate = async (n = 120) => {
@@ -565,6 +680,16 @@ function activityMock(cmd: string, args: Record<string, unknown>): unknown {
   s.hours[new Date().getHours()] += n;
   if (s.apps[0]) s.apps[0].words += n;
   else s.apps.push({ app: "Notepad", process: "notepad.exe", words: n });
+  // The dictation itself, newest in the list, so Home's box can show what cleanup did to it.
+  (actHistory ?? shelf).unshift(
+    entry(Date.now() % 1_000_000, 0, {
+      app: "Vellum",
+      process: "vellum.exe",
+      raw: "um so this is a test of the the dictation box, I mean the scratch pad",
+      text: "This is a test of the scratch pad.",
+      words: 8,
+    }),
+  );
   await emit("vellum://overlay", { phase: "done", mode: "dictate", handsFree: false, message: "", text: "", app: "", ms: 640, action: "" });
 };
 
@@ -625,11 +750,102 @@ const extraAnswers = [
   await emit("vellum://answers", null);
 };
 
+// The History page's list under ?demo: the week above, the long dictations, an edit by voice, and
+// older days, so the list scrolls, every filter has entries, and the long text wraps. (The pill's
+// Recent and Answers lists keep reading `history`.)
+const shelf: Row[] = [
+  ...history,
+  ...longEntries,
+  entry(31, 7.5, {
+    mode: "command",
+    app: "Word",
+    process: "WINWORD.EXE",
+    raw: "make this paragraph shorter and friendlier",
+    text: "Thanks for the quick turnaround. The draft reads well, and I only have two small notes.",
+    words: 16,
+    llmMs: 940,
+    totalMs: 1480,
+  }),
+  entry(30, 31, {
+    mode: "command",
+    app: "Outlook",
+    process: "OUTLOOK.EXE",
+    raw: "turn this into a bulleted list",
+    text: "- Sign the installer\n- Upload the build\n- Post the release notes",
+    words: 11,
+    llmMs: 700,
+    totalMs: 1190,
+  }),
+  entry(29, 54, {
+    app: "Slack",
+    process: "slack.exe",
+    style: "Chat",
+    raw: "so basically the the release is on track, I mean we have two bugs left and uh both are small",
+    text: "The release is on track. We have two bugs left, and both are small.",
+    words: 14,
+  }),
+  entry(28, 76, {
+    app: "Notion",
+    process: "Notion.exe",
+    raw: "meeting notes colon the budget is approved for the second quarter and um hiring starts in April",
+    text: "Meeting notes: the budget is approved for the second quarter, and hiring starts in April.",
+    words: 15,
+  }),
+  entry(27, 99, { app: "Chrome", process: "chrome.exe", raw: "best ramen near the station", text: "Best ramen near the station", words: 5, llmMs: 0, totalMs: 540 }),
+];
+// ?only=<n>: History with its first n entries. ?rows=<n>: n older entries after the week, two in
+// three of them dictations, so the list and each filter have more than one page.
+if (q.has("only")) shelf.splice(Number(q.get("only")));
+for (let i = 0; i < Number(q.get("rows") ?? 0); i++) {
+  const mode = i % 3 === 2 ? (i % 2 ? "ask" : "command") : "dictate";
+  const text = `Older ${mode === "dictate" ? "dictation" : mode === "ask" ? "answer" : "edit"} number ${i + 1}, kept to fill the list.`;
+  shelf.push(entry(1000 + i, 120 + i * 3, { mode, app: "Notion", process: "Notion.exe", raw: text, text, words: 9, llmMs: 0, totalMs: 520 }));
+}
+const listed = () => actHistory ?? shelf;
+H.entries = () => found(listed(), "").map((e) => ({ id: e.id, mode: e.mode, status: e.status, text: e.text, createdAt: e.createdAt }));
+H.addEntries = (rows) => void listed().push(...rows.map((r, i) => entry(5000 + listed().length + i, 0, r)));
+H.wayOut = (tell = true) => {
+  const taken = H.waiting;
+  H.waiting = [];
+  for (const w of taken) {
+    if (w.kind === "history") {
+      const i = listed().findIndex((e) => e.id === w.id && e.createdAt === w.created);
+      if (i >= 0) listed().splice(i, 1);
+    } else {
+      const i = notes.findIndex((n) => n.id === w.id && n.created === w.created);
+      if (i >= 0) notes.splice(i, 1);
+    }
+  }
+  if (tell && taken.length) void emit("vellum://deletes-done", taken);
+};
+
 let harnessPaused = q.has("paused");
 
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
+    const a = (args ?? {}) as Args;
+    H.calls.push({ cmd, args: a, at: performance.now() });
+    if (H.calls.length > 4000) H.calls.splice(0, 1000);
+    const out = answer(cmd, a);
+    const ms = H.delayFor?.(cmd, a) ?? H.delay[cmd] ?? 0;
+    return ms > 0 ? new Promise((done) => setTimeout(() => done(out), ms)) : out;
+  },
+  { shouldMockEvents: true },
+);
+function answer(cmd: string, args: Args): unknown {
+  {
+    if (cmd === "delete_pending") {
+      unwait(String(args.kind), args.id);
+      H.waiting.push({ kind: String(args.kind), id: Number(args.id), created: String(args.created) });
+      return null;
+    }
+    if (cmd === "delete_pending_drop") {
+      // True when it was waiting; false when a way out has carried it out already.
+      const had = H.waiting.some((w) => w.kind === args.kind && w.id === args.id);
+      unwait(String(args.kind), args.id);
+      return had;
+    }
     const act = activityMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (act !== undefined) return act;
     const p5 = demo ? phase5(cmd) : undefined;
@@ -646,11 +862,11 @@ mockIPC(
     const p4 = demo ? demoPhase4(cmd, (args ?? {}) as Record<string, unknown>) : undefined;
     if (p4 !== undefined) return p4;
     if (cmd === "get_stats") return demo ? stats : null;
-    if (cmd === "history_list" && demo) {
-      const { query = "", limit = 50, offset = 0 } = (args ?? {}) as { query?: string; limit?: number; offset?: number };
-      const q = String(query).toLowerCase();
-      return history.filter((e) => !q || `${e.text} ${e.app}`.toLowerCase().includes(q)).slice(offset, offset + limit);
+    if (demo) {
+      const h = historyMock(shelf, cmd, (args ?? {}) as Record<string, unknown>);
+      if (h !== undefined) return h;
     }
+    if (cmd === "history_counts") return { all: 0, dictate: 0, command: 0, ask: 0, failed: 0 };
     // The pill's Recent and Answers lists: the sample history in any mode, so the overlay
     // previews have content (?answers=0 shows the empty Answers state, ?history=0 shows History
     // turned off, ?many=1 adds extra answers including a long multi-paragraph one).
@@ -685,9 +901,8 @@ mockIPC(
     }
     if (LISTS.has(cmd)) return [];
     return null;
-  },
-  { shouldMockEvents: true },
-);
+  }
+}
 
 // ?overlay=dictate|command|ask (listening), plus &phase=processing|done|cancelled|error, or
 // ?overlay=answer for the assistant's card mid-answer.
@@ -715,6 +930,20 @@ if (overlayMode) {
         text: "Two things after lunch: the design review with Priya at 2:00, then a dentist appointment at 4:30. You're free from 3:00 to 4:15.",
       });
       await emit("vellum://assistant", { kind: "speaking", on: true });
+      return;
+    }
+    // ?overlay=confirmed: a held action, then the follow-up turn that confirms it.
+    if (overlayMode === "confirmed") {
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", question: "Move this to Friday at two.", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: "Calendar · 3 events", state: "ok" });
+      await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Waiting for confirmation", state: "ask" });
+      await emit("vellum://assistant", { kind: "delta", text: "Should I move “Design review” to Friday 4 December, 2:00 to 3:00 PM? 2 guests will get the update." });
+      await emit("vellum://assistant", { kind: "done" });
+      await emit("vellum://assistant", { kind: "start", question: "Yes, go ahead.", reminder: false, newThread: false });
+      await emit("vellum://assistant", { kind: "tool", id: "t3", label: "Event updated", state: "ok" });
+      await emit("vellum://assistant", { kind: "delta", text: "Done. Design review is now on Friday at 2:00 PM." });
+      await emit("vellum://assistant", { kind: "done" });
       return;
     }
     // ?overlay=idle: the pill at rest; &pill=ready shows it as the pointer comes near (click it

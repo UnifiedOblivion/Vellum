@@ -16,8 +16,15 @@
   /* ---------- 1. surfaces: obsidian, stepped by 2–4% light, no hue ---------- */
   --bg-well: #060607; /* the deepest recess: keyboard deck, audio scopes, the open-row inspector */
   --bg-rail: #050506; /* the full-height sidebar */
-  --bg-canvas: #0a0a0b; /* the workspace and its top bar */
-  --bg-folio: #0f0f11; /* static grouped containers: settings groups, list frames, the telemetry strip */
+  --bg-canvas: #060607; /* ink: the workspace and its top bar */
+  --bg-folio: #111114; /* a pane's flat tone, for fades and rings that must match one */
+  /* The pane: every static grouped container (settings groups, list frames, the telemetry strip).
+     Lit from above, so its fill falls off over the first 200px and then holds; with the hairline
+     rim and the brighter top edge it reads as a sheet of dark glass on the ink. Static paint: a
+     gradient and two hairlines, no blur and no backdrop filter. */
+  --pane: linear-gradient(180deg, #17171b, #0f0f12 200px);
+  /* One overhead light on the ink itself: a faint wash from the top right of the workspace. */
+  --ground-light: radial-gradient(120% 70% at 62% -10%, rgb(255 255 255 / 0.035), transparent 60%);
   --bg-surface: #131316; /* interactive cards, the composer */
   --bg-raised: #19191d; /* hover fills, the segmented thumb */
   --bg-pressed: #222227; /* pressed buttons, the hovered menu row */
@@ -87,31 +94,11 @@
   --warn-rgb: 240 180 76;
   --warn-wash: rgb(var(--warn-rgb) / 0.12);
 
-  /* ---------- 7. the five shortcut hues (identification only: a shortcut's lit well) ----------
-     Fixed, so they never move with the main colour. Each is a three-stop ramp built in OKLCH:
-     -hi (the glyph and the well's inner light), the base and -lo (the well's deep foot).
-     No green and no teal anywhere (the owner's colour law). Three shortcuts carry a hue, set apart
-     on the wheel and clear of rose (17°, failure), amber (78°, warnings) and the default violet
-     (287°, live): azure 254°, tangerine 54°, orchid 318° (base L 0.74–0.77, C 0.13–0.15, matched so
-     no hue outshines another). The other two are told apart by value, not hue: hands-free is ice,
-     dictate's azure lifted to L 0.86 at half its chroma (dictation with nothing held), and
-     paste last is ivory, a warm white (80°, L 0.90, C 0.045: a quarter of amber's chroma, so it
-     never reads as a warning). On the keyboard map their corner marks also differ in shape. */
-  --hue-dictate-hi-rgb: 200 224 255;
-  --hue-dictate-rgb: 109 174 253;
-  --hue-dictate-lo-rgb: 0 98 187;
-  --hue-handsfree-hi-rgb: 227 240 254;
-  --hue-handsfree-rgb: 174 213 254;
-  --hue-handsfree-lo-rgb: 67 117 167;
-  --hue-edit-hi-rgb: 255 221 200;
-  --hue-edit-rgb: 253 151 78;
-  --hue-edit-lo-rgb: 168 84 2;
-  --hue-ask-hi-rgb: 242 208 253;
-  --hue-ask-rgb: 210 131 234;
-  --hue-ask-lo-rgb: 140 54 164;
-  --hue-paste-hi-rgb: 253 244 229;
-  --hue-paste-rgb: 238 219 189;
-  --hue-paste-lo-rgb: 135 120 96;
+  /* ---------- 7. the five shortcuts carry no hue ----------
+     The colour law: no green or teal anywhere; pearl for controls and text; the main colour
+     only for what is live or chosen; amber warns; rose fails. So a shortcut is told apart by its
+     glyph and its name (its well is pearl: ActionWell), and on the keyboard map by the shape of
+     its corner mark. Recording a new chord is live, so that alone takes the main colour. */
 
   /* ---------- 8. depth: only floating layers cast shadows; inline folios cast none ---------- */
   --shadow-control: 0 1px 2px rgb(0 0 0 / 0.35);
@@ -147,13 +134,22 @@
   --s-12: 48px;
   --s-16: 64px;
 
-  /* ---------- radii ---------- */
+  /* ---------- radii ----------
+     Everything is a softly rounded rectangle. Nothing in the main window is a circle or a
+     capsule: a mark that used to be round (a colour swatch, a slider or switch thumb, a status
+     mark, an icon well) takes --r-soft, and its two smaller steps are worked out from it, so a
+     small mark keeps a visible corner instead of rounding back into a dot (about a fifth of the
+     mark's size at each step). --r-pill is kept for the one capsule left, the overlay pill, and
+     for copies of it. */
+  --r-soft: 5px; /* marks of 20px and up: swatches, switch tracks, wells, badges */
+  --r-soft-md: calc(var(--r-soft) * 0.6); /* 3px, marks of 12–19px: thumbs, small badges */
+  --r-soft-sm: calc(var(--r-soft) * 0.4); /* 2px, marks under 12px: status marks, legend keys */
   --r-xs: 4px; /* inline diff marks, micro badges */
   --r-sm: 6px; /* keycaps, menu items, small tags, segmented thumbs */
   --r-md: 8px; /* buttons, inputs, rail rows, tooltips */
-  --r-lg: 12px; /* folios, cards, popovers */
+  --r-lg: 12px; /* panes, cards, popovers */
   --r-xl: 16px; /* the composer, the keyboard chassis, dialogs */
-  --r-pill: 9999px; /* switches, the overlay pill */
+  --r-pill: 9999px; /* the overlay pill and its copies only */
 
   /* ---------- motion: crisp, and the calm path collapses it ---------- */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* entrances, drawers */

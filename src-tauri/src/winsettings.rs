@@ -632,7 +632,7 @@ fn dark_mode(act: Act, scope: Scope) -> ToolOutput {
             let summary = if want { "Dark mode on" } else { "Light mode on" };
             ToolOutput::done(describe_dark(after), summary)
         }
-        None => ToolOutput::fail("Windows would not save the colour mode."),
+        None => ToolOutput::fail("Windows would not save the color mode."),
     }
 }
 

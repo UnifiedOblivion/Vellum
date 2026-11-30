@@ -9,6 +9,23 @@
   import Icon from "../components/Icon.svelte";
   import PageActions from "../components/PageActions.svelte";
   import { toast } from "../lib/toast.svelte";
+  import { removed } from "../lib/undo";
+
+  /** Removing a word or a snippet is done at once and can be undone from the toast: it goes back
+   *  where it was in its list. */
+  function take(list: "dictionary" | "snippets", id: string, said: string) {
+    const from = store.settings![list] as { id: string }[];
+    const at = from.findIndex((x) => x.id === id);
+    if (at < 0) return;
+    const kept = $state.snapshot(from[at]) as { id: string };
+    store.update((st) => ((st[list] as { id: string }[]) = (st[list] as { id: string }[]).filter((x) => x.id !== id)));
+    removed(said, () =>
+      store.update((st) => {
+        const to = st[list] as { id: string }[];
+        if (!to.some((x) => x.id === kept.id)) to.splice(Math.min(at, to.length), 0, kept);
+      }),
+    );
+  }
 
   let tab = $state<"words" | "snippets">("words");
   let term = $state("");
@@ -109,10 +126,7 @@
   />
 </PageActions>
 
-<header class="page-head">
-  <h1 class="h-page">Dictionary</h1>
-  <p class="lede">Add custom spellings and spoken text snippets. Both run on this PC before text is inserted.</p>
-</header>
+<p class="lede page-lede">Add custom spellings and spoken text snippets. Both run on this PC before text is inserted.</p>
 
 {#if tab === "words"}
   <!-- The quick-add strip: both fields and the button on one line; as you type, the rule it will
@@ -169,12 +183,12 @@
               class="btn sm quiet icon del"
               aria-label="Remove {d.term}"
               title="Remove word"
-              data-tip-desc="Remove this custom spelling rule."
-              onclick={() => store.update((st) => (st.dictionary = st.dictionary.filter((x) => x.id !== d.id)))}><Icon name="x" size={14} /></button
+              data-tip-desc="Remove this custom spelling rule. You can undo this for 6 seconds."
+              onclick={() => take("dictionary", d.id, `Removed “${d.term}”`)}><Icon name="x" size={14} /></button
             >
           </li>
         {:else}
-          <li class="none">No words match "{filter}".</li>
+          <li class="none">No words match “{filter}”.</li>
         {/each}
       </ul>
     </section>
@@ -315,7 +329,7 @@
       <ul class="folio table snippets" aria-label="Snippets">
         {#each s.snippets as sn (sn.id)}
           <li>
-            <span class="term">"{sn.trigger}"</span>
+            <span class="term">“{sn.trigger}”</span>
             <span class="heard">
               <span class="from right" aria-hidden="true"><Icon name="arrowRight" size={13} /></span>
               <span class="exp selectable">{sn.expansion}</span>
@@ -324,8 +338,8 @@
               class="btn sm quiet icon del"
               aria-label="Remove snippet {sn.trigger}"
               title="Remove snippet"
-              data-tip-desc="Stop expanding this trigger phrase."
-              onclick={() => store.update((st) => (st.snippets = st.snippets.filter((x) => x.id !== sn.id)))}><Icon name="x" size={14} /></button
+              data-tip-desc="Stop expanding this trigger phrase. You can undo this for 6 seconds."
+              onclick={() => take("snippets", sn.id, `Removed snippet “${sn.trigger}”`)}><Icon name="x" size={14} /></button
             >
           </li>
         {/each}

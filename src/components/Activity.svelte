@@ -1,18 +1,31 @@
-<script lang="ts">
-  import type { Stats } from "../lib/api";
-  import ActivityPlot, { type Day } from "./ActivityPlot.svelte";
-  import HourDial from "./HourDial.svelte";
-  import AppBadge from "./AppBadge.svelte";
+<script lang="ts" module>
+  /** The view last shown in this window, so coming back to Home shows the same one. */
+  let lastView: "days" | "hours" = "days";
+</script>
 
-  /** Home's Activity card. Top: today's words against your usual day, then the words-a-day reeds
-   *  with their 7-day average (scrub them for any day). Below: when in the day you dictate, and a
-   *  short ledger (best day, usual day, days dictated, where the words go, all time). Every view
-   *  is computed here from get_stats; nothing polls, the card redraws when Home refreshes after a
-   *  dictation. */
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { Stats } from "../lib/api";
+  import { isCalm } from "../lib/motion";
+  import Horizon, { type Day } from "./Horizon.svelte";
+  import HourGrid from "./HourGrid.svelte";
+  import AppBadge from "./AppBadge.svelte";
+  import Segmented from "./Segmented.svelte";
+
+  /** Home's activity, the land the page stands on. Its head says today's words against your usual
+   *  day; under it one of two views: Days (the horizon: the 7-day average as a ridge, each day a
+   *  dot, scrub for any day) or Hours (when in the week you dictate, beside a short ledger: best
+   *  day, usual day, days dictated, where the words go, all time). Every view is computed here
+   *  from get_stats; nothing polls, it redraws when Home refreshes after a dictation. */
   let { stats }: { stats: Stats | null } = $props();
 
-  const MAX = 84; // twelve weeks of reeds at most
+  const MAX = 84; // twelve weeks at most
   const MIN = 14; // a new user still sees a fortnight
+
+  let view = $state(lastView);
+  $effect(() => {
+    lastView = view;
+  });
 
   const key = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const ready = $derived(!!stats);
@@ -33,7 +46,7 @@
     return out;
   });
   // The window grows with your history, in whole weeks: a fortnight for a new user, up to twelve
-  // weeks, so a first week draws a rising field instead of a spike at the edge of an empty quarter.
+  // weeks, so a first week draws a rising land instead of a spike at the edge of an empty quarter.
   const span = $derived.by(() => {
     const first = daily.reduce<string | null>((m, [k, w]) => (w > 0 && (!m || k < m) ? k : m), null);
     if (!first) return MIN;
@@ -96,6 +109,28 @@
           ` Today ${fmt(today)} words.`,
   );
 
+  // ---------- today's figure counts up when it arrives and when new words land ----------
+  const todayWords = $derived(ready ? today : 0);
+  let shown = $state(0);
+  $effect(() => {
+    const to = todayWords;
+    const from = untrack(() => shown);
+    if (from === to) return;
+    if (isCalm()) {
+      shown = to;
+      return;
+    }
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - t0) / 900);
+      shown = from + (to - from) * (1 - Math.pow(1 - k, 4));
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  });
+
   // The entrance plays once, when the numbers first arrive (each time Home is shown).
   let enter = $state(false);
   $effect(() => {
@@ -103,70 +138,129 @@
   });
 </script>
 
-<section class="folio activity" aria-labelledby="activity-h" aria-describedby="activity-sum">
-  <div class="folio-head">
-    <h2 class="folio-title" id="activity-h">Activity</h2>
-    <div class="panel-aside"><span class="span num">{spanLabel}</span></div>
-  </div>
+<section class="land" aria-labelledby="activity-h" aria-describedby="activity-sum">
+  <header class="land-head">
+    <h3 class="sr" id="activity-h">Activity</h3>
+    <span class="fig num">{fmt(shown)}</span>
+    <span class="what">
+      <b>words today</b>
+      <span class="note">{note}</span>
+    </span>
+    <span class="end">
+      <span class="span num">{spanLabel}</span>
+      <Segmented
+        label="Activity view"
+        bind:value={view}
+        options={[
+          { value: "days", label: "Days", desc: "Words each day, under their 7-day average." },
+          { value: "hours", label: "Hours", desc: "When in the week you dictate." },
+        ]}
+      />
+    </span>
+  </header>
   <p class="sr" id="activity-sum">{summary}</p>
 
-  <div class="top">
-    <ActivityPlot {days} {avg} {ready} {hasAny} {note} {enter} />
-  </div>
-
-  <div class="foot">
-    <HourDial hours={stats?.hours ?? []} {ready} {enter} />
-    {#if ready && hasAny}
-      <dl class="ledger">
-        {#if best}
+  {#if view === "days"}
+    <Horizon {days} {avg} {ready} {hasAny} {enter} />
+  {:else}
+    <div class="when">
+      <HourGrid cells={stats?.dayHours ?? []} {ready} {enter} />
+      {#if ready && hasAny}
+        <dl class="ledger">
+          {#if best}
+            <div class="lrow">
+              <dt>Best day</dt>
+              <dd><b class="num">{fmt(best.words)}</b><span>{dayName(best.date)}</span></dd>
+            </div>
+          {/if}
+          {#if usual > 0}
+            <div class="lrow" title="Usual day" data-tip-desc="Average words per active day over the previous four weeks.">
+              <dt>Usual day</dt>
+              <dd><b class="num">{fmt(usual)}</b><span>words</span></dd>
+            </div>
+          {/if}
           <div class="lrow">
-            <dt>Best day</dt>
-            <dd><b class="num">{fmt(best.words)}</b><span>{dayName(best.date)}</span></dd>
+            <dt>Days dictated</dt>
+            <dd><b class="num">{active}</b><span class="num">of the last {span}</span></dd>
           </div>
-        {/if}
-        {#if usual > 0}
-          <div class="lrow" title="Usual day" data-tip-desc="Average words per active day over the previous four weeks.">
-            <dt>Usual day</dt>
-            <dd><b class="num">{fmt(usual)}</b><span>words</span></dd>
+          {#if apps.length}
+            <div
+              class="lrow"
+              title="Top app"
+              data-tip-desc={apps.map((a) => `${a.app} ${share(a.words)}%`).join(" · ") + " of words over the last 30 days."}
+            >
+              <dt>Top app</dt>
+              <dd class="app"><b><AppBadge app={apps[0].app} process={apps[0].process} /></b><span class="num">{share(apps[0].words)}%</span></dd>
+            </div>
+          {/if}
+          <div class="lrow" title="All time" data-tip-desc="{fmt(stats?.totalWords ?? 0)} words across {fmt(stats?.totalDictations ?? 0)} dictations.">
+            <dt>All time</dt>
+            <dd><b class="num">{fmt(stats?.totalWords ?? 0)}</b><span>words</span></dd>
           </div>
-        {/if}
-        <div class="lrow">
-          <dt>Days dictated</dt>
-          <dd><b class="num">{active}</b><span class="num">of the last {span}</span></dd>
-        </div>
-        {#if apps.length}
-          <div
-            class="lrow"
-            title="Top app"
-            data-tip-desc={apps.map((a) => `${a.app} ${share(a.words)}%`).join(" · ") + " of words over the last 30 days."}
-          >
-            <dt>Top app</dt>
-            <dd class="app"><b><AppBadge app={apps[0].app} process={apps[0].process} /></b><span class="num">{share(apps[0].words)}%</span></dd>
-          </div>
-        {/if}
-        <div class="lrow" title="All time" data-tip-desc="{fmt(stats?.totalWords ?? 0)} words across {fmt(stats?.totalDictations ?? 0)} dictations.">
-          <dt>All time</dt>
-          <dd><b class="num">{fmt(stats?.totalWords ?? 0)}</b><span>words</span></dd>
-        </div>
-      </dl>
-    {:else if ready}
-      <p class="ledger-empty">
-        After a few days of dictation, this shows your best day, daily average, active days, and top apps.
-      </p>
-    {/if}
-  </div>
+        </dl>
+      {:else if ready}
+        <p class="ledger-empty">
+          After a few days of dictation, this shows your best day, daily average, active days, and top apps.
+        </p>
+      {/if}
+    </div>
+  {/if}
 </section>
 
 <style>
-  .activity {
+  /* The land runs to the window's edges and takes whatever height the page has left. */
+  .land {
+    position: relative;
+    flex: 1 0 auto;
     display: flex;
     flex-direction: column;
+    min-height: 214px;
     min-width: 0;
+    margin: 0 calc(var(--gutter, 32px) * -1);
+    container: land / inline-size;
+  }
+  .land-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 36px;
+    padding: 0 var(--gutter, 32px);
+  }
+  .fig {
+    min-width: 2ch;
+    font: 650 var(--t-fig) / 1 var(--face-ui);
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+  .what {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .what b {
+    color: var(--text-2);
+    font: 550 12.5px / 1.2 var(--face-ui);
+  }
+  .note {
+    overflow: hidden;
+    color: var(--text-3);
+    font: 450 var(--t-xs) / 1.25 var(--face-ui);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .end {
+    margin-left: auto;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   .span {
     color: var(--text-3);
     font: 500 var(--t-xs) / 1.2 var(--face-ui);
-    padding-right: 6px;
+    white-space: nowrap;
   }
   .sr {
     position: absolute;
@@ -177,29 +271,25 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .top {
-    padding: 14px 16px 12px;
-  }
 
-  /* ---------- the foot: the dial beside the ledger, under one hairline ---------- */
-  .foot {
+  /* ---------- Hours: the grid beside the ledger ---------- */
+  .when {
+    flex: 1;
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.5fr) minmax(200px, 1fr);
     align-items: center;
-    gap: 18px;
-    margin-top: auto;
-    padding: 10px 16px 12px 8px;
-    border-top: 1px solid var(--border-subtle);
+    gap: 28px;
+    padding: 12px var(--gutter, 32px) 18px;
   }
   .ledger {
     margin: 0;
   }
   .lrow {
     display: grid;
-    grid-template-columns: 92px minmax(0, 1fr);
+    grid-template-columns: 96px minmax(0, 1fr);
     align-items: center;
     gap: 10px;
-    min-height: 30px;
+    min-height: 28px;
   }
   .lrow + .lrow {
     border-top: 1px solid var(--border-subtle);
@@ -242,5 +332,14 @@
     margin: 0;
     color: var(--text-3);
     font: 450 var(--t-xs) / 1.5 var(--face-ui);
+  }
+  @container land (max-width: 640px) {
+    .span {
+      display: none;
+    }
+    .when {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
   }
 </style>

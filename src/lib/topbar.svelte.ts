@@ -1,7 +1,7 @@
 import type { Snippet } from "svelte";
 
 /** What the open page puts in the window's top bar: its primary control(s), drawn at the right of
- *  the bar, and an optional count beside the page's name in the breadcrumb.
+ *  the bar, and an optional part, count and note beside the page's title.
  *
  *  A page declares it with <PageActions> (components/PageActions.svelte) anywhere in its markup;
  *  the top bar (components/TitleBar.svelte) renders whichever page claimed it last. Each claim
@@ -15,9 +15,11 @@ export type TopbarClaim = {
   count?: string | number | null;
   /** The figure's accessible name ("7 dictations"). */
   countLabel?: string;
-  /** A third level after the page's name, for a page with parts of its own (Settings' section):
-   *  the breadcrumb then reads "System / Settings / General". */
+  /** The part of the page that is showing, for a page with parts of its own (Settings' section,
+   *  the assistant's view): the bar then reads "Settings / Appearance". */
   crumb?: string;
+  /** One quiet fact about the page, after its title ("Stored only on this PC"). */
+  note?: string;
 };
 
 class Topbar {

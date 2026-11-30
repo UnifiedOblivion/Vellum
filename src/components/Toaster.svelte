@@ -1,17 +1,42 @@
 <script lang="ts">
-  import { toasts, dismissToast } from "../lib/toast.svelte";
+  import { toasts, dismissToast, runToast, undoableToast } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "../lib/icons";
   const glyph: Record<string, IconName> = { done: "check", info: "info", error: "alert" };
+
+  /** Ctrl+Z takes back the newest thing that can still be undone. A field you are typing in
+   *  keeps the key for its own undo, and an open dialog keeps it too. */
+  function undoKey(e: KeyboardEvent) {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.key.toLowerCase() !== "z") return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) return;
+    if (document.querySelector("dialog[open]")) return;
+    const t = undoableToast();
+    if (!t) return;
+    e.preventDefault();
+    runToast(t.id);
+  }
 </script>
+
+<svelte:window onkeydown={undoKey} />
 
 <div class="toaster" role="status" aria-live="polite">
   {#each toasts as t (t.id)}
-    <button class="toast {t.kind}" class:leaving={t.leaving} onclick={() => dismissToast(t.id)} style:--life="{t.ms}ms">
-      <span class="glyph" aria-hidden="true"><Icon name={glyph[t.kind]} size={14} /></span>
-      <span class="text">{t.text}</span>
-      <span class="life" aria-hidden="true"></span>
-    </button>
+    {#if t.action}
+      <!-- A toast with an action is a group: its line, then the one button. -->
+      <div class="toast {t.kind} acts" class:leaving={t.leaving} style:--life="{t.ms}ms">
+        <span class="glyph" aria-hidden="true"><Icon name={glyph[t.kind]} size={14} /></span>
+        <span class="text">{t.text}</span>
+        <button class="act" type="button" aria-keyshortcuts="Control+Z" onclick={() => runToast(t.id)}>{t.action.label}</button>
+        <span class="life" aria-hidden="true"></span>
+      </div>
+    {:else}
+      <button class="toast {t.kind}" class:leaving={t.leaving} onclick={() => dismissToast(t.id)} style:--life="{t.ms}ms">
+        <span class="glyph" aria-hidden="true"><Icon name={glyph[t.kind]} size={14} /></span>
+        <span class="text">{t.text}</span>
+        <span class="life" aria-hidden="true"></span>
+      </button>
+    {/if}
   {/each}
 </div>
 
@@ -19,7 +44,8 @@
   .toaster {
     position: fixed;
     right: 20px;
-    bottom: 20px;
+    /* A page with its own controls in that corner lifts the toasts clear of them. */
+    bottom: var(--toast-bottom, 20px);
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -52,6 +78,31 @@
   }
   .toast.leaving {
     animation: toast-out 140ms var(--ease-in) both;
+  }
+  /* With an action: the line, then a pearl-text button set off by a hairline. */
+  .toast.acts {
+    padding-right: 5px;
+  }
+  .act {
+    appearance: none;
+    flex: none;
+    height: 24px;
+    margin-left: 5px;
+    padding: 0 10px;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0 var(--r-sm) var(--r-sm) 0;
+    background: transparent;
+    color: var(--text);
+    font: 600 12.5px / 1 var(--face-ui);
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .act:hover {
+    background: rgb(255 255 255 / 0.08);
+  }
+  .act:focus-visible {
+    outline-offset: -2px;
   }
   .glyph {
     display: grid;

@@ -15,12 +15,13 @@
     count = null,
     countLabel,
     crumb,
-  }: { children?: Snippet; count?: string | number | null; countLabel?: string; crumb?: string } = $props();
+    note,
+  }: { children?: Snippet; count?: string | number | null; countLabel?: string; crumb?: string; note?: string } = $props();
 
   const owner = Symbol("page-actions");
-  // Claim again whenever what the page shows changes (the count, the crumb, or the controls).
+  // Claim again whenever what the page shows changes (the count, the part, the note, the controls).
   $effect(() => {
-    topbar.claim({ owner, actions: children, count, countLabel, crumb });
+    topbar.claim({ owner, actions: children, count, countLabel, crumb, note });
   });
   $effect(() => () => topbar.release(owner));
 </script>

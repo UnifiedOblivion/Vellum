@@ -105,7 +105,7 @@
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.1),
       var(--bevel-top),
-      0 1px 2px rgb(0 0 0 / 0.4);
+      0 1px 1px rgb(0 0 0 / 0.4); /* the key caps' shadow, so the two share one kind of paint */
     opacity: 0;
     pointer-events: none;
   }
@@ -194,5 +194,26 @@
     bottom: 6px;
     width: 1px;
     background: rgb(255 255 255 / 0.1);
+  }
+  /* Windows high contrast: the system's selection colours draw the choice, since the thumb's
+     own fill is forced to the page's background there. */
+  @media (forced-colors: active) {
+    .seg {
+      border-color: CanvasText;
+    }
+    .thumb,
+    .thumb.neutral {
+      forced-color-adjust: none;
+      background: Highlight;
+      box-shadow: none;
+    }
+    button.on {
+      forced-color-adjust: none;
+      color: HighlightText;
+    }
+    .on .tick,
+    .joined .tick {
+      color: HighlightText;
+    }
   }
 </style>

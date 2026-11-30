@@ -33,7 +33,7 @@
   const providers: { id: Exclude<CalendarProvider, "">; name: string; blurb: string; tile: string; icon?: IconName }[] = [
     { id: "google", name: "Google Calendar", blurb: "Your Google account", tile: "google-calendar" },
     { id: "microsoft", name: "Outlook", blurb: "Outlook.com or Microsoft 365", tile: "microsoft" },
-    { id: "local", name: "On this PC", blurb: "Stored locally, no account", tile: "vellum-calendar", icon: "calendar" },
+    { id: "local", name: "On this PC", blurb: "No account needed", tile: "vellum-calendar", icon: "calendar" },
   ];
   const service = (p: CalendarProvider) => (p === "google" ? "Google" : p === "microsoft" ? "Microsoft" : "");
 

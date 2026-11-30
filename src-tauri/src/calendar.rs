@@ -1,4 +1,4 @@
-//! The assistant's calendar, in whichever calendar the user picked in Settings → Calendar:
+//! The assistant's calendar, in whichever calendar the user picked in Connectors → Calendar:
 //! Google Calendar, Microsoft (Outlook.com and Microsoft 365, through Graph), or one kept on this
 //! PC in calendar.db.
 //!
@@ -768,9 +768,9 @@ async fn sign_in_flow(p: Provider, c: &Client) -> Result<String, String> {
     let link = auth_url(p, &c.id, &redirect, &ch, &state);
     let opened = tokio::task::spawn_blocking(move || crate::tools::shell_open(&link)).await.unwrap_or(false);
     if !opened {
-        return Err("Could not open your browser.".into());
+        return Err("Could not open your browser. Check your default browser in Windows Settings.".into());
     }
-    let (mut sock, back) = tokio::time::timeout(SIGN_IN_TIMEOUT, crate::mcp::redirect_at(listener, port, "/")).await.map_err(|_| "Sign-in timed out.".to_string())??;
+    let (mut sock, back) = tokio::time::timeout(SIGN_IN_TIMEOUT, crate::mcp::redirect_at(listener, port, "/")).await.map_err(|_| "Sign-in timed out. Try signing in again.".to_string())??;
     let Some(back) = back else {
         crate::mcp::reply(&mut sock, false).await;
         return Err("Sign-in was canceled or declined.".into());
@@ -881,9 +881,9 @@ impl CalError {
     /// For the model.
     fn tool_text(&self) -> String {
         match self {
-            Self::NotChosen => "No calendar is set up yet. Tell the user to choose one in Settings → Calendar: Google, Microsoft (Outlook) or one kept on this PC.".into(),
-            Self::NoClient(p) => format!("Sign-in for {} isn't set up in this copy of Vellum. Tell the user to finish it in Settings → Calendar.", p.name()),
-            Self::SignIn(p) => format!("Vellum isn't signed in to {}, or the sign-in expired. Tell the user to sign in under Settings → Calendar.", p.name()),
+            Self::NotChosen => "No calendar is set up yet. Tell the user to choose one in Connectors → Calendar: Google, Microsoft (Outlook) or one kept on this PC.".into(),
+            Self::NoClient(p) => format!("Sign-in for {} isn't set up in this copy of Vellum. Tell the user to finish it in Connectors → Calendar.", p.name()),
+            Self::SignIn(p) => format!("Vellum isn't signed in to {}, or the sign-in expired. Tell the user to sign in under Connectors → Calendar.", p.name()),
             Self::NoStore => "The calendar on this PC couldn't be opened.".into(),
             Self::Failed(m) => m.clone(),
         }
@@ -898,7 +898,7 @@ impl CalError {
             Self::Failed(m) => m.clone(),
         }
     }
-    /// The overlay offers Settings → Calendar for these.
+    /// The overlay offers Connectors → Calendar for these.
     fn needs_settings(&self) -> bool {
         matches!(self, Self::NotChosen | Self::NoClient(_) | Self::SignIn(_))
     }
@@ -1318,7 +1318,7 @@ pub async fn calendars(p: Provider, cal: &CalendarSettings) -> Result<Vec<Calend
 }
 
 // ---------------------------------------------------------------------------------------------
-// The app: Settings → Calendar
+// The app: Connectors → Calendar
 // ---------------------------------------------------------------------------------------------
 
 fn ctx_for(s: &Settings) -> Result<Ctx<'_>, CalError> {
@@ -1437,7 +1437,7 @@ pub async fn export(e: Event) -> Result<(), String> {
     if opened {
         Ok(())
     } else {
-        Err("No app is set in Windows to open calendar (.ics) files.".into())
+        Err("No app is set in Windows to open calendar (.ics) files. Choose a default app for .ics files in Windows Settings.".into())
     }
 }
 
@@ -1462,7 +1462,7 @@ pub fn label(name: &str) -> Option<&'static str> {
 /// The system prompt's lines about the calendar.
 pub fn prompt(s: &Settings) -> String {
     match Provider::from(&s.calendar.provider) {
-        None => "No calendar is set up. If the user asks about their calendar, tell them they can choose one in Settings → Calendar.\n".into(),
+        None => "No calendar is set up. If the user asks about their calendar, tell them they can choose one in Connectors → Calendar.\n".into(),
         Some(p) => format!(
             "The user's calendar is {}. Use calendar_list for what's on and calendar_add to add events, with local times worked out from today's date. \
              To change or delete an event, find it with calendar_list and use its [number]. Add guests only by email address.\n",
@@ -1532,7 +1532,7 @@ pub(crate) struct Outcome {
     pub out: ToolOutput,
     /// Events changed: refresh the app's list and the alert loop.
     pub changed: bool,
-    /// Offer Settings → Calendar on the answer card.
+    /// Offer Connectors → Calendar on the answer card.
     pub offer: bool,
 }
 
@@ -1680,7 +1680,7 @@ async fn delete(ctx: &Ctx<'_>, args: &Value) -> Result<Outcome, CalError> {
 }
 
 /// The assistant's entry point: runs the tool, refreshes the app's list after a change, and offers
-/// Settings → Calendar on the answer card when the calendar needs setting up.
+/// Connectors → Calendar on the answer card when the calendar needs setting up.
 pub async fn run(app: &tauri::AppHandle, s: &Settings, name: &str, args: &Value) -> ToolOutput {
     use tauri::Emitter;
     let o = execute(s, local(), name, args).await;
@@ -2095,8 +2095,15 @@ mod tests {
         let s = Settings::default();
         let o = execute(&s, None, "calendar_list", &json!({})).await;
         assert!(!o.out.ok && o.offer);
-        assert!(o.out.content.contains("Settings → Calendar"));
-        assert!(prompt(&s).contains("Settings → Calendar"));
+        // The calendar is set up under Connectors; nothing the assistant says may send the user
+        // to a Settings section that is no longer there.
+        assert!(o.out.content.contains("Connectors → Calendar"));
+        assert!(prompt(&s).contains("Connectors → Calendar"));
+        for e in [CalError::NotChosen, CalError::NoClient(Provider::Google), CalError::SignIn(Provider::Microsoft)] {
+            let said = e.tool_text();
+            assert!(said.contains("Connectors → Calendar") && !said.contains("Settings → Calendar"), "{said}");
+        }
+        assert!(!prompt(&s).contains("Settings → Calendar"));
         assert!(prompt(&local_settings()).contains("calendar_add"));
     }
 

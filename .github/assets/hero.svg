@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="h-t h-d">
   <title id="h-t">Vellum — voice dictation and a voice assistant for Windows 11</title>
-  <desc id="h-d">The Vellum mark and name, the line "Voice dictation and a voice assistant that show every word they changed", and a looping picture of dictation: hold Ctrl and Win, the pill shows Dictating, then Writing, then Inserted as the cleaned sentence lands on the page.</desc>
+  <desc id="h-d">The Vellum mark and name, the line "Voice dictation and a voice assistant that show every word they changed", and a looping picture of dictation: hold Ctrl and Win, the pill shows Dictating with the voice drawn as rows of dots, then Writing, then Inserted as the cleaned sentence lands on the page.</desc>
   <style>
     .h-ui { font-family: 'Segoe UI Variable Display', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif; }
     .h-book { font-family: Literata, Georgia, Cambria, 'Times New Roman', serif; }
@@ -22,8 +22,21 @@
     @keyframes h-done { 0%, 58.0% { opacity: 0; } 60.0%, 83.0% { opacity: 1; } 85.5%, 100% { opacity: 0; } }
     @keyframes h-rest { 0%, 3.0% { opacity: 1; } 5.0%, 83.5% { opacity: 0; } 86.0%, 100% { opacity: 1; } }
 
-    .h-reed { fill: url(#h-live); transform-box: fill-box; transform-origin: center; animation: h-reed 1.3s ease-in-out infinite; }
-    @keyframes h-reed { 0%, 100% { transform: scaleY(.3); } 22% { transform: scaleY(1); } 48% { transform: scaleY(.46); } 70% { transform: scaleY(.86); } }
+    /* The voice is a sheet of dots: a column shows one, two or three rows each side of the middle
+       row, a whole row at a time and with no easing, as the pill draws it. */
+    .h-l1, .h-l2, .h-l3 { opacity: 0; animation-duration: 1.4s; animation-timing-function: steps(1); animation-iteration-count: infinite; animation-delay: var(--d, 0s); }
+    .h-l1 { animation-name: var(--n1); }
+    .h-l2 { animation-name: var(--n2); }
+    .h-l3 { animation-name: var(--n3); }
+    .h-va { --n1: h-a1; --n2: h-a2; --n3: h-a3; }
+    .h-vb { --n1: h-b1; --n2: h-b2; --n3: h-b3; }
+    @keyframes h-a1 { 0% { opacity: 1; } 50% { opacity: 0; } 60% { opacity: 1; } 90% { opacity: 0; } }
+    @keyframes h-a2 { 0% { opacity: 0; } 10% { opacity: 1; } 40% { opacity: 0; } 70% { opacity: 1; } 80% { opacity: 0; } }
+    @keyframes h-a3 { 0% { opacity: 0; } 20% { opacity: 1; } 30% { opacity: 0; } }
+    @keyframes h-b1 { 0% { opacity: 0; } 10% { opacity: 1; } }
+    @keyframes h-b2 { 0% { opacity: 0; } 30% { opacity: 1; } 70% { opacity: 0; } 80% { opacity: 1; } 90% { opacity: 0; } }
+    @keyframes h-b3 { 0% { opacity: 0; } 40% { opacity: 1; } 60% { opacity: 0; } }
+
     .h-gleam { animation: h-gleam 1.15s cubic-bezier(.4,0,.2,1) infinite; }
     @keyframes h-gleam { 0% { transform: translateX(-40px); } 100% { transform: translateX(132px); } }
     .h-check { stroke-dasharray: 22; animation: h-check 10s cubic-bezier(.2,.7,.2,1) infinite; }
@@ -40,7 +53,7 @@
     @keyframes h-slat { 0%, 4.0% { opacity: 1; } 12.0% { opacity: .55; } 20.0% { opacity: 1; } 28.0% { opacity: .55; } 36.0% { opacity: 1; } 100% { opacity: 1; } }
 
     @media (prefers-reduced-motion: reduce) {
-      .h-key, .h-key .h-kf, .h-key .h-kt, .h-dict, .h-writ, .h-done, .h-rest, .h-reed, .h-gleam, .h-check, .h-land, .h-caret0, .h-blink, .h-slat { animation: none !important; }
+      .h-key, .h-key .h-kf, .h-key .h-kt, .h-dict, .h-writ, .h-done, .h-rest, .h-l1, .h-l2, .h-l3, .h-gleam, .h-check, .h-land, .h-caret0, .h-blink, .h-slat { animation: none !important; }
       .h-dict, .h-writ, .h-rest, .h-caret0 { opacity: 0; }
       .h-done, .h-land { opacity: 1; }
     }
@@ -48,25 +61,34 @@
   <defs>
     <clipPath id="h-frame"><rect width="960" height="400" rx="18"/></clipPath>
     <clipPath id="h-vr"><path d="M50 66 L70 12 H92 L60 90 H50 Z"/></clipPath>
-    <clipPath id="h-wave"><rect x="664" y="276" width="130" height="40"/></clipPath>
+    <clipPath id="h-wave"><rect x="664" y="276" width="133" height="40"/></clipPath>
+    <radialGradient id="h-light" gradientUnits="userSpaceOnUse" cx="640" cy="-40" r="620" gradientTransform="translate(640 -40) scale(1 0.62) translate(-640 40)"><stop offset="0" stop-color="#fff" stop-opacity="0.045"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
     <linearGradient id="h-arm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dcdce4"/></linearGradient>
-    <linearGradient id="h-live" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ddd6ff"/><stop offset="1" stop-color="#8b7af0"/></linearGradient>
     <linearGradient id="h-slatg" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="90"><stop offset="0" stop-color="#b4a7ff"/><stop offset="0.55" stop-color="#8b7af0"/><stop offset="1" stop-color="#5e4cc7"/></linearGradient>
     <linearGradient id="h-kg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#27272c"/><stop offset="1" stop-color="#1a1a1e"/></linearGradient>
     <linearGradient id="h-gl" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b7af0" stop-opacity="0"/><stop offset="0.7" stop-color="#b4a7ff"/><stop offset="1" stop-color="#ffffff"/></linearGradient>
-    <linearGradient id="h-fade" gradientUnits="userSpaceOnUse" x1="0" y1="250" x2="0" y2="400"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.55" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity="0.5"/></linearGradient>
+    <!-- a pane: a gradient and a hairline that catches the overhead light on its top edge -->
+    <linearGradient id="h-pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#17171b"/><stop offset="1" stop-color="#0f0f12"/></linearGradient>
+    <linearGradient id="h-edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.13"/><stop offset="0.12" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#fff" stop-opacity="0.08"/></linearGradient>
+    <!-- the pill's machined fill, the same in every state -->
+    <linearGradient id="h-pill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16161b"/><stop offset="1" stop-color="#09090b"/></linearGradient>
+    <!-- the horizon: dots on a 6px grid, pale at the crest and faint at the ground -->
+    <linearGradient id="h-fade" gradientUnits="userSpaceOnUse" x1="0" y1="336" x2="0" y2="400"><stop offset="0" stop-color="#fff" stop-opacity="0.85"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.4"/><stop offset="1" stop-color="#fff" stop-opacity="0.12"/></linearGradient>
     <mask id="h-mist"><rect width="960" height="400" fill="url(#h-fade)"/></mask>
-    <pattern id="h-d1" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="3.5" cy="3.5" r="0.9" fill="#5a5a63"/></pattern>
-    <pattern id="h-d2" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="3.5" cy="3.5" r="1.5" fill="#76767f"/></pattern>
-    <pattern id="h-d3" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="3.5" cy="3.5" r="2.2" fill="#a6a6ae"/></pattern>
+    <pattern id="h-dot" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="translate(0 4)"><circle cx="3" cy="3" r="1.25" fill="#f0f0f3"/></pattern>
+    <!-- the voice: seven rows of dots on a 5px pitch, the middle row pearl, the next pair pale violet, the outer pairs violet -->
+    <pattern id="h-vd" width="5" height="35" patternUnits="userSpaceOnUse" patternTransform="translate(0 278.5)">
+      <circle cx="2.5" cy="2.5" r="1.3" fill="#8b7af0"/><circle cx="2.5" cy="7.5" r="1.3" fill="#8b7af0"/><circle cx="2.5" cy="12.5" r="1.3" fill="#b4a7ff"/><circle cx="2.5" cy="17.5" r="1.3" fill="#f0f0f3"/><circle cx="2.5" cy="22.5" r="1.3" fill="#b4a7ff"/><circle cx="2.5" cy="27.5" r="1.3" fill="#8b7af0"/><circle cx="2.5" cy="32.5" r="1.3" fill="#8b7af0"/>
+    </pattern>
+    <pattern id="h-wd" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="translate(0 293.5)"><circle cx="2.5" cy="2.5" r="1.3" fill="#5a5a63"/></pattern>
+    <g id="h-col"><rect class="h-l1" y="288.5" width="5" height="15" fill="url(#h-vd)"/><rect class="h-l2" y="283.5" width="5" height="25" fill="url(#h-vd)"/><rect class="h-l3" y="278.5" width="5" height="35" fill="url(#h-vd)"/></g>
   </defs>
 
   <g clip-path="url(#h-frame)">
-    <rect width="960" height="400" fill="#08080a"/>
-    <g mask="url(#h-mist)" opacity="0.62">
-      <path d="M0 400 L0 279.5 L16 277.0 L32 276.5 L48 277.4 L64 278.7 L80 279.4 L96 279.2 L112 278.0 L128 276.4 L144 275.3 L160 275.4 L176 277.1 L192 280.3 L208 284.2 L224 287.7 L240 290.0 L256 290.2 L272 288.2 L288 284.5 L304 280.2 L320 276.2 L336 273.7 L352 273.2 L368 274.5 L384 277.0 L400 279.8 L416 282.2 L432 283.5 L448 283.9 L464 283.8 L480 284.2 L496 285.8 L512 289.2 L528 294.2 L544 300.2 L560 306.1 L576 310.8 L592 313.2 L608 313.1 L624 310.6 L640 306.5 L656 302.0 L672 298.0 L688 295.1 L704 293.3 L720 292.1 L736 290.9 L752 288.7 L768 285.1 L784 280.3 L800 274.9 L816 269.7 L832 266.0 L848 264.2 L864 264.7 L880 267.0 L896 270.1 L912 272.8 L928 274.1 L944 273.5 L960 270.9 L960 400 Z" fill="#08080a"/><path d="M0 400 L0 279.5 L16 277.0 L32 276.5 L48 277.4 L64 278.7 L80 279.4 L96 279.2 L112 278.0 L128 276.4 L144 275.3 L160 275.4 L176 277.1 L192 280.3 L208 284.2 L224 287.7 L240 290.0 L256 290.2 L272 288.2 L288 284.5 L304 280.2 L320 276.2 L336 273.7 L352 273.2 L368 274.5 L384 277.0 L400 279.8 L416 282.2 L432 283.5 L448 283.9 L464 283.8 L480 284.2 L496 285.8 L512 289.2 L528 294.2 L544 300.2 L560 306.1 L576 310.8 L592 313.2 L608 313.1 L624 310.6 L640 306.5 L656 302.0 L672 298.0 L688 295.1 L704 293.3 L720 292.1 L736 290.9 L752 288.7 L768 285.1 L784 280.3 L800 274.9 L816 269.7 L832 266.0 L848 264.2 L864 264.7 L880 267.0 L896 270.1 L912 272.8 L928 274.1 L944 273.5 L960 270.9 L960 400 Z" fill="url(#h-d1)"/>
-      <path d="M0 400 L0 325.4 L16 327.6 L32 329.8 L48 331.0 L64 330.7 L80 328.8 L96 325.5 L112 321.8 L128 318.7 L144 317.1 L160 317.5 L176 319.8 L192 323.6 L208 328.0 L224 331.9 L240 334.9 L256 336.6 L272 337.4 L288 337.9 L304 338.8 L320 340.6 L336 343.4 L352 346.8 L368 350.0 L384 352.0 L400 352.0 L416 349.8 L432 345.5 L448 339.9 L464 334.0 L480 328.8 L496 324.9 L512 322.7 L528 321.7 L544 321.2 L560 320.5 L576 318.9 L592 316.4 L608 313.2 L624 310.0 L640 307.7 L656 306.8 L672 307.6 L688 309.7 L704 312.3 L720 314.4 L736 315.1 L752 313.9 L768 310.7 L784 306.2 L800 301.2 L816 296.7 L832 293.3 L848 291.5 L864 290.9 L880 290.9 L896 290.8 L912 290.0 L928 288.3 L944 286.1 L960 284.1 L960 400 Z" fill="#08080a"/><path d="M0 400 L0 325.4 L16 327.6 L32 329.8 L48 331.0 L64 330.7 L80 328.8 L96 325.5 L112 321.8 L128 318.7 L144 317.1 L160 317.5 L176 319.8 L192 323.6 L208 328.0 L224 331.9 L240 334.9 L256 336.6 L272 337.4 L288 337.9 L304 338.8 L320 340.6 L336 343.4 L352 346.8 L368 350.0 L384 352.0 L400 352.0 L416 349.8 L432 345.5 L448 339.9 L464 334.0 L480 328.8 L496 324.9 L512 322.7 L528 321.7 L544 321.2 L560 320.5 L576 318.9 L592 316.4 L608 313.2 L624 310.0 L640 307.7 L656 306.8 L672 307.6 L688 309.7 L704 312.3 L720 314.4 L736 315.1 L752 313.9 L768 310.7 L784 306.2 L800 301.2 L816 296.7 L832 293.3 L848 291.5 L864 290.9 L880 290.9 L896 290.8 L912 290.0 L928 288.3 L944 286.1 L960 284.1 L960 400 Z" fill="url(#h-d2)"/>
-      <path d="M0 400 L0 391.8 L16 391.2 L32 389.9 L48 388.3 L64 387.2 L80 386.6 L96 386.5 L112 386.3 L128 385.4 L144 383.4 L160 380.1 L176 375.5 L192 370.5 L208 365.6 L224 361.8 L240 359.6 L256 359.0 L272 359.7 L288 361.1 L304 362.3 L320 362.7 L336 362.1 L352 360.7 L368 358.8 L384 357.1 L400 356.1 L416 355.9 L432 356.6 L448 357.5 L464 357.9 L480 357.3 L496 355.3 L512 352.0 L528 347.9 L544 343.7 L560 340.4 L576 338.5 L592 338.3 L608 339.6 L624 341.8 L640 344.3 L656 346.4 L672 347.7 L688 348.5 L704 349.1 L720 350.0 L736 351.8 L752 354.7 L768 358.6 L784 362.8 L800 366.7 L816 369.4 L832 370.5 L848 369.8 L864 367.6 L880 364.7 L896 361.9 L912 359.8 L928 358.8 L944 358.7 L960 359.2 L960 400 Z" fill="#08080a"/><path d="M0 400 L0 391.8 L16 391.2 L32 389.9 L48 388.3 L64 387.2 L80 386.6 L96 386.5 L112 386.3 L128 385.4 L144 383.4 L160 380.1 L176 375.5 L192 370.5 L208 365.6 L224 361.8 L240 359.6 L256 359.0 L272 359.7 L288 361.1 L304 362.3 L320 362.7 L336 362.1 L352 360.7 L368 358.8 L384 357.1 L400 356.1 L416 355.9 L432 356.6 L448 357.5 L464 357.9 L480 357.3 L496 355.3 L512 352.0 L528 347.9 L544 343.7 L560 340.4 L576 338.5 L592 338.3 L608 339.6 L624 341.8 L640 344.3 L656 346.4 L672 347.7 L688 348.5 L704 349.1 L720 350.0 L736 351.8 L752 354.7 L768 358.6 L784 362.8 L800 366.7 L816 369.4 L832 370.5 L848 369.8 L864 367.6 L880 364.7 L896 361.9 L912 359.8 L928 358.8 L944 358.7 L960 359.2 L960 400 Z" fill="url(#h-d3)"/>
+    <rect width="960" height="400" fill="#060607"/>
+    <rect width="960" height="400" fill="url(#h-light)"/>
+    <g mask="url(#h-mist)" opacity="0.5">
+      <path d="M0 400V382H24V376H48V370H84V376H108V382H132V388H156V382H180V376H192V370H216V364H252V370H276V376H312V382H336V376H360V370H372V364H396V358H432V364H456V370H480V376H504V382H528V376H540V370H564V364H576V358H600V352H636V358H660V364H684V358H708V352H732V346H768V352H792V346H816V340H852V346H876V352H900V358H924V364H948V370H960V400Z" fill="url(#h-dot)"/>
     </g>
   </g>
   <rect x="0.5" y="0.5" width="959" height="399" rx="17.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>
@@ -89,31 +111,31 @@
 
   <!-- hold Ctrl + Win -->
   <g transform="translate(64 0)">
-    <g transform="translate(0 286)">
-      <rect class="h-kd" x="0" y="3" width="62" height="40" rx="9" fill="#050506"/>
+    <g transform="translate(0 280)">
+      <rect class="h-kd" x="0" y="3" width="62" height="40" rx="9" fill="#030304"/>
       <g class="h-key">
         <rect class="h-kf" x="0" y="0" width="62" height="40" rx="9"/>
         <rect x="0.5" y="0.5" width="61" height="39" rx="8.5" fill="none" stroke="#fff" stroke-opacity="0.14"/>
         <text class="h-ui h-kt" x="31" y="26" text-anchor="middle" font-size="16" font-weight="600">Ctrl</text>
       </g>
     </g>
-    <g transform="translate(70 286)">
-      <rect class="h-kd" x="0" y="3" width="46" height="40" rx="9" fill="#050506"/>
+    <g transform="translate(70 280)">
+      <rect class="h-kd" x="0" y="3" width="46" height="40" rx="9" fill="#030304"/>
       <g class="h-key">
         <rect class="h-kf" x="0" y="0" width="46" height="40" rx="9"/>
         <rect x="0.5" y="0.5" width="45" height="39" rx="8.5" fill="none" stroke="#fff" stroke-opacity="0.14"/>
         <g class="h-kt" transform="translate(15 12)"><rect width="7" height="7" rx="1"/><rect x="9" width="7" height="7" rx="1"/><rect y="9" width="7" height="7" rx="1"/><rect x="9" y="9" width="7" height="7" rx="1"/></g>
       </g>
     </g>
-    <text class="h-ui" x="132" y="312" font-size="17" font-weight="500" fill="#888891">Hold, speak, release.</text>
+    <text class="h-ui" x="132" y="306" font-size="17" font-weight="500" fill="#888891">Hold, speak, release.</text>
   </g>
 
   <!-- the page the words land on -->
-  <rect x="612" y="44" width="292" height="200" rx="14" fill="#0f0f11"/>
-  <rect x="612.5" y="44.5" width="291" height="199" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>
-  <path d="M612.5 80.5H903.5" stroke="#fff" stroke-opacity="0.06"/>
+  <rect x="612" y="44" width="292" height="200" rx="14" fill="url(#h-pane)"/>
+  <rect x="612.5" y="44.5" width="291" height="199" rx="13.5" fill="none" stroke="url(#h-edge)"/>
+  <path d="M612.5 80.5H903.5" stroke="#fff" stroke-opacity="0.055"/>
   <g fill="none" stroke="#5a5a63" stroke-width="1.1"><path d="M828 62.5h9"/><rect x="852.5" y="58.5" width="8" height="8"/><path d="M876 58.5l8 8M884 58.5l-8 8"/></g>
-  <text class="h-ui" x="636" y="67" font-size="12.5" font-weight="500" fill="#76767f">Any Windows app</text>
+  <text class="h-ui" x="636" y="67" font-size="12.5" font-weight="500" fill="#888891">Any Windows app</text>
   <rect class="h-caret0" x="636" y="102" width="2" height="20" fill="#f4f4f6"/>
   <g class="h-land h-book" font-size="20" fill="#f4f4f6">
     <text x="636" y="119">Let’s ship the build</text>
@@ -123,31 +145,38 @@
 
   <!-- the pill: at rest, Dictating, Writing, Inserted -->
   <g class="h-rest">
-    <rect x="713" y="285" width="90" height="22" rx="11" fill="#0a0a0c"/>
-    <rect x="713.5" y="285.5" width="89" height="21" rx="10.5" fill="none" stroke="#fff" stroke-opacity="0.2"/>
+    <rect x="713" y="285" width="90" height="22" rx="11" fill="url(#h-pill)"/>
+    <rect x="713.5" y="285.5" width="89" height="21" rx="10.5" fill="none" stroke="#fff" stroke-opacity="0.22"/>
     <g fill="#a6a6ae"><rect x="745" y="293" width="2" height="6" rx="1"/><rect x="749" y="291.5" width="2" height="9" rx="1"/><rect x="753" y="293" width="2" height="6" rx="1"/><rect x="757" y="290" width="2" height="12" rx="1"/><rect x="761" y="293" width="2" height="6" rx="1"/><rect x="765" y="291.5" width="2" height="9" rx="1"/><rect x="769" y="293" width="2" height="6" rx="1"/></g>
   </g>
   <g class="h-dict">
-    <rect x="602" y="262" width="312" height="68" rx="34" fill="#8b7af0" fill-opacity="0.13"/>
-    <rect x="608" y="268" width="300" height="56" rx="28" fill="#0a0a0c"/>
-    <rect x="608.75" y="268.75" width="298.5" height="54.5" rx="27.25" fill="none" stroke="#8b7af0" stroke-opacity="0.75" stroke-width="1.5"/>
+    <rect x="602" y="262" width="312" height="68" rx="34" fill="#8b7af0" fill-opacity="0.12"/>
+    <rect x="608" y="268" width="300" height="56" rx="28" fill="url(#h-pill)"/>
+    <rect x="608.75" y="268.75" width="298.5" height="54.5" rx="27.25" fill="none" stroke="#8b7af0" stroke-opacity="0.65" stroke-width="1.5"/>
     <circle cx="640" cy="296" r="19" fill="#17171b" stroke="#fff" stroke-opacity="0.1"/>
     <g fill="none" stroke="#ddd6ff" stroke-width="1.7"><rect x="636.2" y="286.5" width="7.6" height="12" rx="3.8" fill="#b4a7ff" fill-opacity="0.35"/><path d="M633 295.5a7 7 0 0 0 14 0M640 302.6v3.6M636 306.4h8"/></g>
-    <g clip-path="url(#h-wave)"><rect class="h-reed" style="animation-delay:0s" x="668.0" y="291.3" width="2.2" height="9.5" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.14s" x="672.2" y="290.0" width="2.2" height="12.0" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.27s" x="676.4" y="289.6" width="2.2" height="12.8" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.41s" x="680.6" y="288.9" width="2.2" height="14.3" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.55s" x="684.8" y="287.5" width="2.2" height="17.1" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.69s" x="689.0" y="282.0" width="2.2" height="27.9" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.82s" x="693.2" y="282.9" width="2.2" height="26.2" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.96s" x="697.4" y="289.6" width="2.2" height="12.9" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.1s" x="701.6" y="284.2" width="2.2" height="23.6" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.23s" x="705.8" y="285.7" width="2.2" height="20.6" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.07s" x="710.0" y="289.2" width="2.2" height="13.6" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.21s" x="714.2" y="287.5" width="2.2" height="17.1" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.34s" x="718.4" y="282.0" width="2.2" height="28.0" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.48s" x="722.6" y="281.6" width="2.2" height="28.8" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.62s" x="726.8" y="288.6" width="2.2" height="14.7" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.76s" x="731.0" y="280.5" width="2.2" height="31.0" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.89s" x="735.2" y="280.5" width="2.2" height="30.9" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.03s" x="739.4" y="286.8" width="2.2" height="18.4" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.17s" x="743.6" y="288.2" width="2.2" height="15.6" rx="1.1"/><rect class="h-reed" style="animation-delay:0s" x="747.8" y="287.5" width="2.2" height="17.1" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.14s" x="752.0" y="285.4" width="2.2" height="21.1" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.28s" x="756.2" y="289.1" width="2.2" height="13.7" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.41s" x="760.4" y="282.3" width="2.2" height="27.4" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.55s" x="764.6" y="281.2" width="2.2" height="29.5" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.69s" x="768.8" y="287.1" width="2.2" height="17.7" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.83s" x="773.0" y="287.6" width="2.2" height="16.8" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.96s" x="777.2" y="287.8" width="2.2" height="16.5" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.1s" x="781.4" y="290.7" width="2.2" height="10.5" rx="1.1"/><rect class="h-reed" style="animation-delay:-1.24s" x="785.6" y="290.8" width="2.2" height="10.3" rx="1.1"/><rect class="h-reed" style="animation-delay:-0.07s" x="789.8" y="287.9" width="2.2" height="16.2" rx="1.1"/></g>
+    <g transform="translate(668 0)">
+      <rect y="293.5" width="125" height="5" fill="url(#h-vd)"/>
+      <use href="#h-col" x="0" class="h-va" style="--d:-1.26s"/><use href="#h-col" x="5" class="h-vb" style="--d:-.2s"/><use href="#h-col" x="10" class="h-va" style="--d:-1.12s"/><use href="#h-col" x="15" class="h-va" style="--d:-.98s"/><use href="#h-col" x="20" class="h-vb" style="--d:-.06s"/>
+      <use href="#h-col" x="25" class="h-va" style="--d:-.84s"/><use href="#h-col" x="30" class="h-vb" style="--d:-1.32s"/><use href="#h-col" x="35" class="h-va" style="--d:-.7s"/><use href="#h-col" x="40" class="h-vb" style="--d:-1.18s"/><use href="#h-col" x="45" class="h-va" style="--d:-.56s"/>
+      <use href="#h-col" x="50" class="h-va" style="--d:-.42s"/><use href="#h-col" x="55" class="h-vb" style="--d:-.9s"/><use href="#h-col" x="60" class="h-va" style="--d:-.28s"/><use href="#h-col" x="65" class="h-vb" style="--d:-.76s"/><use href="#h-col" x="70" class="h-va" style="--d:-.14s"/>
+      <use href="#h-col" x="75" class="h-vb" style="--d:-.62s"/><use href="#h-col" x="80" class="h-va" style="--d:0s"/><use href="#h-col" x="85" class="h-vb" style="--d:-.48s"/><use href="#h-col" x="90" class="h-va" style="--d:-1.26s"/><use href="#h-col" x="95" class="h-vb" style="--d:-.34s"/>
+      <use href="#h-col" x="100" class="h-va" style="--d:-1.12s"/><use href="#h-col" x="105" class="h-va" style="--d:-.98s"/><use href="#h-col" x="110" class="h-vb" style="--d:-.2s"/><use href="#h-col" x="115" class="h-va" style="--d:-.84s"/><use href="#h-col" x="120" class="h-vb" style="--d:-1.04s"/>
+    </g>
     <text class="h-ui" x="806" y="302" font-size="17" font-weight="600" fill="#f4f4f6">Dictating</text>
   </g>
   <g class="h-writ">
-    <rect x="608" y="268" width="300" height="56" rx="28" fill="#0a0a0c"/>
-    <rect x="608.5" y="268.5" width="299" height="55" rx="27.5" fill="none" stroke="#fff" stroke-opacity="0.14"/>
+    <rect x="608" y="268" width="300" height="56" rx="28" fill="url(#h-pill)"/>
+    <rect x="608.5" y="268.5" width="299" height="55" rx="27.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <circle cx="640" cy="296" r="19" fill="#17171b" stroke="#fff" stroke-opacity="0.1"/>
     <g transform="translate(629 285) scale(0.22)"><path fill="#f4f4f6" d="M8 12 H30 L50 66 V90 H40 Z"/><path fill="#8b7af0" d="M50 66 L70 12 H92 L60 90 H50 Z"/></g>
-    <g fill="#5a5a63"><rect x="668.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="672.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="676.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="680.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="684.8" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="689.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="693.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="697.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="701.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="705.8" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="710.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="714.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="718.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="722.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="726.8" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="731.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="735.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="739.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="743.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="747.8" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="752.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="756.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="760.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="764.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="768.8" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="773.0" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="777.2" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="781.4" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="785.6" y="294.6" width="2.2" height="2.8" rx="1.1"/><rect x="789.8" y="294.6" width="2.2" height="2.8" rx="1.1"/></g>
-    <g clip-path="url(#h-wave)"><rect class="h-gleam" x="664" y="294.6" width="40" height="2.8" rx="1.4" fill="url(#h-gl)"/></g>
+    <g transform="translate(668 0)"><rect y="293.5" width="125" height="5" fill="url(#h-wd)"/></g>
+    <g clip-path="url(#h-wave)"><rect class="h-gleam" x="664" y="294.7" width="40" height="2.6" rx="1.3" fill="url(#h-gl)"/></g>
     <text class="h-ui" x="806" y="302" font-size="17" font-weight="600" fill="#a6a6ae">Writing</text>
   </g>
   <g class="h-done">
-    <rect x="688" y="268" width="140" height="56" rx="28" fill="#0a0a0c"/>
-    <rect x="688.5" y="268.5" width="139" height="55" rx="27.5" fill="none" stroke="#fff" stroke-opacity="0.14"/>
+    <rect x="688" y="268" width="140" height="56" rx="28" fill="url(#h-pill)"/>
+    <rect x="688.5" y="268.5" width="139" height="55" rx="27.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <path class="h-check" d="M711 296.5l5.5 5.5 10.5-11.5" fill="none" stroke="#f4f4f6" stroke-width="2"/>
     <text class="h-ui" x="738" y="302" font-size="17" font-weight="600" fill="#f4f4f6">Inserted</text>
   </g>

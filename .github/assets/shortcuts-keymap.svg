@@ -58,64 +58,71 @@
       .k-k, .k-f, .k-t, .k-rim { animation: none !important; }
     }
   </style>
-  <rect width="960" height="444" rx="18" fill="#08080a"/>
+  <defs>
+    <!-- a pane: a gradient and a hairline that catches the overhead light on its top edge -->
+    <linearGradient id="k-pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#17171b"/><stop offset="1" stop-color="#0f0f12"/></linearGradient>
+    <linearGradient id="k-edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.13"/><stop offset="0.12" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#fff" stop-opacity="0.08"/></linearGradient>
+    <radialGradient id="k-light" gradientUnits="userSpaceOnUse" cx="640" cy="-40" r="620" gradientTransform="translate(640 -40) scale(1 0.66) translate(-640 40)"><stop offset="0" stop-color="#fff" stop-opacity="0.04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="960" height="444" rx="18" fill="#060607"/>
+  <rect width="960" height="444" rx="18" fill="url(#k-light)"/>
   <rect x="0.5" y="0.5" width="959" height="443" rx="17.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>
   <g transform="translate(52 44)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim0" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Dictate</text>
-    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Clean text lands at your cursor.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k0"><rect class="k-f k-f0" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t0" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k0"><rect class="k-f k-f0" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t0" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g></g>
   </g>
   <g transform="translate(344 44)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim1" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Hands-free</text>
-    <rect x="182.4" y="25.5" width="67.6" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="182.4" y="25.5" width="67.6" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="216.2" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Toggle</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Press to start, again to finish.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t1" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t1" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="80" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="80" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="79" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H71" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t1" x="40" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Space</text></g></g></g>
   </g>
   <g transform="translate(636 44)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim2" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Edit or write</text>
-    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Rewrite a selection, or draft.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t2" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t2" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="56" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="56" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="55" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H47" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t2" x="28" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Alt</text></g></g></g>
   </g>
   <g transform="translate(52 232)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim3" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Ask assistant</text>
-    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Ask aloud, or circle on screen.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t3" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t3" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="72" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="72" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="71" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H63" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t3" x="36" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Shift</text></g></g></g>
   </g>
   <g transform="translate(344 232)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim4" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Paste last</text>
-    <rect x="190" y="25.5" width="60" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="190" y="25.5" width="60" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="220" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Press</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Insert your last dictation again.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="56" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="56" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="55" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H47" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="28" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Alt</text></g></g><g transform="translate(88 0)"><rect y="3.5" width="72" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="72" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="71" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H63" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="36" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Shift</text></g></g><g transform="translate(168 0)"><rect y="3.5" width="46" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="46" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="45" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H37" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="23" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Z</text></g></g></g>
   </g>
   <g transform="translate(636 232)">
-    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
-    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect width="272" height="168" rx="14" fill="url(#k-pane)"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="url(#k-edge)"/>
     <rect class="k-rim k-rim5" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
     <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Cancel</text>
-    <rect x="190" y="25.5" width="60" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <rect x="190" y="25.5" width="60" height="25" rx="5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
     <text class="k-ui" x="220" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Press</text>
     <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Stop recording; nothing is sent.</text>
     <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="58" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k5"><rect class="k-f k-f5" width="58" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="57" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H49" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t5" x="29" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Esc</text></g></g></g>

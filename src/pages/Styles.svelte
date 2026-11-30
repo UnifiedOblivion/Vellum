@@ -4,22 +4,27 @@
   import CleanupEditor from "../components/CleanupEditor.svelte";
   import Switch from "../components/Switch.svelte";
   import Icon from "../components/Icon.svelte";
-  import Confirm from "../components/Confirm.svelte";
   import PageActions from "../components/PageActions.svelte";
-  import { toast } from "../lib/toast.svelte";
+  import { removed } from "../lib/undo";
 
   const s = $derived(store.settings!);
   /** The style open in the editor: "default", or an app style's id. */
   let open = $state<string>("default");
-  let confirmDelete = $state(false);
-  let target = $state<{ id: string; name: string } | null>(null);
 
-  function deleteStyle() {
-    const t = target;
-    if (!t) return;
-    store.update((x) => (x.appStyles = x.appStyles.filter((y) => y.id !== t.id)));
-    if (open === t.id) open = "default";
-    toast(`Deleted “${t.name || "Untitled style"}”`, "info");
+  /** Deleting a style is done at once (its apps fall back to the default style) and can be
+   *  undone from the toast: the style goes back where it was, and opens again. */
+  function deleteStyle(id: string) {
+    const at = s.appStyles.findIndex((y) => y.id === id);
+    if (at < 0) return;
+    const kept = $state.snapshot(s.appStyles[at]) as AppStyle;
+    store.update((x) => (x.appStyles = x.appStyles.filter((y) => y.id !== id)));
+    if (open === id) open = "default";
+    removed(`Deleted “${kept.name || "Untitled style"}”`, () => {
+      store.update((x) => {
+        if (!x.appStyles.some((y) => y.id === kept.id)) x.appStyles.splice(Math.min(at, x.appStyles.length), 0, kept);
+      });
+      open = kept.id;
+    });
   }
   let newProc = $state<Record<string, string>>({});
   const persist = () => store.persist();
@@ -66,12 +71,9 @@
   >
 </PageActions>
 
-<header class="page-head">
-  <h1 class="h-page">Styles</h1>
-  <p class="lede">
-    Control how Vellum cleans up your dictation. The default style applies everywhere; app styles override it inside the apps you list.
-  </p>
-</header>
+<p class="lede page-lede">
+  Control how Vellum cleans up your dictation. The default style applies everywhere; app styles override it inside the apps you list.
+</p>
 
 <div class="split">
   <!-- The styles, master: one flat list in the rail's own language. -->
@@ -107,7 +109,7 @@
       <div class="detail-head">
         <div>
           <h2 class="h-section">Default</h2>
-          <p class="detail-sub">Applies to any app without a custom style</p>
+          <p class="detail-sub">Applies to any app without an app style</p>
         </div>
       </div>
       <CleanupEditor bind:value={s.cleanup} onchange={persist} />
@@ -126,12 +128,8 @@
                 <span class="use-k" aria-hidden="true">Use this style</span>
                 <Switch label="Enable {st.name || 'this'} style" bind:checked={st.enabled} onchange={persist} />
               </span>
-              <button
-                class="btn sm quiet danger"
-                onclick={() => {
-                  target = { id: st.id, name: st.name };
-                  confirmDelete = true;
-                }}><Icon name="trash" size={14} />Delete</button
+              <button class="btn sm quiet danger" onclick={() => deleteStyle(st.id)} data-tip-desc="Apps assigned to this style revert to your default style. You can undo this for 6 seconds."
+                ><Icon name="trash" size={14} />Delete</button
               >
             </div>
           </div>
@@ -180,14 +178,6 @@
     {/if}
   </section>
 </div>
-
-<Confirm
-  bind:open={confirmDelete}
-  title="Delete “{target?.name || 'Untitled style'}”?"
-  body="Apps assigned to this style will revert to your default style."
-  confirm="Delete style"
-  onconfirm={deleteStyle}
-/>
 
 <style>
   /* Master and detail side by side; the list stays in view while the editor scrolls. */

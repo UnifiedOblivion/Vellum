@@ -1,10 +1,11 @@
 <script lang="ts">
-  /* A shortcut's identity: its glyph lit inside a well of its own colour (tokens.css --hue-*).
-   * The material is the shared .lit-well (app.css); this sets the shortcut's ramp and its states:
-   *   on     the shortcut in focus (hovered card, chosen legend chip): the light pools brighter
-   *          and the colour blooms onto the card beneath;
-   *   live   recording a new chord for it: the light breathes and a ring keeps leaving the well,
-   *          only for as long as the recording lasts;
+  /* A shortcut's identity: its glyph lit inside a pearl well. The shortcuts are told apart by
+   * their glyphs and names, never by a hue of their own (the colour law: pearl for controls, the
+   * main colour only for what is live). The material is the shared .lit-well (app.css); this
+   * sets its states:
+   *   on     the shortcut in focus (hovered card, chosen legend chip): the light pools brighter;
+   *   live   recording a new chord for it: the well takes the main colour, its light breathes
+   *          and a ring keeps leaving it, only for as long as the recording lasts;
    *   saved  a new chord just saved: one small pop.
    * Decorative: the name always sits beside it. */
   import ActionGlyph, { type ActionTone } from "./ActionGlyph.svelte";
@@ -25,9 +26,6 @@
   class:live
   class:saved
   style:--s="{size}px"
-  style:--w-hi="var(--hue-{tone}-hi-rgb)"
-  style:--w="var(--hue-{tone}-rgb)"
-  style:--w-lo="var(--hue-{tone}-lo-rgb)"
   aria-hidden="true"
 >
   {#if live}<i class="ring"></i>{/if}
@@ -39,10 +37,12 @@
     width: var(--s);
     height: var(--s);
     border-radius: calc(var(--s) * 0.3);
-    /* The colour's own ramp, as a backlit precision key switch rather than a glowing tile: the
-       glyph's light pooled tight behind it, the body tinted with the colour down to its deep
-       foot, a crisp rim of the colour, and only a faint cast below. The glyph's lines run from
-       the pale top colour to the colour itself. */
+    /* A pearl ramp, as a backlit precision key switch rather than a glowing tile: the glyph's
+       light pooled tight behind it, the body lit down to its deep foot, a crisp rim, and only a
+       faint cast below. The glyph's lines run from white to pearl. */
+    --w-hi: 255 255 255;
+    --w: 206 206 216;
+    --w-lo: 84 84 96;
     --w-core: 0.24;
     --w-top: 0.22;
     --w-foot: 0.22;
@@ -83,7 +83,14 @@
     opacity: 1;
   }
 
-  /* Recording: the light breathes and a ring leaves the well, while the recording lasts. */
+  /* Recording: the well takes the main colour, the light breathes and a ring leaves the well,
+     while the recording lasts. */
+  .aw.live {
+    --w-hi: var(--live-2-rgb);
+    --w: var(--live-rgb);
+    --w-lo: var(--live-rgb);
+    --w-foot: 0.1;
+  }
   .live::before {
     animation: breathe 1500ms var(--ease-in-out) infinite;
   }

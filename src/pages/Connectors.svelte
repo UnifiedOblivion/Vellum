@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** The view last shown in this window, so coming back to Connectors opens where you were. */
+  let lastView: "services" | "calendar" = "services";
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { slide } from "svelte/transition";
@@ -16,7 +21,32 @@
   import Menu, { type MenuItem } from "../components/Menu.svelte";
   import BrandTile from "../components/BrandTile.svelte";
   import PageActions from "../components/PageActions.svelte";
+  import CalendarSection from "../components/CalendarSection.svelte";
   import { toast } from "../lib/toast.svelte";
+
+  let { section = null, at = 0 }: { section?: string | null; at?: number } = $props();
+
+  // ---------- two views, switched from the top bar: the services, and the calendar ----------
+  // The calendar used to be a Settings section; it is a service the assistant uses, so it lives
+  // here now. "calendar" links (the overlay's "Settings → Calendar") open this view.
+  type View = "services" | "calendar";
+  const VIEWS: { value: View; label: string }[] = [
+    { value: "services", label: "Services" },
+    { value: "calendar", label: "Calendar" },
+  ];
+  let view = $state<View>(lastView);
+  $effect(() => {
+    lastView = view;
+  });
+  function show(v: View) {
+    view = v;
+    document.getElementById("page")?.scrollTo({ top: 0 });
+  }
+  // Asked for by a link, on arrival or while this page is open; `at` tells two asks apart.
+  $effect.pre(() => {
+    void at;
+    if (section === "calendar") view = "calendar";
+  });
 
   const s = $derived(store.settings!);
   let statuses = $state<Record<string, ConnectorStatus>>({});
@@ -195,23 +225,29 @@
 </script>
 
 <!-- The top bar: the gallery's filter and the way to add a server that isn't in it. -->
-<PageActions>
-  <label class="search-field tb-filter">
-    <Icon name="search" size={14} />
-    <input class="input sm" type="search" placeholder="Filter services" spellcheck="false" bind:value={query} aria-label="Filter services" />
-  </label>
-  <button class="btn sm" onclick={() => (custom = true)} title="Custom server" data-tip-desc="Add an MCP server by URL or local command."
-    ><Icon name="plus" size={14} />Custom server</button
-  >
+<PageActions crumb={view === "calendar" ? "Calendar" : undefined}>
+  <Segmented label="Connectors view" value={view} onchange={show} options={VIEWS} />
+  {#if view === "services"}
+    <label class="search-field tb-filter">
+      <Icon name="search" size={14} />
+      <input class="input sm" type="search" placeholder="Filter services" spellcheck="false" bind:value={query} aria-label="Filter services" />
+    </label>
+    <button class="btn sm custom-btn" onclick={() => (custom = true)} title="Custom server" aria-label="Custom server" data-tip-desc="Add an MCP server by URL or local command."
+      ><Icon name="plus" size={14} /><span class="custom-label">Custom server</span></button
+    >
+  {/if}
 </PageActions>
 
-<header class="page-head">
-  <h1 class="h-page">Connectors</h1>
-  <p class="lede">
-    Give the assistant access to external services. Sign in once; write actions ask for confirmation by default.
-    {#if !s.connectors.length}Connect a service below, then use Ask: <q>add milk to my Todoist</q> or <q>what's in my Linear inbox</q>.{/if}
-  </p>
-</header>
+{#if view === "calendar"}
+  <div class="cal-view">
+    <p class="lede page-lede">Calendar connected to the assistant.</p>
+    <CalendarSection />
+  </div>
+{:else}
+<p class="lede page-lede">
+  Give the assistant access to external services. Sign in once; write actions ask for confirmation by default.
+  {#if !s.connectors.length}Connect a service below, then use Ask: <q>add milk to my Todoist</q> or <q>what's in my Linear inbox</q>.{/if}
+</p>
 
 {#if s.connectors.length}
   <section class="block" aria-labelledby="conn-h">
@@ -316,6 +352,7 @@
     </div>
   </div>
 </section>
+{/if}
 
 <Modal bind:open={custom} title="Add custom server">
   <form id="custom-form" class="form" onsubmit={addCustom}>
@@ -367,13 +404,27 @@
     width: 220px;
     min-width: 130px;
   }
-  @media (max-width: 1040px) {
+  /* A narrow window keeps the button's glyph and drops its words, so the views still fit. */
+  @media (max-width: 1099px) {
     .tb-filter {
       width: 150px;
+    }
+    .custom-btn {
+      width: 28px;
+      padding: 0;
+      justify-content: center;
+    }
+    .custom-label {
+      display: none;
     }
   }
   .lede q {
     color: var(--text);
+  }
+  /* The calendar reads at the narrower column a form takes, like a Settings section. */
+  .cal-view {
+    max-width: 740px;
+    margin: 0 auto;
   }
 
   .block + .block {

@@ -550,24 +550,19 @@
   </div>
 </PageActions>
 
-<!-- Each view names itself and says in one line what it holds; the overview keeps the Ask intro. -->
-<header class="page-head">
-  {#if view === "overview"}
-    <h1 class="h-page">Assistant</h1>
-    <p class="lede">
-      Hold the Ask shortcut to speak a request. Vellum answers out loud, runs tasks on this PC, and remembers saved facts. Press Ask again within a minute to follow up.
-    </p>
-  {:else if view === "voice"}
-    <h1 class="h-page">Voice</h1>
-    <p class="lede">Configure how the assistant speaks answers: voice provider, voice selection, volume, and speed.</p>
-  {:else if view === "memory"}
-    <h1 class="h-page">Memory</h1>
-    <p class="lede">Facts the assistant uses to personalize answers. Select a fact to edit it, or lock it to keep it permanently.</p>
-  {:else}
-    <h1 class="h-page">Reminders</h1>
-    <p class="lede">Reminders, alarms, and timers created by voice or added here. Repeating items can be paused.</p>
-  {/if}
-</header>
+<!-- The top bar names the page and the view; each view opens on one line of what it holds (the
+     overview keeps the Ask intro). -->
+{#if view === "overview"}
+  <p class="lede page-lede">
+    Hold the Ask shortcut to speak a request. Vellum answers out loud, runs tasks on this PC, and remembers saved facts. Press Ask again within a minute to follow up.
+  </p>
+{:else if view === "voice"}
+  <p class="lede page-lede">Configure how the assistant speaks answers: voice provider, voice selection, volume, and speed.</p>
+{:else if view === "memory"}
+  <p class="lede page-lede">Facts the assistant uses to personalize answers. Select a fact to edit it, or lock it to keep it permanently.</p>
+{:else}
+  <p class="lede page-lede">Reminders, alarms, and timers created by voice or added here. Repeating items can be paused.</p>
+{/if}
 
 {#key view}
   <div class="view">
@@ -633,7 +628,7 @@
         <div class="row">
           <div>
             <div class="row-label">Deep research</div>
-            <div class="row-help">Say "research…" to search and read sources in the background, then save a cited report in Notes. Takes about a minute, or two to three for deep research; a few cents (up to about 30¢ deep).</div>
+            <div class="row-help">Say “research…” to search and read sources in the background, then save a cited report in Notes. Takes 1–3 minutes depending on depth and costs a few cents (up to ~30¢ for deep research).</div>
           </div>
           <div class="row-control"><Switch label="Deep research" bind:checked={s.askResearch} onchange={save} /></div>
         </div>
@@ -876,7 +871,7 @@
                       <button class="pick" onclick={() => choose(v)} aria-pressed={s.assistantVoice === v.id}>
                         <span class="radio" aria-hidden="true"></span>
                         <span class="pick-text">
-                          <span class="name">{v.name}{#if isOwn(v)}<em>yours</em>{/if}</span>
+                          <span class="name">{v.name}{#if isOwn(v)}<em>Yours</em>{/if}</span>
                           <span class="desc">{v.description || v.category}</span>
                         </span>
                       </button>
@@ -1543,12 +1538,12 @@
     flex: 1;
     min-width: 0;
   }
-  /* A radio: an empty ring, ring and dot in the main colour once chosen. */
+  /* A radio: an empty soft square, its rim and inner mark in the main colour once chosen. */
   .radio {
     flex: none;
     width: 14px;
     height: 14px;
-    border-radius: 50%;
+    border-radius: var(--r-soft-md);
     box-shadow: inset 0 0 0 1.5px var(--text-4);
     display: grid;
     place-items: center;
@@ -1558,7 +1553,7 @@
     content: "";
     width: 6px;
     height: 6px;
-    border-radius: 50%;
+    border-radius: 1.5px;
     background: var(--live);
     transform: scale(0);
     transition: transform var(--dur-std) var(--ease-snap);

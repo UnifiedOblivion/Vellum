@@ -10,7 +10,6 @@
   import { emit } from "@tauri-apps/api/event";
   import { api, type AppInfo, type ModelInfo } from "../lib/api";
   import { store } from "../lib/store.svelte";
-  import type { IconName } from "../lib/icons";
   import Switch from "../components/Switch.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Icon from "../components/Icon.svelte";
@@ -18,8 +17,9 @@
   import Confirm from "../components/Confirm.svelte";
   import ActionGlyph from "../components/ActionGlyph.svelte";
   import PageActions from "../components/PageActions.svelte";
-  import CalendarSection from "../components/CalendarSection.svelte";
   import AccentPicker from "../components/AccentPicker.svelte";
+  import { SECTIONS, SETTINGS, sectionFor, match, cut, type SettingRef } from "../lib/settings-index";
+  import { CLEANUP_MODELS, DEFAULT_CLEANUP_MODEL, MEASURED_ON } from "../lib/cleanup-models";
   import { toast } from "../lib/toast.svelte";
   import { applyMotion } from "../lib/motion";
   import { credit, dollars, runway } from "../lib/credit.svelte";
@@ -30,8 +30,15 @@
   let {
     section = null,
     at = 0,
+    find = null,
     onkeychange,
-  }: { section?: string | null; at?: number; onkeychange?: (has: boolean) => void } = $props();
+  }: {
+    section?: string | null;
+    at?: number;
+    /** A setting to point at once its section is showing (the command palette), by its label. */
+    find?: { label: string; at: number } | null;
+    onkeychange?: (has: boolean) => void;
+  } = $props();
 
   const s = $derived(store.settings!);
   const save = () => store.persist();
@@ -56,27 +63,19 @@
   let confirmRemove = $state(false);
 
   /** One section at a time: the sub-nav switches the right pane, and links into Settings
-   *  ("Settings → Calendar" on the overlay, the dock's credit) land on theirs at once. */
-  const sections: { id: string; label: string; icon: IconName; lede: string }[] = [
-    { id: "account", label: "Account", icon: "key", lede: "Your OpenRouter API key and remaining credit." },
-    { id: "models", label: "Models", icon: "voice", lede: "Models used for speech recognition, cleanup, editing, and the assistant." },
-    { id: "audio", label: "Audio", icon: "mic", lede: "Microphone selection, readiness, and recording limits." },
-    { id: "insertion", label: "Insertion", icon: "insert", lede: "How dictated text is inserted into apps." },
-    { id: "calendar", label: "Calendar", icon: "calendar", lede: "Calendar connected to the assistant." },
-    { id: "privacy", label: "Privacy", icon: "lock", lede: "Local storage, retention, and screen context controls." },
-    { id: "general", label: "General", icon: "gear", lede: "Startup, overlay indicator, accent color, and motion." },
-    { id: "about", label: "About", icon: "info", lede: "Version, updates, memory usage, and local data folder." },
-  ];
-  const known = (id: string | null | undefined): id is string => !!id && sections.some((x) => x.id === id);
+   *  ("Settings → Account" on the overlay, the dock's credit) land on theirs at once. The list
+   *  and its order live in lib/settings-index.ts, with the index that finds a setting. */
+  const sections = SECTIONS;
   // Opens on the section asked for, else where you were; later asks go through the effect below.
-  const opening = () => (known(section) ? section : last);
-  let active = $state(opening());
+  const opening = () => sectionFor(section) ?? sectionFor(last) ?? "account";
+  let active = $state<string>(opening());
   const cur = $derived(sections.find((x) => x.id === active) ?? sections[0]);
 
   /** Show a section, from the top. */
   async function show(id: string) {
     active = id;
     last = id;
+    query = "";
     await tick();
     document.getElementById("page")?.scrollTo({ top: 0 });
   }
@@ -84,8 +83,72 @@
   // the same section apart.
   $effect(() => {
     void at;
-    if (known(section)) show(section);
+    const id = sectionFor(section);
+    if (id) show(id);
   });
+
+  // ---------- find a setting ----------
+  let query = $state("");
+  let findEl = $state<HTMLInputElement>();
+  const hits = $derived.by(() => {
+    const q = query.trim();
+    if (!q) return [];
+    const name = (x: SettingRef) => (x.section === "calendar" ? "Connectors" : (sections.find((y) => y.id === x.section)?.label ?? ""));
+    return SETTINGS.map((x) => ({ x, where: name(x), n: Math.max(match(x.label, q) * 2, match(`${name(x)} ${x.label} ${x.words}`, q)) }))
+      .filter((h) => h.n > 0)
+      .sort((a, b) => b.n - a.n);
+  });
+  /** The row a found setting lives in, lit for a moment once its section is on screen. */
+  let pointed: HTMLElement | null = null;
+  let pointTimer: number | undefined;
+  async function pointAt(label: string) {
+    await tick();
+    clearTimeout(pointTimer);
+    pointed?.classList.remove("found");
+    const row = [...document.querySelectorAll<HTMLElement>("#page .row")].find((r) => r.querySelector(".row-label")?.textContent?.trim().startsWith(label));
+    if (!row) return;
+    pointed = row;
+    row.scrollIntoView({ block: "center" });
+    row.classList.add("found");
+    // The row's own control takes the focus, so the keyboard carries on from what was found.
+    row.querySelector<HTMLElement>("button, select, input")?.focus({ preventScroll: true });
+    pointTimer = window.setTimeout(() => row.classList.remove("found"), 1800);
+  }
+  async function openHit(x: SettingRef) {
+    if (x.section === "calendar") return void emit("vellum://navigate", "calendar");
+    await show(x.section);
+    await pointAt(x.label);
+  }
+  function findKey(e: KeyboardEvent) {
+    if (e.key === "Enter" && hits.length) {
+      e.preventDefault();
+      void openHit(hits[0].x);
+    } else if (e.key === "Escape" && query) {
+      e.preventDefault();
+      e.stopPropagation();
+      query = "";
+    } else if (e.key === "ArrowDown" && hits.length) {
+      e.preventDefault();
+      document.querySelector<HTMLElement>(".hits .hit")?.focus();
+    }
+  }
+  /** Up and down walk the results; up from the first goes back to the field. */
+  function hitKey(e: KeyboardEvent, i: number) {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const all = [...document.querySelectorAll<HTMLElement>(".hits .hit")];
+    if (i + step < 0) findEl?.focus();
+    else all[Math.min(all.length - 1, i + step)]?.focus();
+  }
+  // A setting asked for from outside (the palette): its section is already showing by now.
+  $effect(() => {
+    if (!find) return;
+    const { label } = find;
+    void find.at;
+    void pointAt(label);
+  });
+  $effect(() => () => clearTimeout(pointTimer));
 
   /** Up and down move through the sections, as in the main rail. */
   let navEl = $state<HTMLElement>();
@@ -154,7 +217,7 @@
   }
   const checkedAt = (ms: number) => relTime(new Date(ms).toISOString());
   /** Release notes often open with their own "What's new" heading; the section already says it. */
-  const withoutOwnTitle = (md: string) => md.replace(/^\s*#{1,6}\s*what['’]?s new\s*\n+/i, "");
+  const withoutOwnTitle = (md: string) => md.replace(/^\s*#{1,6}\s*what['\u{2019}]?s new\s*\n+/iu, "");
   /** Links in the release notes open in the browser, never inside Vellum. */
   function openNoteLink(e: MouseEvent) {
     const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[data-href]");
@@ -196,8 +259,8 @@
   // "sk-or-v1…abcd" shown as its prefix, a mask, and the last four
   const keyParts = $derived.by(() => {
     const m = masked ?? "";
-    const i = m.search(/[….]{1,3}/);
-    return i > 0 ? [m.slice(0, i), m.slice(i).replace(/^[….]+/, "")] : [m, ""];
+    const i = m.search(/[\u{2026}.]{1,3}/u);
+    return i > 0 ? [m.slice(0, i), m.slice(i).replace(/^[\u{2026}.]+/u, "")] : [m, ""];
   });
   const share = $derived(credit.remaining != null && credit.cap ? Math.min(1, Math.max(0, credit.remaining / credit.cap)) : null);
   const resets: Record<string, string> = { daily: "resets daily", weekly: "resets weekly", monthly: "resets monthly" };
@@ -209,32 +272,83 @@
     return t;
   });
   const modelName = $derived(models.find((m) => m.id === s.sttModel)?.name.replace(/^[^:]+:\s*/, "") ?? "your speech model");
-  /** The listening pill's reeds, still: a few heights of a spoken word, drawn once. */
-  const REEDS = [5, 9, 14, 10, 16, 12, 7, 11, 15, 9, 6, 10, 13, 8, 5, 7];
+  /** The listening pill's voice, still: sixteen columns of dots, each this many rows above and
+   *  below its middle row, as the stepped clip the overlay draws its own voice with. */
+  const VOICE = (() => {
+    const rows = [0, 1, 2, 1, 2, 2, 1, 1, 2, 1, 0, 1, 2, 1, 0, 0];
+    let top = "";
+    let bottom = "";
+    rows.forEach((r, i) => {
+      const h = 2 + r * 4;
+      top += `${4 * i - 1}px ${10 - h}px,${4 * i + 3}px ${10 - h}px,`;
+      bottom = `${4 * i + 3}px ${10 + h}px,${4 * i - 1}px ${10 + h}px,` + bottom;
+    });
+    return `polygon(${top}${bottom.slice(0, -1)})`;
+  })();
 </script>
 
-<PageActions crumb={cur.label} />
+<PageActions crumb={query.trim() ? "Search" : cur.label} />
 
 <div class="settings">
-  <!-- The sections, as a second rail: flat rows, the current one lit. -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <nav class="sub" aria-label="Settings sections" bind:this={navEl} onkeydown={navKey}>
-    {#each sections as x (x.id)}
-      <button class="sub-row" class:on={active === x.id} data-id={x.id} aria-current={active === x.id ? "page" : undefined} tabindex={active === x.id ? 0 : -1} onclick={() => show(x.id)}>
-        <Icon name={x.icon} size={14} />
-        <span class="sub-label">{x.label}</span>
-        {#if x.id === "account" && masked && (credit.level === "low" || credit.level === "out")}
-          <span class="sub-badge {credit.level}" aria-label={credit.level === "out" ? "No OpenRouter credit left" : "OpenRouter credit is low"}><Icon name="wallet" size={13} /></span>
-        {/if}
-      </button>
-    {/each}
-  </nav>
+  <!-- The sections, as a second rail: a field that finds any setting, then flat rows, the current
+       one lit. What Vellum does comes first; how the app itself behaves sits under "App". -->
+  <div class="sub">
+    <label class="search-field find">
+      <Icon name="search" size={14} />
+      <input class="input sm" type="search" placeholder="Find a setting" spellcheck="false" autocomplete="off" bind:value={query} bind:this={findEl} onkeydown={findKey} aria-label="Find a setting" aria-controls="set-body" />
+    </label>
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <nav class="sub-nav" aria-label="Settings sections" bind:this={navEl} onkeydown={navKey}>
+      {#each sections as x, i (x.id)}
+        {#if x.group && x.group !== sections[i - 1]?.group}<span class="sub-head">{x.group}</span>{/if}
+        <button
+          class="sub-row"
+          class:on={active === x.id && !query.trim()}
+          data-id={x.id}
+          aria-current={active === x.id && !query.trim() ? "page" : undefined}
+          tabindex={active === x.id ? 0 : -1}
+          onclick={() => show(x.id)}
+        >
+          <Icon name={x.icon} size={14} />
+          <span class="sub-label">{x.label}</span>
+          {#if x.id === "account" && masked && (credit.level === "low" || credit.level === "out")}
+            <span class="sub-badge {credit.level}" aria-label={credit.level === "out" ? "No OpenRouter credit left" : "OpenRouter credit is low"}><Icon name="wallet" size={13} /></span>
+          {/if}
+        </button>
+      {/each}
+    </nav>
+  </div>
 
-  <div class="body">
+  <div class="body" id="set-body">
+    {#if query.trim()}
+      <!-- What the field found, across every section. Choosing one opens its section and lights
+           the row for a moment. -->
+      <section class="sec" aria-labelledby="set-title">
+        <header class="sec-head">
+          <h2 id="set-title" class="sec-title">{hits.length ? "Settings found" : "No setting found"}</h2>
+          <p class="sec-lede" role="status">
+            {#if hits.length}{hits.length} {hits.length === 1 ? "setting matches" : "settings match"} “{query.trim()}”.{:else}Nothing matches “{query.trim()}”. Try a shorter word, such as “pill” or “clipboard”.{/if}
+          </p>
+        </header>
+        {#if hits.length}
+          <ul class="rows hits">
+            {#each hits as h, i (h.x.section + h.x.label)}
+              {@const parts = cut(h.x.label, query)}
+              <li>
+                <button class="hit" type="button" onclick={() => openHit(h.x)} onkeydown={(e) => hitKey(e, i)}>
+                  <span class="hit-name">{parts[0]}{#if parts[1]}<mark>{parts[1]}</mark>{/if}{parts[2]}</span>
+                  <span class="hit-where">{h.where}<Icon name="chevron" size={12} /></span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {:else}
     {#key active}
       <section class="sec" id="set-{active}" aria-labelledby="set-title">
         <header class="sec-head">
-          <h1 id="set-title" class="sec-title">{cur.label}</h1>
+          <h2 id="set-title" class="sec-title">{cur.label}</h2>
           <p class="sec-lede">{cur.lede}</p>
         </header>
 
@@ -329,7 +443,7 @@
             <div class="row">
               <div>
                 <div class="row-label">Speech recognition</div>
-                <div class="row-help">Default: NVIDIA Nemotron 3.5 Transcribe, the most accurate open-weights model on OpenRouter for English and 40 languages.</div>
+                <div class="row-help">Default: NVIDIA Nemotron 3.5 Transcribe, an open-weights model on OpenRouter for English and 40 languages.</div>
               </div>
               <div class="row-control">
                 {#if modelsLoading}<Loader label="Loading models" />{/if}
@@ -366,12 +480,42 @@
                 </select>
               </div>
             </div>
-            <div class="row">
-              <div>
-                <div class="row-label">Cleanup model</div>
-                <div class="row-help">Runs Standard and Polished cleanup. Choose a fast model; any OpenRouter model ID works.</div>
+            <div class="row stack">
+              <div class="model-top">
+                <div>
+                  <div class="row-label">Cleanup model</div>
+                  <div class="row-help">Runs Standard and Polished cleanup. Choose a fast model; any OpenRouter model ID works.</div>
+                </div>
+                <div class="row-control"><input class="input ctl mono" bind:value={s.cleanupModel} onchange={save} spellcheck="false" aria-label="Cleanup model" /></div>
               </div>
-              <div class="row-control"><input class="input ctl mono" bind:value={s.cleanupModel} onchange={save} spellcheck="false" aria-label="Cleanup model" /></div>
+              <!-- Six models measured on Vellum's own cleanup: pick one, or type any other ID above. -->
+              <div class="models" role="group" aria-label="Measured cleanup models">
+                <div class="m-head" aria-hidden="true"><span>Measured {MEASURED_ON}</span><span>Wait</span><span>Per 1,000</span><span>Shorter</span><span>Points kept</span></div>
+                {#each CLEANUP_MODELS as m (m.id)}
+                  {@const on = s.cleanupModel.trim() === m.id}
+                  <button
+                    class="m"
+                    class:on
+                    type="button"
+                    aria-pressed={on}
+                    aria-label="{m.name}: {(m.ms / 1000).toFixed(1)} seconds, ${m.per1000.toFixed(2)} per 1,000 cleanups, {m.cut}% shorter, {m.kept}% of points kept"
+                    onclick={() => {
+                      s.cleanupModel = m.id;
+                      save();
+                    }}
+                  >
+                    <span class="m-name"><b>{m.name}</b>{#if m.id === DEFAULT_CLEANUP_MODEL}<span class="m-def">Default</span>{/if}</span>
+                    <span class="num">{(m.ms / 1000).toFixed(1)} s</span>
+                    <span class="num">${m.per1000.toFixed(2)}</span>
+                    <span class="num">{m.cut}%</span>
+                    <span class="num">{m.kept}%</span>
+                  </button>
+                {/each}
+              </div>
+              <div class="row-help m-note">
+                Measured on 7 sample dictations (about 256 words each) across 5 styles — 35 runs per model. Wait is the median; Per 1,000 is the estimated cost for 1,000 cleanups of that length;
+                Points kept is how much of what was said remains. Prices and speeds can change.
+              </div>
             </div>
             <div class="row">
               <div>
@@ -460,8 +604,6 @@
               <div class="row-control"><Switch label="Smart leading space" bind:checked={s.smartSpacing} onchange={save} /></div>
             </div>
           </div>
-        {:else if active === "calendar"}
-          <CalendarSection />
         {:else if active === "privacy"}
           <div class="rows">
             <div class="row">
@@ -489,7 +631,7 @@
             </div>
             <div class="row">
               <div>
-                <div class="row-label" title="Zero-retention providers" data-tip-desc="Ask OpenRouter to route only to providers that do not retain data. Fewer providers qualify, so requests may fail more often.">
+                <div class="row-label" title="Zero-retention providers" data-tip-desc="Turns on OpenRouter's zero data retention option for every request Vellum sends.">
                   Zero-retention providers only <span class="hint-i" aria-hidden="true"><Icon name="info" size={13} /></span>
                 </div>
                 <div class="row-help">Ask OpenRouter to route only to providers that do not retain data. Fewer providers qualify, so requests may fail more often.</div>
@@ -520,22 +662,29 @@
               <div class="row-control"><Switch label="Allow Ask to search the web" bind:checked={s.askWebSearch} onchange={save} /></div>
             </div>
           </div>
-        {:else if active === "general"}
+        {:else if active === "startup"}
           <div class="rows">
             <div class="row">
               <div><div class="row-label">Start with Windows</div><div class="row-help">Launch Vellum quietly in the system tray when you sign in.</div></div>
               <div class="row-control"><Switch label="Start with Windows" bind:checked={s.launchAtLogin} onchange={save} /></div>
             </div>
             <div class="row">
-              <div><div class="row-label">Overlay position</div></div>
+              <div>
+                <div class="row-label">Welcome tour</div>
+                <div class="row-help">Replay the walkthrough of shortcuts, dictation, and the assistant.</div>
+              </div>
               <div class="row-control">
-                <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom" }, { value: "topCenter", label: "Top" }]} />
+                <button class="btn sm" onclick={() => emit("vellum://navigate", "tour")}><Icon name="play" size={13} />Replay tour</button>
               </div>
             </div>
+          </div>
+        {:else if active === "appearance"}
+          <h3 class="group-title">The pill</h3>
+          <div class="rows">
             <div class="row">
               <div>
                 <div class="row-label">Show the pill</div>
-                <div class="row-help">A small pill above the taskbar shows Vellum is ready. Point at it to see your shortcut; click it for recent dictations and quick settings. It always shows while you dictate.</div>
+                <div class="row-help">{s.overlayPosition === "topCenter" ? "A small pill at the top of the screen" : "A small pill above the taskbar"} shows Vellum is ready. Point at it to see your shortcut; click it for recent dictations and quick settings. It always shows while you dictate.</div>
               </div>
               <div class="row-control">
                 <Switch
@@ -550,7 +699,7 @@
             </div>
             {#if s.idlePill !== "always"}
               <div class="row">
-                <div><div class="row-label">Reveal on approach</div><div class="row-help">While the pill is hidden, it appears when the pointer comes near the bottom of the screen.</div></div>
+                <div><div class="row-label">Reveal on approach</div><div class="row-help">While the pill is hidden, it appears when the pointer nears the {s.overlayPosition === "topCenter" ? "top" : "bottom"} edge of the screen.</div></div>
                 <div class="row-control">
                   <Switch
                     label="Reveal on approach"
@@ -564,15 +713,9 @@
               </div>
             {/if}
             <div class="row">
-              <div><div class="row-label">Temperature</div><div class="row-help">Used for weather answers, with matching wind and rain units.</div></div>
+              <div><div class="row-label">Overlay position</div></div>
               <div class="row-control">
-                <Segmented label="Temperature" bind:value={s.temperatureUnit} onchange={save} options={[{ value: "fahrenheit", label: "°F" }, { value: "celsius", label: "°C" }]} />
-              </div>
-            </div>
-            <div class="row">
-              <div><div class="row-label">Clock</div><div class="row-help">Used for reminders, alarms, calendar events, and spoken times.</div></div>
-              <div class="row-control">
-                <Segmented label="Clock" bind:value={s.clockFormat} onchange={save} options={[{ value: "12h", label: "12-hour" }, { value: "24h", label: "24-hour" }]} />
+                <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom" }, { value: "topCenter", label: "Top" }]} />
               </div>
             </div>
             <div class="row stack colour">
@@ -584,12 +727,16 @@
                 <!-- The pick seen where it lives: a small copy of the listening pill. -->
                 <span class="pill-preview" aria-hidden="true">
                   <span class="pp-lead"><ActionGlyph action="dictate" size={13} /></span>
-                  <span class="pp-reeds">{#each REEDS as h, i (i)}<i style:height="{h}px"></i>{/each}</span>
+                  <span class="pp-voice" style:clip-path={VOICE}></span>
                   <span class="pp-word">Listening</span>
                 </span>
               </div>
               <AccentPicker bind:hue={s.accentHue} onchange={save} />
             </div>
+          </div>
+
+          <h3 class="group-title">Motion and units</h3>
+          <div class="rows">
             <div class="row">
               <div>
                 <div class="row-label">Motion</div>
@@ -608,12 +755,15 @@
               </div>
             </div>
             <div class="row">
-              <div>
-                <div class="row-label">Welcome tour</div>
-                <div class="row-help">Replay the walkthrough of shortcuts, dictation, and the assistant.</div>
-              </div>
+              <div><div class="row-label">Temperature</div><div class="row-help">Used for weather answers, with matching wind and rain units.</div></div>
               <div class="row-control">
-                <button class="btn sm" onclick={() => emit("vellum://navigate", "tour")}><Icon name="play" size={13} />Replay tour</button>
+                <Segmented label="Temperature" bind:value={s.temperatureUnit} onchange={save} options={[{ value: "fahrenheit", label: "°F" }, { value: "celsius", label: "°C" }]} />
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Clock</div><div class="row-help">Used for reminders, alarms, calendar events, and spoken times.</div></div>
+              <div class="row-control">
+                <Segmented label="Clock" bind:value={s.clockFormat} onchange={save} options={[{ value: "12h", label: "12-hour" }, { value: "24h", label: "24-hour" }]} />
               </div>
             </div>
           </div>
@@ -633,7 +783,7 @@
             </div>
           </div>
 
-          <h2 class="group-title">Updates</h2>
+          <h3 class="group-title">Updates</h3>
           {#if updates.available}
             {@const u = updates.available}
             <!-- A new version: what it is, what installing does, then the release's own notes. -->
@@ -642,7 +792,7 @@
                 <div>
                   <div class="row-label num">Vellum {u.version} is ready to install</div>
                   <div class="row-help num">
-                    You're on {u.current}. Vellum closes, installs it and opens again in a few seconds. Your settings, history and notes stay as they are.
+                    You're on {u.current}. Vellum closes, installs the update, and reopens in a few seconds. Your settings, history, and notes stay intact.
                   </div>
                 </div>
                 <div class="row-control">
@@ -676,7 +826,7 @@
                     <div class="row-label">Checking for updates…</div>
                     <div class="row-help">Looking for a newer version on GitHub.</div>
                   {:else if updates.status?.error}
-                    <div class="row-label upd-state"><Icon name="info" size={14} />Couldn't check for updates</div>
+                    <div class="row-label upd-state"><Icon name="info" size={14} />Could not check for updates</div>
                     <div class="row-help">{updates.status.error}</div>
                   {:else if updates.status?.checkedMs}
                     <div class="row-label upd-state"><Icon name="check" size={14} />Vellum is up to date</div>
@@ -697,6 +847,7 @@
         {/if}
       </section>
     {/key}
+    {/if}
   </div>
 </div>
 
@@ -717,7 +868,8 @@
     min-height: calc(100vh - 44px);
   }
 
-  /* ---------- the sub-nav: the main rail's rows, one size down ---------- */
+  /* ---------- the sub-nav: a field that finds any setting, then the main rail's rows, one size
+     down. It stays put while the section beside it scrolls. ---------- */
   .sub {
     position: sticky;
     top: 0;
@@ -725,10 +877,207 @@
     height: calc(100vh - 44px);
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    padding: 16px 10px;
+    gap: 10px;
+    padding: 14px 10px 16px;
     border-right: 1px solid var(--border-subtle);
-    background: #080809;
+    overflow-y: auto;
+  }
+  .find {
+    flex: none;
+    max-width: none;
+  }
+  .sub-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .sub-head {
+    padding: 14px 10px 5px;
+    color: var(--text-3);
+    font: 500 var(--t-2xs) / 1.2 var(--face-ui);
+    letter-spacing: 0.01em;
+  }
+
+  /* ---------- what "Find a setting" found: one row a setting, where it lives at its end ---------- */
+  .hits {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .hits li + li {
+    border-top: 1px solid var(--border-subtle);
+  }
+  /* ---------- the cleanup model picker: a small table of measured models ---------- */
+  .model-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--s-4);
+  }
+  .models {
+    display: grid;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-md);
+    overflow: hidden;
+  }
+  .m-head,
+  .m {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 62px 76px 66px 86px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px 0 14px;
+    text-align: right;
+  }
+  .m-head {
+    height: 28px;
+    color: var(--text-3);
+    font: 500 11px / 1 var(--face-ui);
+    background: rgb(0 0 0 / 0.2);
+  }
+  .m-head span:first-child,
+  .m-name {
+    text-align: left;
+  }
+  .m {
+    appearance: none;
+    position: relative;
+    height: 34px;
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-2);
+    font: 450 12.5px / 1 var(--face-ui);
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .m:hover {
+    background: rgb(255 255 255 / 0.03);
+  }
+  .m:focus-visible {
+    outline-offset: -2px;
+  }
+  .m-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .m-name b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-weight: 550;
+  }
+  .m-def {
+    flex: none;
+    color: var(--text-3);
+    font-size: 11px;
+  }
+  /* The model in use: lit like the rail's chosen row, with the same pearl sliver. */
+  .m.on {
+    background: var(--rail-row-selected);
+    color: var(--text);
+  }
+  .m.on::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 10px;
+    width: 2px;
+    height: 14px;
+    border-radius: 0 2px 2px 0;
+    background: var(--primary-bg);
+  }
+  .m-note {
+    max-width: 78ch;
+  }
+  @media (max-width: 1040px) {
+    .model-top {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--s-3);
+    }
+    .m-head,
+    .m {
+      grid-template-columns: minmax(0, 1fr) 46px 56px 54px 76px;
+      gap: 6px;
+      padding: 0 10px 0 12px;
+    }
+  }
+  @media (forced-colors: active) {
+    .models,
+    .m {
+      border-color: CanvasText;
+    }
+    .m.on {
+      background: Highlight;
+      color: HighlightText;
+      forced-color-adjust: none;
+    }
+    .m.on .m-name b,
+    .m.on .m-def {
+      color: HighlightText;
+    }
+  }
+  .hit {
+    appearance: none;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 12px 0 16px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: 550 var(--t-sm) / 1.3 var(--face-ui);
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .hit:hover {
+    background: rgb(255 255 255 / 0.035);
+  }
+  .hit:focus-visible {
+    outline-offset: -2px;
+  }
+  .hit-name {
+    min-width: 0;
+  }
+  /* The matched letters, in pearl like the palette's: a match is found text, not a live state. */
+  .hit mark {
+    padding: 0 1px;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.14);
+    color: var(--text);
+  }
+  @media (forced-colors: active) {
+    .hit mark {
+      background: Mark;
+      color: MarkText;
+    }
+  }
+  .hit-where {
+    margin-left: auto;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-3);
+    font-weight: 450;
+    font-size: var(--t-xs);
+  }
+  /* The row a found setting lives in: a pearl rim for a moment (it is where you asked to go, not
+     something live, so it takes no colour). */
+  .sec :global(.row.found) {
+    box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.42);
+    background: rgb(255 255 255 / 0.03);
+  }
+  .sec :global(.row) {
+    transition:
+      box-shadow 400ms var(--ease-std),
+      background 400ms var(--ease-std);
   }
   .sub-row {
     appearance: none;
@@ -1096,7 +1445,7 @@
     gap: 24px;
   }
   /* A small copy of the overlay's listening pill: near-black, ringed in the main colour, the
-     mode badge with the dictate glyph, still reeds and the word. No dot. */
+     mode badge with the dictate glyph, its dotted voice held still, and the word. */
   .pill-preview {
     flex: none;
     display: inline-flex;
@@ -1122,16 +1471,17 @@
     background: #131317;
     box-shadow: inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.35);
   }
-  .pp-reeds {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 18px;
-  }
-  .pp-reeds i {
-    width: 2px;
-    border-radius: 1px;
-    background: linear-gradient(to bottom, var(--live), #f4f4f6 50%, var(--live));
+  /* The overlay's voice at five rows: a pearl middle row, the main colour outwards. */
+  .pp-voice {
+    flex: none;
+    width: 62px;
+    height: 20px;
+    background:
+      radial-gradient(circle at 1px 2px, #f4f4f6 0 1px, transparent 1.4px) 0 8px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 4px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 0 / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 16px / 4px 4px repeat-x;
   }
   .pp-word {
     color: var(--text);
@@ -1271,6 +1621,10 @@
     .pp-lead {
       border: 1px solid CanvasText;
       box-shadow: none;
+    }
+    .pp-voice {
+      forced-color-adjust: none;
+      background: radial-gradient(circle at 1px 2px, CanvasText 0 1px, transparent 1.4px) 0 0 / 4px 4px;
     }
     .sub-row.on {
       outline: 1px solid Highlight;

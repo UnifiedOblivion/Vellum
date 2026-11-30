@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { CleanupSettings } from "../lib/api";
-  import { previewCleanup, SAMPLE_RAW } from "../lib/preview";
+  import { previewCleanup, previewLong, SAMPLE_RAW, LONG_RAW } from "../lib/preview";
   import { wordDiff } from "../lib/diff";
   import Segmented from "./Segmented.svelte";
   import Switch from "./Switch.svelte";
@@ -23,8 +23,18 @@
 
   const llm = $derived(value.level === "standard" || value.level === "polished");
   const raw = $derived(value.level === "raw");
-  const preview = $derived(previewCleanup(value));
-  const count = $derived(tally(preview !== SAMPLE_RAW ? wordDiff(SAMPLE_RAW, preview) : null));
+  /** Which sample the proof sets: a sentence, or a longer update that rambles (so the cut shows). */
+  let sample = $state<"short" | "long">("short");
+  const said = $derived(sample === "long" ? LONG_RAW : SAMPLE_RAW);
+  const preview = $derived(sample === "long" ? previewLong(value) : previewCleanup(value));
+  const count = $derived(tally(preview !== said ? wordDiff(said, preview) : null));
+  /** How much shorter cleanup leaves it: words said, words written. */
+  const wordsIn = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  const cut = $derived.by(() => {
+    const from = wordsIn(said);
+    const to = wordsIn(preview);
+    return { from, to, pct: from ? Math.round((1 - to / from) * 100) : 0 };
+  });
   /** The proof as a redline (every change marked) or as the clean read it becomes. */
   let view = $state<"edits" | "clean">("edits");
   const ch = () => onchange();
@@ -51,6 +61,14 @@
         <span class="proof-note">Sample preview; live AI cleanup may vary slightly.</span>
         <span class="proof-view">
           <Segmented
+            label="Preview sample"
+            bind:value={sample}
+            options={[
+              { value: "short", label: "Short", desc: "One sentence with fillers and a self-correction." },
+              { value: "long", label: "Long", desc: "A longer spoken update that rambles, to show how much these settings shorten." },
+            ]}
+          />
+          <Segmented
             label="Preview display"
             bind:value={view}
             options={[
@@ -60,8 +78,11 @@
           />
         </span>
       </div>
-      <Manuscript raw={SAMPLE_RAW} text={preview} {view} />
+      <div class="proof-text" class:long={sample === "long"}><Manuscript raw={said} text={preview} {view} /></div>
       <div class="proof-foot num" aria-live="polite">
+        <span class="cut-k" title="How much shorter cleanup leaves this sample"
+          ><b>{cut.from}</b> words said<Icon name="arrowRight" size={11} /><b>{cut.to}</b> written{#if cut.pct > 0}<span class="pct">{cut.pct}% shorter</span>{/if}</span
+        >
         {#if count.removed || count.changed || count.added}
           {#if count.removed}<span class="tally-k t-cut"><Icon name="minus" size={11} /><b>{count.removed}</b> removed</span>{/if}
           {#if count.changed}<span class="tally-k t-chg"><Icon name="swap" size={11} /><b>{count.changed}</b> rewritten</span>{/if}
@@ -275,6 +296,35 @@
   .proof-view {
     margin-left: auto;
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  /* The long sample shows whole at the usual widths (up to nine lines, or a third of the window
+     on a short one) and scrolls inside the sheet past that, so the controls keep their place. */
+  .proof-text.long {
+    max-height: max(calc(1.72 * 15.5px * 5), min(calc(1.72 * 15.5px * 9), 34vh));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 6px;
+  }
+  .cut-k {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: auto;
+    color: var(--text-3);
+  }
+  .cut-k b {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .cut-k :global(.icon) {
+    color: var(--text-4);
+  }
+  .cut-k .pct {
+    margin-left: 5px;
+    color: var(--text-2);
   }
   .proof :global(.ms) {
     font-size: 15.5px;

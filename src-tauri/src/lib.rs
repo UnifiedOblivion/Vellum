@@ -6,6 +6,8 @@ mod assistant;
 mod audio;
 mod calendar;
 mod cleanup;
+#[cfg(test)]
+mod concise_bench;
 mod context;
 mod curator;
 mod formats;
@@ -21,10 +23,12 @@ mod model_bench;
 mod notes;
 mod openrouter;
 mod operate;
+mod pending;
 mod pill;
 mod pipeline;
 mod recall;
 mod research;
+mod sandbox;
 mod schedule;
 mod screen;
 mod secrets;
@@ -200,7 +204,7 @@ fn save_settings(app: AppHandle, state: S, settings: Settings) -> Result<(), Str
     let prev = state.settings();
     settings::save(&settings).map_err(|e| e.to_string())?;
     apply_bindings(&settings);
-    if prev.launch_at_login != settings.launch_at_login {
+    if prev.launch_at_login != settings.launch_at_login && sandbox::system() {
         let al = app.autolaunch();
         let _ = if settings.launch_at_login { al.enable() } else { al.disable() };
     }
@@ -284,7 +288,7 @@ async fn set_api_key(state: S<'_>, key: String) -> Result<openrouter::KeyInfo, S
 
 #[tauri::command]
 async fn key_info(state: S<'_>) -> Result<openrouter::KeyInfo, String> {
-    let key = state.key().ok_or("No OpenRouter API key")?;
+    let key = state.key().ok_or("No OpenRouter API key. Add one in Settings › Account.")?;
     openrouter::key_info(&key).await.map_err(|e| e.to_string())
 }
 
@@ -299,8 +303,14 @@ async fn list_stt_models() -> Result<Vec<openrouter::ModelInfo>, String> {
 }
 
 #[tauri::command(async)]
-fn history_list(state: S, query: String, limit: i64, offset: i64) -> Vec<history::Entry> {
-    state.history.list(&query, limit, offset)
+fn history_list(state: S, query: String, kind: Option<String>, limit: i64, offset: i64) -> Vec<history::Entry> {
+    state.history.list(&query, kind.as_deref().unwrap_or(""), limit, offset)
+}
+
+/// How many entries a search finds, by kind: History's filter chips.
+#[tauri::command(async)]
+fn history_counts(state: S, query: String) -> history::Counts {
+    state.history.counts(&query, &pending::WAITING.ids(pending::Kind::History))
 }
 
 /// The pill's lists: recent dictations (`asks` false) or recent assistant answers.
@@ -309,16 +319,54 @@ fn history_recent(state: S, asks: bool, limit: i64) -> Vec<history::Entry> {
     state.history.recent(asks, limit.clamp(1, 100))
 }
 
+/// Delete an entry. With `created`, only the entry made then: the delete that waited on its Undo.
 #[tauri::command]
-fn history_delete(app: AppHandle, state: S, id: i64) {
-    if let Some(p) = state.history.delete(id) {
+fn history_delete(app: AppHandle, state: S, id: i64, created: Option<String>) {
+    pending::WAITING.drop_one(pending::Kind::History, id);
+    let audio = match created {
+        Some(made) => state.history.delete_made(id, &made).1,
+        None => state.history.delete(id),
+    };
+    if let Some(p) = audio {
         let _ = std::fs::remove_file(p);
     }
     let _ = app.emit_to("overlay", "vellum://answers", ());
 }
 
+/// A delete was shown with its Undo. The row goes when the page says so, or on the way out.
+#[tauri::command]
+fn delete_pending(kind: pending::Kind, id: i64, created: String) {
+    pending::WAITING.add(pending::Waiting { kind, id, created });
+}
+
+/// Undo: that delete is off. False when it was not waiting any more: a way out has carried it
+/// out, and the page must not put the row back.
+#[tauri::command]
+fn delete_pending_drop(kind: pending::Kind, id: i64) -> bool {
+    pending::WAITING.drop_one(kind, id)
+}
+
+/// Carry out the deletes still waiting on their Undo (`pending.rs`). Every way out of the main
+/// window and of the app comes through here; a second call finds nothing to do.
+pub(crate) fn commit_pending(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    let out = pending::WAITING.commit_all(&state.history, &assistant::get().recall);
+    if out.taken.is_empty() {
+        return;
+    }
+    log::info!("deletes waiting on Undo carried out on the way out: {}", out.deleted);
+    // Not every way out ends the app: the restart into an update comes through here before its
+    // installer has started, and that can fail. A main window that is still open is told which
+    // deletes are done, so no toast in it offers to undo a row that is gone.
+    let _ = app.emit_to("main", "vellum://deletes-done", &out.taken);
+    if out.deleted > 0 {
+        let _ = app.emit_to("overlay", "vellum://answers", ());
+    }
+}
+
 #[tauri::command]
 fn history_clear(app: AppHandle, state: S) {
+    pending::WAITING.drop_kind(pending::Kind::History);
     state.history.clear();
     let _ = std::fs::remove_dir_all(settings::data_dir().join("recordings"));
     let _ = app.emit_to("overlay", "vellum://answers", ());
@@ -341,6 +389,9 @@ fn copy_text(text: String) -> bool {
 
 #[tauri::command]
 fn capture_hotkey(begin: bool) {
+    if !sandbox::keys() {
+        return;
+    }
     if begin {
         hotkey::begin_capture();
     } else {
@@ -565,7 +616,7 @@ async fn set_eleven_key(key: String) -> Result<VoiceKeyStatus, String> {
 
 #[tauri::command]
 async fn eleven_voices() -> Result<Vec<speech::VoiceInfo>, String> {
-    let key = secrets::get_eleven().ok_or("No ElevenLabs API key")?;
+    let key = secrets::get_eleven().ok_or("No ElevenLabs API key. Add one in Assistant › Voice.")?;
     speech::eleven_voices(&key).await
 }
 
@@ -726,20 +777,20 @@ fn reminder_cancel(app: AppHandle, id: i64) -> bool {
 /// its time of day matters and it starts at the next occurrence.
 #[tauri::command]
 fn reminder_add(app: AppHandle, text: String, due: String, repeat: String, kind: String) -> Result<recall::Reminder, String> {
-    let when = recall::parse(&due).ok_or("Select a date and time")?;
-    let rule = schedule::Repeat::parse(&repeat).ok_or("Select at least one day")?;
+    let when = recall::parse(&due).ok_or("Select a date and time.")?;
+    let rule = schedule::Repeat::parse(&repeat).ok_or("Select at least one day.")?;
     let now = chrono::Local::now().naive_local();
     let mut first = rule.first_at_or_after(when);
     if first <= now {
-        first = rule.next_after(first, now).ok_or("That time has already passed")?;
+        first = rule.next_after(first, now).ok_or("That time has already passed. Choose a future time.")?;
     }
     if text.trim().is_empty() && kind != "alarm" {
-        return Err("Enter what to be reminded about".into());
+        return Err("Enter what to be reminded about.".into());
     }
     let r = &assistant::get().recall;
     let id = r.add_scheduled(&first, &text, &kind, rule);
     assistant::reminders_changed(&app);
-    r.reminder(id).ok_or_else(|| "Could not save reminder".into())
+    r.reminder(id).ok_or_else(|| "Could not save the reminder. Try again.".into())
 }
 
 /// Pause or resume a repeating reminder or alarm.
@@ -791,9 +842,15 @@ fn note_pin(id: i64, pinned: bool) -> bool {
     assistant::get().recall.set_note_pinned(id, pinned)
 }
 
+/// Delete a note. With `created`, only the note made then: the delete that waited on its Undo.
 #[tauri::command]
-fn note_delete(id: i64) -> bool {
-    assistant::get().recall.delete_note(id)
+fn note_delete(id: i64, created: Option<String>) -> bool {
+    pending::WAITING.drop_one(pending::Kind::Note, id);
+    let r = &assistant::get().recall;
+    match created {
+        Some(made) => r.delete_note_made(id, &made),
+        None => r.delete_note(id),
+    }
 }
 
 // ---------- calendar ----------
@@ -861,7 +918,7 @@ fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let st = state.clone();
     TrayIconBuilder::with_id("vellum")
         .icon(app.default_window_icon().cloned().expect("icon"))
-        .tooltip("Vellum — hold Ctrl+Win to dictate")
+        .tooltip(if sandbox::ON { "Vellum sandbox — a development copy" } else { "Vellum — hold Ctrl+Win to dictate" })
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
@@ -877,7 +934,10 @@ fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
                 let p = !st.paused.load(Ordering::Relaxed);
                 pause(app, &st, p);
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                commit_pending(app);
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -891,6 +951,13 @@ fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    if sandbox::ON && context.config().identifier != sandbox::IDENTIFIER {
+        // Without its own identifier a sandbox build would share the installed app's
+        // single-instance lock and WebView2 profile. Stop before touching either.
+        eprintln!("Vellum sandbox: built with identifier {:?}, expected {:?}. Refusing to start.", context.config().identifier, sandbox::IDENTIFIER);
+        std::process::exit(2);
+    }
     logger::init();
     let settings = settings::load();
     formats::set(&settings);
@@ -933,7 +1000,12 @@ pub fn run() {
             }
             match event {
                 tauri::WindowEvent::Resized(_) => memory::main_resized(window.app_handle()),
-                tauri::WindowEvent::Destroyed => memory::main_closed(),
+                // The window is gone, however it was closed (its × button, Alt+F4, the taskbar),
+                // and the page's own timers went with it.
+                tauri::WindowEvent::Destroyed => {
+                    commit_pending(window.app_handle());
+                    memory::main_closed()
+                }
                 _ => {}
             }
         })
@@ -946,8 +1018,11 @@ pub fn run() {
             list_devices,
             list_stt_models,
             history_list,
+            history_counts,
             history_recent,
             history_delete,
+            delete_pending,
+            delete_pending_drop,
             history_clear,
             history_retry,
             get_stats,
@@ -1021,7 +1096,7 @@ pub fn run() {
             sounds::preload();
             sounds::set_enabled(settings.sounds);
             apply_bindings(&settings);
-            if settings.launch_at_login {
+            if settings.launch_at_login && sandbox::system() {
                 let _ = handle.autolaunch().enable();
             }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1051,13 +1126,15 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Vellum")
-        .run(|_app, event| {
-            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
-                // Closing the main window keeps Vellum running in the tray.
-                api.prevent_exit();
-            }
+        .run(|app, event| match event {
+            // Closing the main window keeps Vellum running in the tray.
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            // Any other way out: an exit asked for in code, and the loop ending, which is also
+            // where Windows shutting down or signing out arrives.
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => commit_pending(app),
+            _ => {}
         });
 }
 

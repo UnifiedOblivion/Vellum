@@ -406,7 +406,7 @@ pub async fn eleven_account(key: &str) -> Result<ElevenAccount, String> {
     let r = HTTP.get("https://api.elevenlabs.io/v1/user/subscription").header("xi-api-key", key).timeout(Duration::from_secs(10)).send().await.map_err(|e| e.to_string())?;
     match r.status().as_u16() {
         200 => {}
-        401 => return Err("ElevenLabs rejected the API key (401).".into()),
+        401 => return Err("ElevenLabs rejected your API key (401). Check it in Assistant › Voice.".into()),
         s => return Err(format!("ElevenLabs error {s}")),
     }
     let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;

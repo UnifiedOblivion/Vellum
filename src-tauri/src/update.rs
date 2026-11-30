@@ -97,6 +97,9 @@ fn publish(app: &AppHandle) {
 /// Returns true when this launch follows an update, so the main window opens even if the
 /// installer restarted Vellum with `--background`.
 pub fn start(app: &AppHandle) -> bool {
+    if !crate::sandbox::system() {
+        return false;
+    }
     let current = app.package_info().version.to_string();
     let mut updated = false;
     if let Ok(raw) = std::fs::read(marker_path()) {
@@ -157,6 +160,9 @@ fn show_tray(app: &AppHandle, visible: bool) {
 }
 
 async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
+    if !crate::sandbox::system() {
+        return Err("Updates are off in a sandbox build.".into());
+    }
     // Mid-install, a check could swap the release out from under the download.
     if INSTALLING.load(Ordering::Acquire) {
         return Err("An update is installing.".into());
@@ -174,6 +180,11 @@ async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
             .configure_client(|b| b.read_timeout(STALL))
             // The installer takes over from here; leave no stale icon in the notification area.
             .on_before_exit(move || {
+                // The process ends inside the updater, past the app's own exit events, and the
+                // updater has no hook after the installer has started: this is the last one.
+                // If the installer then fails to start, the window that is still open has
+                // already been told which deletes went through (`commit_pending`).
+                crate::commit_pending(&h);
                 show_tray(&h, false);
                 log::info!("update: handing over to the installer");
             })

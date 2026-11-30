@@ -15,11 +15,13 @@
     top = false,
     stamp = 0,
     copiedId = null,
+    savedIds = [],
     selectedId = $bindable<number | null>(null),
     el = $bindable<HTMLElement | undefined>(undefined),
     onclose,
     onpaste,
     oncopy,
+    onsave,
     onopenprivacy,
     onopenhistory,
   }: {
@@ -32,11 +34,14 @@
     top?: boolean;
     stamp?: number;
     copiedId?: number | null;
+    /** Answers already kept as notes since the pill started: their button reads "Saved". */
+    savedIds?: number[];
     selectedId?: number | null;
     el?: HTMLElement | undefined;
     onclose: () => void;
     onpaste: (text: string) => void;
     oncopy: (entry: Entry) => void;
+    onsave: (entry: Entry) => void;
     onopenprivacy: () => void;
     onopenhistory: () => void;
   } = $props();
@@ -105,6 +110,11 @@
       <button class="b" class:ok={copiedId === selected.id} type="button" title={copiedId === selected.id ? "Copied" : "Copy answer"} onclick={() => oncopy(selected)}>
         {@html copiedId === selected.id ? icons.check : icons.copy}{copiedId === selected.id ? "Copied" : "Copy"}
       </button>
+      {#if savedIds.includes(selected.id)}
+        <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
+      {:else}
+        <button class="b" type="button" title="Save this answer as a note" onclick={() => onsave(selected)}>{@html icons.note}Save note</button>
+      {/if}
       <span class="ans-foot-hint">
         {#if selected.words > 0}
           <span class="num">{selected.words} {selected.words === 1 ? "word" : "words"}</span>
@@ -144,7 +154,7 @@
       <div class="ans-empty">
         <span class="ans-empty-tile" aria-hidden="true">{@html icons.lock}</span>
         <p class="ans-empty-title">History is turned off</p>
-        <p class="ans-empty-copy">Vellum only keeps assistant answers while Keep history is on in Privacy settings.</p>
+        <p class="ans-empty-copy">Turn on Keep history in Settings › Privacy to save assistant answers.</p>
         <button class="b go ans-empty-cta" type="button" onclick={onopenprivacy}>{@html icons.gear}Open Privacy settings</button>
       </div>
     {:else if answers.length === 0}
@@ -305,7 +315,7 @@
     min-width: 18px;
     height: 17px;
     padding: 0 5px;
-    border-radius: var(--r-pill);
+    border-radius: var(--r-soft);
     background: rgb(255 255 255 / 0.06);
     color: var(--text-3);
     font: 550 var(--t-2xs) / 1 var(--face-ui);
@@ -461,14 +471,14 @@
   }
   .ans-list::-webkit-scrollbar-thumb {
     background: transparent;
-    border-radius: 999px;
+    border-radius: var(--r-soft-sm);
   }
   .ans-list:hover::-webkit-scrollbar-thumb {
     background: rgb(255 255 255 / 0.14);
   }
   .ans-read::-webkit-scrollbar-thumb {
     background: rgb(255 255 255 / 0.11);
-    border-radius: 999px;
+    border-radius: var(--r-soft-sm);
   }
   .ans-read:hover::-webkit-scrollbar-thumb {
     background: rgb(255 255 255 / 0.18);
@@ -808,6 +818,14 @@
   }
   .b.ok {
     color: var(--ok);
+  }
+  /* Already done (an answer kept as a note): the label stays, the button rests. */
+  .b:disabled {
+    cursor: default;
+    background: transparent;
+    border-color: var(--border-subtle);
+    box-shadow: none;
+    color: var(--text-2);
   }
   .b.go {
     color: var(--text-inv);
