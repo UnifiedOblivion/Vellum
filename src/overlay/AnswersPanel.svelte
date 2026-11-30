@@ -1,0 +1,845 @@
+<script lang="ts">
+  import type { Entry } from "../lib/api";
+  import { icons } from "../lib/icons";
+  import { relTime } from "../lib/store.svelte";
+  import ActionGlyph from "../components/ActionGlyph.svelte";
+  import Loader from "../components/Loader.svelte";
+
+  let {
+    answers,
+    loading = false,
+    historyEnabled = true,
+    paused = false,
+    askKeys = ["Ctrl", "Win", "Shift"],
+    closing = false,
+    top = false,
+    stamp = 0,
+    copiedId = null,
+    selectedId = $bindable<number | null>(null),
+    el = $bindable<HTMLElement | undefined>(undefined),
+    onclose,
+    onpaste,
+    oncopy,
+    onopenprivacy,
+    onopenhistory,
+  }: {
+    answers: Entry[];
+    loading?: boolean;
+    historyEnabled?: boolean;
+    paused?: boolean;
+    askKeys?: string[];
+    closing?: boolean;
+    top?: boolean;
+    stamp?: number;
+    copiedId?: number | null;
+    selectedId?: number | null;
+    el?: HTMLElement | undefined;
+    onclose: () => void;
+    onpaste: (text: string) => void;
+    oncopy: (entry: Entry) => void;
+    onopenprivacy: () => void;
+    onopenhistory: () => void;
+  } = $props();
+
+  const selected = $derived(selectedId !== null ? (answers.find((a) => a.id === selectedId) ?? null) : null);
+
+  const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
+
+  /** Re-evaluates relative times whenever `stamp` bumps on open or reload, with zero timers at rest. */
+  function formatRel(iso: string): string {
+    void stamp;
+    return relTime(iso);
+  }
+
+  function rowTip(e: Entry): string {
+    const parts: string[] = [];
+    if (e.app) parts.push(e.app);
+    parts.push("Click to read in full");
+    return parts.join(" · ");
+  }
+</script>
+
+{#snippet miniCaps(list: string[])}
+  <span class="mini-kc-row">
+    {#each list as k}<kbd class="mini-kc" aria-label={k}
+        >{#if k === "Win"}<svg class="win-glyph" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"
+            ><rect x="0.5" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect x="6.7" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect x="0.5" y="6.7" width="4.8" height="4.8" rx="0.6" /><rect
+              x="6.7"
+              y="6.7"
+              width="4.8"
+              height="4.8"
+              rx="0.6"
+            /></svg
+          >{:else}{k}{/if}</kbd
+      >{/each}
+  </span>
+{/snippet}
+
+<section
+  class="answers-panel"
+  class:closing
+  class:top
+  aria-label={selected ? "Assistant answer" : "Recent assistant answers"}
+  bind:this={el}
+>
+  {#if selected}
+    <header class="ans-head sub">
+      <button class="ans-back" type="button" onclick={() => (selectedId = null)}>
+        {@html icons.chevron}<span>Answers</span>
+      </button>
+      <span class="ans-meta">
+        {#if selected.app}<span class="ans-meta-app">{selected.app}</span><span class="ans-dot" aria-hidden="true">·</span>{/if}<span class="num">{formatRel(selected.createdAt)}</span>
+      </span>
+      <button class="ans-x" type="button" aria-label="Close Answers" title="Close" onclick={onclose}>{@html icons.x}</button>
+    </header>
+    <div class="ans-read">
+      {#if selected.raw.trim()}
+        <p class="ans-read-q">{collapse(selected.raw)}</p>
+      {/if}
+      <p class="ans-read-a">{selected.text.trim()}</p>
+    </div>
+    <footer class="ans-read-foot">
+      <button class="b go" type="button" title="Paste answer at cursor" onclick={() => onpaste(selected.text)}>
+        {@html icons.insert}Paste
+      </button>
+      <button class="b" class:ok={copiedId === selected.id} type="button" title={copiedId === selected.id ? "Copied" : "Copy answer"} onclick={() => oncopy(selected)}>
+        {@html copiedId === selected.id ? icons.check : icons.copy}{copiedId === selected.id ? "Copied" : "Copy"}
+      </button>
+      <span class="ans-foot-hint">
+        {#if selected.words > 0}
+          <span class="num">{selected.words} {selected.words === 1 ? "word" : "words"}</span>
+          <span class="ans-dot" aria-hidden="true">·</span>
+        {/if}
+        <kbd class="mini-kc">Esc</kbd><span>to close</span>
+      </span>
+    </footer>
+  {:else}
+    <header class="ans-head">
+      <span class="ans-head-ico" aria-hidden="true"><ActionGlyph action="ask" size={14} /></span>
+      <span class="ans-head-title">Answers</span>
+      {#if answers.length}
+        <span class="ans-count num">{answers.length}</span>
+      {/if}
+      <span class="ans-head-end">
+        {#if answers.length}
+          <span class="ans-head-hint">Click to read</span>
+        {/if}
+        <button class="ans-x" type="button" aria-label="Close Answers" title="Close" onclick={onclose}>{@html icons.x}</button>
+      </span>
+    </header>
+
+    {#if !historyEnabled && answers.length > 0}
+      <div class="ans-banner" role="status">
+        <span class="ans-banner-ico" aria-hidden="true">{@html icons.info}</span>
+        <span class="ans-banner-text">History is off — new answers aren't saved.</span>
+        <button class="ans-banner-btn" type="button" onclick={onopenprivacy}>Privacy</button>
+      </div>
+    {/if}
+
+    {#if loading && answers.length === 0}
+      <div class="ans-loading">
+        <Loader label="Loading answers" />
+      </div>
+    {:else if !historyEnabled && answers.length === 0}
+      <div class="ans-empty">
+        <span class="ans-empty-tile" aria-hidden="true">{@html icons.lock}</span>
+        <p class="ans-empty-title">History is turned off</p>
+        <p class="ans-empty-copy">Vellum only keeps assistant answers while Keep history is on in Privacy settings.</p>
+        <button class="b go ans-empty-cta" type="button" onclick={onopenprivacy}>{@html icons.gear}Open Privacy settings</button>
+      </div>
+    {:else if answers.length === 0}
+      <div class="ans-empty">
+        <span class="ans-empty-tile" aria-hidden="true"><ActionGlyph action="ask" size={18} /></span>
+        <p class="ans-empty-title">No answers yet</p>
+        {#if paused}
+          <p class="ans-empty-copy">Shortcuts are paused. Resume them from the pill menu, then hold {@render miniCaps(askKeys)} to ask the assistant.</p>
+        {:else}
+          <p class="ans-empty-copy">Hold {@render miniCaps(askKeys)} to ask the assistant. Answers stay here to read, copy, or paste.</p>
+        {/if}
+      </div>
+    {:else}
+      <ul class="ans-list" aria-label="Recent assistant answers">
+        {#each answers as e (e.id)}
+          <li class="ans-item">
+            <button class="ans-open" type="button" title={rowTip(e)} onclick={() => (selectedId = e.id)}>
+              <span class="ans-q-row">
+                <span class="ans-q">{e.raw.trim() ? collapse(e.raw) : e.app || "Assistant"}</span>
+                <span class="ans-time num">{formatRel(e.createdAt)}</span>
+              </span>
+              <span class="ans-a">{collapse(e.text)}</span>
+            </button>
+            <div class="ans-acts">
+              <button
+                class="ans-act"
+                class:ok={copiedId === e.id}
+                type="button"
+                title={copiedId === e.id ? "Copied" : "Copy answer"}
+                aria-label="Copy answer"
+                onclick={() => oncopy(e)}
+              >
+                {@html copiedId === e.id ? icons.check : icons.copy}
+              </button>
+              <button
+                class="ans-act"
+                type="button"
+                title="Paste at cursor"
+                aria-label="Paste answer at cursor"
+                onclick={() => onpaste(e.text)}
+              >
+                {@html icons.insert}
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+      <footer class="ans-foot">
+        <button class="ans-foot-btn" type="button" title="Open full History in Vellum" onclick={onopenhistory}>
+          {@html icons.history}<span>All history</span>
+        </button>
+        {#if paused}
+          <span class="ans-foot-paused">{@html icons.pause}<span>Shortcuts paused</span></span>
+        {:else}
+          <span class="ans-foot-hint">{@render miniCaps(askKeys)}<span>to ask</span></span>
+        {/if}
+      </footer>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  /* Dedicated Answers folio: shares the live Answer card's obsidian reading surface (#0e0e11),
+     one 14px left rail, crisp dual-contrast edge for light and dark desktops, and Literata for
+     every answer. No colour on controls (pearl only); no idle animations or timers. */
+  .answers-panel {
+    flex: none;
+    width: 496px;
+    max-width: calc(100vw - 24px);
+    max-height: 372px;
+    display: flex;
+    flex-direction: column;
+    border-radius: 14px;
+    background: #0e0e11;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.115),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 0 0 1px rgb(0 0 0 / 0.58),
+      var(--shadow-dialog);
+    color: var(--text);
+    overflow: hidden;
+    transform-origin: bottom center;
+    animation: ans-open 160ms var(--ease-out) backwards;
+  }
+  .answers-panel.top {
+    transform-origin: top center;
+    animation: ans-open-top 160ms var(--ease-out) backwards;
+  }
+  .answers-panel.closing {
+    pointer-events: none;
+    animation: ans-close 110ms var(--ease-std) forwards;
+  }
+  .answers-panel.top.closing {
+    animation: ans-close-top 110ms var(--ease-std) forwards;
+  }
+  @keyframes ans-open {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.97);
+    }
+  }
+  @keyframes ans-open-top {
+    from {
+      opacity: 0;
+      transform: translateY(-8px) scale(0.97);
+    }
+  }
+  @keyframes ans-close {
+    to {
+      opacity: 0;
+      transform: translateY(5px) scale(0.985);
+    }
+  }
+  @keyframes ans-close-top {
+    to {
+      opacity: 0;
+      transform: translateY(-5px) scale(0.985);
+    }
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  .ans-dot {
+    color: var(--text-4);
+  }
+
+  /* ---------- header ---------- */
+  .ans-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 38px;
+    padding: 0 8px 0 14px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .ans-head.sub {
+    padding-left: 6px;
+  }
+  .ans-head-ico {
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--text-2);
+  }
+  .ans-head-title {
+    font: 600 12.5px/1 var(--face-ui);
+    letter-spacing: -0.005em;
+    color: var(--text);
+  }
+  .ans-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: var(--r-pill);
+    background: rgb(255 255 255 / 0.06);
+    color: var(--text-3);
+    font: 550 var(--t-2xs) / 1 var(--face-ui);
+  }
+  .ans-head-end {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .ans-head-hint {
+    font: 450 var(--t-2xs) / 1 var(--face-ui);
+    color: var(--text-3);
+  }
+  .ans-back {
+    appearance: none;
+    height: 26px;
+    padding: 0 9px 0 6px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--text);
+    font: 600 12.5px/1 var(--face-ui);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    flex: none;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .ans-back:hover {
+    background: rgb(255 255 255 / 0.06);
+  }
+  .ans-back :global(svg) {
+    width: 14px;
+    height: 14px;
+    transform: rotate(180deg);
+    color: var(--text-3);
+  }
+  .ans-meta {
+    margin-left: auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font: 450 var(--t-2xs) / 1.2 var(--face-ui);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .ans-meta-app {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 200px;
+  }
+  .ans-x {
+    appearance: none;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .ans-x:hover {
+    background: rgb(255 255 255 / 0.07);
+    color: var(--text);
+  }
+  .ans-x :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* ---------- inline history-off notice when older saved answers still exist ---------- */
+  .ans-banner {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 8px 0 14px;
+    background: var(--bg-well);
+    border-bottom: 1px solid var(--border-subtle);
+    font: 450 11.5px/1 var(--face-ui);
+    color: var(--text-2);
+  }
+  .ans-banner-ico {
+    display: grid;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    flex: none;
+    color: var(--warn);
+  }
+  .ans-banner-ico :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+  .ans-banner-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ans-banner-btn {
+    appearance: none;
+    flex: none;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--border-control);
+    border-radius: var(--r-sm);
+    background: rgb(255 255 255 / 0.04);
+    color: var(--text);
+    font: 500 11px/1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std);
+  }
+  .ans-banner-btn:hover {
+    background: rgb(255 255 255 / 0.08);
+    border-color: var(--border-strong);
+  }
+
+  /* ---------- answers list ---------- */
+  .ans-list {
+    list-style: none;
+    margin: 0;
+    padding: 4px 6px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .ans-list::-webkit-scrollbar,
+  .ans-read::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  .ans-list::-webkit-scrollbar-track,
+  .ans-read::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  .ans-list::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+  }
+  .ans-list:hover::-webkit-scrollbar-thumb {
+    background: rgb(255 255 255 / 0.14);
+  }
+  .ans-read::-webkit-scrollbar-thumb {
+    background: rgb(255 255 255 / 0.11);
+    border-radius: 999px;
+  }
+  .ans-read:hover::-webkit-scrollbar-thumb {
+    background: rgb(255 255 255 / 0.18);
+  }
+  .ans-list::-webkit-scrollbar-thumb:hover,
+  .ans-read::-webkit-scrollbar-thumb:hover {
+    background: rgb(255 255 255 / 0.28);
+  }
+  .ans-item {
+    position: relative;
+    border-radius: var(--r-md);
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .ans-item + .ans-item::before {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: 0;
+    height: 1px;
+    background: var(--border-subtle);
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .ans-item:hover {
+    background: rgb(255 255 255 / 0.055);
+  }
+  .ans-item:hover::before,
+  .ans-item:has(+ .ans-item:hover)::before {
+    opacity: 0;
+  }
+  .ans-open {
+    appearance: none;
+    width: 100%;
+    padding: 8px 8px 9px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    text-align: left;
+    cursor: pointer;
+    color: inherit;
+  }
+  .ans-q-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    /* Reserves space for the two 22px action buttons on the top-right without shifting the row. */
+    padding-right: 54px;
+    min-width: 0;
+  }
+  .ans-q {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 500 12px/1.35 var(--face-ui);
+    color: var(--text-3);
+    transition: color var(--dur-fast) var(--ease-std);
+  }
+  .ans-item:hover .ans-q {
+    color: var(--text-2);
+  }
+  .ans-time {
+    flex: none;
+    font: 500 var(--t-2xs) / 1.35 var(--face-ui);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  /* Two lines of Literata spanning the full width of the row; clicking opens the full reader. */
+  .ans-a {
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow-wrap: anywhere;
+    font: 400 13.5px/1.48 var(--face-book);
+    font-optical-sizing: auto;
+    color: rgb(244 244 246 / 0.88);
+    transition: color var(--dur-fast) var(--ease-std);
+  }
+  .ans-item:hover .ans-a {
+    color: var(--text);
+  }
+  .ans-acts {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .ans-act {
+    appearance: none;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    opacity: 0.48;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition:
+      opacity var(--dur-fast) var(--ease-std),
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std),
+      transform var(--dur-fast) var(--ease-std);
+  }
+  .ans-act :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+  .ans-item:hover .ans-act,
+  .ans-item:focus-within .ans-act,
+  .ans-act.ok {
+    opacity: 1;
+  }
+  .ans-act:hover {
+    background: rgb(255 255 255 / 0.09);
+    color: var(--text);
+  }
+  .ans-act:active {
+    transform: scale(0.93);
+  }
+  .ans-act.ok {
+    color: var(--ok);
+  }
+
+  /* ---------- full answer reader ---------- */
+  .ans-read {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px 14px 14px;
+    user-select: text;
+    animation: ans-sub-in 140ms var(--ease-out) backwards;
+  }
+  @keyframes ans-sub-in {
+    from {
+      opacity: 0;
+      transform: translateX(8px);
+    }
+  }
+  .ans-read-q {
+    margin: 0 0 9px;
+    color: var(--text-3);
+    font: 500 12.5px/1.45 var(--face-ui);
+    overflow-wrap: anywhere;
+  }
+  .ans-read-a {
+    margin: 0;
+    color: var(--text);
+    font: 400 14.5px/1.58 var(--face-book);
+    font-optical-sizing: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .ans-read-foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border-subtle);
+    background: rgb(255 255 255 / 0.015);
+  }
+
+  /* ---------- list footer ---------- */
+  .ans-foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 14px 0 6px;
+    border-top: 1px solid var(--border-subtle);
+    background: rgb(255 255 255 / 0.015);
+  }
+  .ans-foot-btn {
+    appearance: none;
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--text-2);
+    font: 500 11.5px/1 var(--face-ui);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .ans-foot-btn :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+  .ans-foot-btn:hover {
+    background: rgb(255 255 255 / 0.06);
+    color: var(--text);
+  }
+  .ans-foot-hint {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-3);
+    font: 500 11.5px/1 var(--face-ui);
+    white-space: nowrap;
+  }
+  .ans-foot-paused {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--warn);
+    font: 500 11.5px/1 var(--face-ui);
+    white-space: nowrap;
+  }
+  .ans-foot-paused :global(svg) {
+    width: 11px;
+    height: 11px;
+  }
+
+  /* ---------- empty & loading states ---------- */
+  .ans-loading {
+    display: grid;
+    place-items: center;
+    height: 108px;
+  }
+  .ans-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 26px 24px 28px;
+    gap: 8px;
+  }
+  .ans-empty-tile {
+    width: 36px;
+    height: 36px;
+    margin-bottom: 2px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-control);
+    box-shadow: var(--bevel-top);
+    color: var(--text-2);
+  }
+  .ans-empty-tile :global(svg) {
+    width: 17px;
+    height: 17px;
+  }
+  .ans-empty-title {
+    margin: 0;
+    font: 600 13.5px/1.25 var(--face-ui);
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .ans-empty-copy {
+    margin: 0;
+    max-width: 344px;
+    font: 450 12.5px/1.55 var(--face-ui);
+    color: var(--text-3);
+    text-wrap: balance;
+  }
+  .ans-empty-cta {
+    margin-top: 6px;
+    height: 28px;
+    padding: 0 12px;
+  }
+
+  /* ---------- sculpted mini keycaps & card buttons (matching Overlay.svelte) ---------- */
+  .mini-kc-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    vertical-align: middle;
+  }
+  .mini-kc {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    background: linear-gradient(to bottom, #25252a, #1a1a1e);
+    border: 1px solid rgb(255 255 255 / 0.12);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset 0 -1.5px 0 rgb(0 0 0 / 0.55);
+    color: var(--text-2);
+    font: 600 10.5px/1 var(--face-ui);
+    white-space: nowrap;
+  }
+  .mini-kc .win-glyph {
+    width: 9px;
+    height: 9px;
+  }
+  .b {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border-control);
+    background: rgb(255 255 255 / 0.04);
+    box-shadow: var(--bevel-top);
+    color: var(--text);
+    font: 500 12px/1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std);
+  }
+  .b:hover {
+    background: rgb(255 255 255 / 0.075);
+    border-color: var(--border-strong);
+  }
+  .b:active {
+    background: rgb(255 255 255 / 0.1);
+    box-shadow: none;
+  }
+  .b.ok {
+    color: var(--ok);
+  }
+  .b.go {
+    color: var(--text-inv);
+    font-weight: 600;
+    background: var(--primary-bg);
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .b.go:hover {
+    background: #fff;
+  }
+  .b :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+
+  :global(:root.calm) .answers-panel,
+  :global(:root.calm) .ans-read {
+    animation: none;
+  }
+
+  @media (forced-colors: active) {
+    .answers-panel {
+      border: 1px solid CanvasText;
+    }
+    .b.go {
+      border-color: ButtonText;
+    }
+    .ans-item + .ans-item::before {
+      height: 0;
+      background: none;
+      border-top: 1px solid CanvasText;
+    }
+  }
+</style>

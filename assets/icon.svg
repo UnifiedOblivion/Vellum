@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Vellum app icon: the Dissolve V. The left arm is one solid stroke (the writing); the right
+       arm breaks into violet slats (the voice).
+       Drawn with the mark's bold geometry so the slats still read at small sizes. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a1926"/>
+      <stop offset="1" stop-color="#07070a"/>
+    </linearGradient>
+    <radialGradient id="lamp" cx="0.62" cy="0.22" r="0.7">
+      <stop offset="0" stop-color="#7a68e0" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#7a68e0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="slat" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="90">
+      <stop offset="0" stop-color="#b3a6f7"/>
+      <stop offset="0.55" stop-color="#7a68e0"/>
+      <stop offset="1" stop-color="#6655d2"/>
+    </linearGradient>
+    <linearGradient id="arm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dcdae8"/>
+    </linearGradient>
+    <clipPath id="right"><path d="M50 66 L70 12 H92 L60 90 H50 Z"/></clipPath>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#lamp)"/>
+  <rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#c9befa" stroke-opacity="0.14" stroke-width="3"/>
+  <g transform="translate(256 262) scale(3.35) translate(-50 -51)">
+    <path fill="url(#arm)" d="M8 12 H30 L50 66 V90 H40 Z"/>
+    <g clip-path="url(#right)" fill="url(#slat)">
+      <rect x="40" y="54" width="60" height="36"/>
+      <rect x="40" y="12" width="46.5" height="6.3"/>
+      <rect x="89.7" y="12" width="10.3" height="6.3"/>
+      <rect x="40" y="22.5" width="42.19" height="6.7"/>
+      <rect x="85.14" y="22.5" width="14.86" height="6.7"/>
+      <rect x="40" y="33" width="37.88" height="7.1"/>
+      <rect x="80.58" y="33" width="19.42" height="7.1"/>
+      <rect x="40" y="43.5" width="60" height="7.5"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,32 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.env
+.env.*
+!env.example
+
+# Local agent and tooling state
+.claude/
+.audit/
+.impeccable/*.local.json
+.impeccable/hook.*.json
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/review/
+
+# Working captures and research output (may hold personal data)
+docs/review/
+docs/redesign/
+docs/research/model-test/
+*.mp4
+public-export/
+
+# Private design records, research and voice samples: kept on disk, never in the repo.
+# Only docs/screens/ and docs/sounds/ ship.
+docs/*
+!docs/screens/
+!docs/sounds/
+# The personal words the public export scans for.
+scripts/public-scan.txt

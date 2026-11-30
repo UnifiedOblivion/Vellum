@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 444" width="960" height="444" role="img" aria-labelledby="k-t k-d">
+  <title id="k-t">Vellum's default shortcuts</title>
+  <desc id="k-d">Dictate: hold Ctrl and Win. Hands-free: Ctrl, Win and Space to toggle. Edit or write: hold Ctrl, Win and Alt. Ask assistant: hold Ctrl, Win and Shift. Paste last: press Alt, Shift and Z. Cancel: press Esc.</desc>
+  <style>
+    .k-ui { font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif; }
+    .k-f { fill: #1f1f23; }
+    .k-t { fill: #f4f4f6; }
+    .k-rim { opacity: 0; }
+    .k-k0 { animation: k-p0 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f0 { animation: k-f0 9s linear infinite; }
+    .k-t0 { animation: k-t0 9s linear infinite; }
+    .k-rim0 { animation: k-r0 9s ease-out infinite; }
+    @keyframes k-p0 { 1.56% { transform: translateY(0); } 2.67%, 13.33% { transform: translateY(3px); } 14.89%, 100% { transform: translateY(0); } }
+    @keyframes k-f0 { 1.56% { fill: #1f1f23; } 2.67%, 13.33% { fill: #f0f0f3; } 14.89%, 100% { fill: #1f1f23; } }
+    @keyframes k-t0 { 1.56% { fill: #f4f4f6; } 2.67%, 13.33% { fill: #09090b; } 14.89%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r0 { 1.56% { opacity: 0; } 2.67%, 13.33% { opacity: 1; } 14.89%, 100% { opacity: 0; } }
+    .k-k1 { animation: k-p1 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f1 { animation: k-f1 9s linear infinite; }
+    .k-t1 { animation: k-t1 9s linear infinite; }
+    .k-rim1 { animation: k-r1 9s ease-out infinite; }
+    @keyframes k-p1 { 0%, 18.22% { transform: translateY(0); } 19.33%, 30.00% { transform: translateY(3px); } 31.56%, 100% { transform: translateY(0); } }
+    @keyframes k-f1 { 0%, 18.22% { fill: #1f1f23; } 19.33%, 30.00% { fill: #f0f0f3; } 31.56%, 100% { fill: #1f1f23; } }
+    @keyframes k-t1 { 0%, 18.22% { fill: #f4f4f6; } 19.33%, 30.00% { fill: #09090b; } 31.56%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r1 { 0%, 18.22% { opacity: 0; } 19.33%, 30.00% { opacity: 1; } 31.56%, 100% { opacity: 0; } }
+    .k-k2 { animation: k-p2 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f2 { animation: k-f2 9s linear infinite; }
+    .k-t2 { animation: k-t2 9s linear infinite; }
+    .k-rim2 { animation: k-r2 9s ease-out infinite; }
+    @keyframes k-p2 { 0%, 34.89% { transform: translateY(0); } 36.00%, 46.67% { transform: translateY(3px); } 48.22%, 100% { transform: translateY(0); } }
+    @keyframes k-f2 { 0%, 34.89% { fill: #1f1f23; } 36.00%, 46.67% { fill: #f0f0f3; } 48.22%, 100% { fill: #1f1f23; } }
+    @keyframes k-t2 { 0%, 34.89% { fill: #f4f4f6; } 36.00%, 46.67% { fill: #09090b; } 48.22%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r2 { 0%, 34.89% { opacity: 0; } 36.00%, 46.67% { opacity: 1; } 48.22%, 100% { opacity: 0; } }
+    .k-k3 { animation: k-p3 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f3 { animation: k-f3 9s linear infinite; }
+    .k-t3 { animation: k-t3 9s linear infinite; }
+    .k-rim3 { animation: k-r3 9s ease-out infinite; }
+    @keyframes k-p3 { 0%, 51.56% { transform: translateY(0); } 52.67%, 63.33% { transform: translateY(3px); } 64.89%, 100% { transform: translateY(0); } }
+    @keyframes k-f3 { 0%, 51.56% { fill: #1f1f23; } 52.67%, 63.33% { fill: #f0f0f3; } 64.89%, 100% { fill: #1f1f23; } }
+    @keyframes k-t3 { 0%, 51.56% { fill: #f4f4f6; } 52.67%, 63.33% { fill: #09090b; } 64.89%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r3 { 0%, 51.56% { opacity: 0; } 52.67%, 63.33% { opacity: 1; } 64.89%, 100% { opacity: 0; } }
+    .k-k4 { animation: k-p4 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f4 { animation: k-f4 9s linear infinite; }
+    .k-t4 { animation: k-t4 9s linear infinite; }
+    .k-rim4 { animation: k-r4 9s ease-out infinite; }
+    @keyframes k-p4 { 0%, 68.22% { transform: translateY(0); } 69.33%, 80.00% { transform: translateY(3px); } 81.56%, 100% { transform: translateY(0); } }
+    @keyframes k-f4 { 0%, 68.22% { fill: #1f1f23; } 69.33%, 80.00% { fill: #f0f0f3; } 81.56%, 100% { fill: #1f1f23; } }
+    @keyframes k-t4 { 0%, 68.22% { fill: #f4f4f6; } 69.33%, 80.00% { fill: #09090b; } 81.56%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r4 { 0%, 68.22% { opacity: 0; } 69.33%, 80.00% { opacity: 1; } 81.56%, 100% { opacity: 0; } }
+    .k-k5 { animation: k-p5 9s cubic-bezier(.2,.7,.2,1) infinite; }
+    .k-f5 { animation: k-f5 9s linear infinite; }
+    .k-t5 { animation: k-t5 9s linear infinite; }
+    .k-rim5 { animation: k-r5 9s ease-out infinite; }
+    @keyframes k-p5 { 0%, 84.89% { transform: translateY(0); } 86.00%, 96.67% { transform: translateY(3px); } 98.22%, 100% { transform: translateY(0); } }
+    @keyframes k-f5 { 0%, 84.89% { fill: #1f1f23; } 86.00%, 96.67% { fill: #f0f0f3; } 98.22%, 100% { fill: #1f1f23; } }
+    @keyframes k-t5 { 0%, 84.89% { fill: #f4f4f6; } 86.00%, 96.67% { fill: #09090b; } 98.22%, 100% { fill: #f4f4f6; } }
+    @keyframes k-r5 { 0%, 84.89% { opacity: 0; } 86.00%, 96.67% { opacity: 1; } 98.22%, 100% { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      .k-k, .k-f, .k-t, .k-rim { animation: none !important; }
+    }
+  </style>
+  <rect width="960" height="444" rx="18" fill="#08080a"/>
+  <rect x="0.5" y="0.5" width="959" height="443" rx="17.5" fill="none" stroke="#fff" stroke-opacity="0.09"/>
+  <g transform="translate(52 44)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim0" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Dictate</text>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Clean text lands at your cursor.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k0"><rect class="k-f k-f0" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t0" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k0"><rect class="k-f k-f0" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t0" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g></g>
+  </g>
+  <g transform="translate(344 44)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim1" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Hands-free</text>
+    <rect x="182.4" y="25.5" width="67.6" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="216.2" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Toggle</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Press to start, again to finish.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t1" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t1" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="80" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k1"><rect class="k-f k-f1" width="80" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="79" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H71" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t1" x="40" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Space</text></g></g></g>
+  </g>
+  <g transform="translate(636 44)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim2" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Edit or write</text>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Rewrite a selection, or draft.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t2" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t2" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="56" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k2"><rect class="k-f k-f2" width="56" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="55" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H47" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t2" x="28" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Alt</text></g></g></g>
+  </g>
+  <g transform="translate(52 232)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim3" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Ask assistant</text>
+    <rect x="197.6" y="25.5" width="52.4" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="223.8" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Hold</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Ask aloud, or circle on screen.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="62" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="62" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="61" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H53" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t3" x="31" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Ctrl</text></g></g><g transform="translate(94 0)"><rect y="3.5" width="50" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="50" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="49" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H41" stroke="#fff" stroke-opacity="0.16"/><g class="k-t k-t3" transform="translate(16.5 13.5)"><rect width="7.4" height="7.4" rx="1"/><rect x="9.6" width="7.4" height="7.4" rx="1"/><rect y="9.6" width="7.4" height="7.4" rx="1"/><rect x="9.6" y="9.6" width="7.4" height="7.4" rx="1"/></g></g></g><g transform="translate(152 0)"><rect y="3.5" width="72" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k3"><rect class="k-f k-f3" width="72" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="71" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H63" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t3" x="36" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Shift</text></g></g></g>
+  </g>
+  <g transform="translate(344 232)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim4" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Paste last</text>
+    <rect x="190" y="25.5" width="60" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="220" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Press</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Insert your last dictation again.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="56" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="56" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="55" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H47" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="28" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Alt</text></g></g><g transform="translate(88 0)"><rect y="3.5" width="72" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="72" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="71" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H63" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="36" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Shift</text></g></g><g transform="translate(168 0)"><rect y="3.5" width="46" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k4"><rect class="k-f k-f4" width="46" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="45" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H37" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t4" x="23" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Z</text></g></g></g>
+  </g>
+  <g transform="translate(636 232)">
+    <rect width="272" height="168" rx="14" fill="#0f0f11"/>
+    <rect x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.08"/>
+    <rect class="k-rim k-rim5" x="0.5" y="0.5" width="271" height="167" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.3"/>
+    <text class="k-ui" x="24" y="44" font-size="21" font-weight="650" letter-spacing="-0.3" fill="#f4f4f6">Cancel</text>
+    <rect x="190" y="25.5" width="60" height="25" rx="12.5" fill="none" stroke="#fff" stroke-opacity="0.13"/>
+    <text class="k-ui" x="220" y="42.6" text-anchor="middle" font-size="13" font-weight="600" fill="#a6a6ae">Press</text>
+    <text class="k-ui" x="24" y="72" font-size="14.2" font-weight="500" fill="#888891">Stop recording; nothing is sent.</text>
+    <g transform="translate(0 98)"><g transform="translate(24 0)"><rect y="3.5" width="58" height="44" rx="9.5" fill="#030304"/><g class="k-k k-k5"><rect class="k-f k-f5" width="58" height="44" rx="9.5"/><rect x="0.5" y="0.5" width="57" height="43" rx="9" fill="none" stroke="#fff" stroke-opacity="0.14"/><path d="M9 1.5H49" stroke="#fff" stroke-opacity="0.16"/><text class="k-ui k-t k-t5" x="29" y="28.5" text-anchor="middle" font-size="16.5" font-weight="600">Esc</text></g></g></g>
+  </g>
+</svg>

@@ -1,0 +1,168 @@
+/* Vellum — Obsidian Press.
+   Pure neutral obsidian stepped by light, whisper hairlines, white chrome. Geist for the
+   interface, Literata for what you said (a book face drawn for long reading on screens, so a
+   transcript still reads as writing), Geist Mono only for figures that are data.
+   One main colour (violet unless you choose another; src/lib/accent.ts) means only that
+   something is live, or that it is your choice. Rose is for what failed, amber for warnings. */
+@import "@fontsource-variable/literata/opsz.css";
+@import "@fontsource-variable/literata/opsz-italic.css";
+/* Geist (SIL Open Font License): the interface face, variable 100–900. */
+@import "@fontsource-variable/geist/wght.css";
+@import "@fontsource-variable/geist-mono/wght.css";
+
+:root {
+  color-scheme: dark;
+
+  /* ---------- 1. surfaces: obsidian, stepped by 2–4% light, no hue ---------- */
+  --bg-well: #060607; /* the deepest recess: keyboard deck, audio scopes, the open-row inspector */
+  --bg-rail: #050506; /* the full-height sidebar */
+  --bg-canvas: #0a0a0b; /* the workspace and its top bar */
+  --bg-folio: #0f0f11; /* static grouped containers: settings groups, list frames, the telemetry strip */
+  --bg-surface: #131316; /* interactive cards, the composer */
+  --bg-raised: #19191d; /* hover fills, the segmented thumb */
+  --bg-pressed: #222227; /* pressed buttons, the hovered menu row */
+  --bg-overlay: #0c0c0e; /* dialog footers, the overlay's answer ground */
+  --bg-menu: #16161a; /* menus, toasts */
+  --bg-dialog: #121215; /* dialogs */
+
+  /* rail rows: flat light over the rail, never a border or a gradient */
+  --rail-row-hover: rgb(244 244 246 / 0.055);
+  --rail-row-selected: rgb(244 244 246 / 0.09);
+  --rail-row-active: rgb(244 244 246 / 0.12);
+
+  /* ---------- 2. hairlines and the bevel ---------- */
+  --border-subtle: rgb(255 255 255 / 0.055); /* dividers inside folios, the top bar's foot */
+  --border: rgb(255 255 255 / 0.08); /* folio and rail perimeters */
+  --border-control: rgb(255 255 255 / 0.115); /* the rim of anything you can press or type in */
+  --border-strong: rgb(255 255 255 / 0.19); /* a control's rim under the pointer */
+  /* The machined top lip belongs to controls and floating layers only, never to a static
+     container; it disappears when the control is pressed, focused or disabled. */
+  --bevel-top: inset 0 1px 0 rgb(255 255 255 / 0.06);
+  --bevel-strong: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  /* One light, overhead. A container catches it along its top edge only (a brighter hairline, not
+     a lip); a control's face falls off from top to foot; a field you type in sits below the
+     surface, so its top edge is in shade and its foot catches the light. All static paint. */
+  --border-lit: rgb(255 255 255 / 0.115);
+  --sheen: linear-gradient(180deg, rgb(255 255 255 / 0.04), rgb(255 255 255 / 0));
+  --sheen-pearl: linear-gradient(180deg, #ffffff, rgb(255 255 255 / 0) 64%);
+  --lip-pearl: inset 0 1px 0 #ffffff, inset 0 -1px 0 rgb(0 0 0 / 0.16);
+  --recess: inset 0 1px 2px rgb(0 0 0 / 0.34), 0 1px 0 rgb(255 255 255 / 0.028);
+
+  /* ---------- 3. text (AA or better on every surface up to --bg-raised) ---------- */
+  --text: #f4f4f6; /* 18.0:1 on the canvas */
+  --text-2: #a6a6ae; /* 8.2:1 on the canvas, 7.5:1 raised */
+  --text-3: #888891; /* 5.6:1 on the canvas, 5.1:1 raised: help copy and meta */
+  --text-4: #5a5a63; /* placeholders, disabled labels, decorative dividers only */
+  --text-inv: #09090b; /* on the pearl primary and the on switch */
+  --text-rgb: 244 244 246;
+
+  /* ---------- 4. pearl: the interactive marks (primary, switch on, slider fill, focus, links) ---------- */
+  --primary-bg: #f0f0f3;
+  --primary-bg-hover: #ffffff;
+  --primary-bg-active: #dcdce2;
+  --accent: #ffffff;
+  --accent-rgb: 255 255 255;
+  --accent-wash: rgb(255 255 255 / 0.1);
+  --focus-ring: #f0f0f3;
+
+  /* ---------- 5. live: the main colour (accent.ts rebuilds these in OKLCH from the chosen hue) ---------- */
+  --live-deep: #5e4cc7;
+  --live: #8b7af0;
+  --live-2: #b4a7ff;
+  --live-pale: #ddd6ff;
+  --live-rgb: 139 122 240;
+  --live-2-rgb: 180 167 255;
+  --live-wash: rgb(var(--live-rgb) / 0.11);
+  --live-border: rgb(var(--live-rgb) / 0.34);
+
+  /* ---------- 6. status: success is white with a drawn check; rose fails, amber warns ---------- */
+  --ok: #f0f0f2;
+  --ok-rgb: 240 240 242;
+  --ok-wash: rgb(var(--ok-rgb) / 0.1);
+  --danger: #f0717c;
+  --danger-rgb: 240 113 124;
+  --danger-wash: rgb(var(--danger-rgb) / 0.12);
+  --danger-solid: #dc4c58;
+  --warn: #f0b44c;
+  --warn-rgb: 240 180 76;
+  --warn-wash: rgb(var(--warn-rgb) / 0.12);
+
+  /* ---------- 7. the five shortcut hues (identification only: a shortcut's lit well) ----------
+     Fixed, so they never move with the main colour. Each is a three-stop ramp built in OKLCH:
+     -hi (the glyph and the well's inner light), the base and -lo (the well's deep foot).
+     No green and no teal anywhere (the owner's colour law). Three shortcuts carry a hue, set apart
+     on the wheel and clear of rose (17°, failure), amber (78°, warnings) and the default violet
+     (287°, live): azure 254°, tangerine 54°, orchid 318° (base L 0.74–0.77, C 0.13–0.15, matched so
+     no hue outshines another). The other two are told apart by value, not hue: hands-free is ice,
+     dictate's azure lifted to L 0.86 at half its chroma (dictation with nothing held), and
+     paste last is ivory, a warm white (80°, L 0.90, C 0.045: a quarter of amber's chroma, so it
+     never reads as a warning). On the keyboard map their corner marks also differ in shape. */
+  --hue-dictate-hi-rgb: 200 224 255;
+  --hue-dictate-rgb: 109 174 253;
+  --hue-dictate-lo-rgb: 0 98 187;
+  --hue-handsfree-hi-rgb: 227 240 254;
+  --hue-handsfree-rgb: 174 213 254;
+  --hue-handsfree-lo-rgb: 67 117 167;
+  --hue-edit-hi-rgb: 255 221 200;
+  --hue-edit-rgb: 253 151 78;
+  --hue-edit-lo-rgb: 168 84 2;
+  --hue-ask-hi-rgb: 242 208 253;
+  --hue-ask-rgb: 210 131 234;
+  --hue-ask-lo-rgb: 140 54 164;
+  --hue-paste-hi-rgb: 253 244 229;
+  --hue-paste-rgb: 238 219 189;
+  --hue-paste-lo-rgb: 135 120 96;
+
+  /* ---------- 8. depth: only floating layers cast shadows; inline folios cast none ---------- */
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-menu: 0 16px 40px -14px rgb(0 0 0 / 0.84), 0 4px 12px rgb(0 0 0 / 0.45);
+  --shadow-dialog: 0 28px 72px -18px rgb(0 0 0 / 0.9), 0 8px 24px rgb(0 0 0 / 0.5);
+
+  /* ---------- type ---------- */
+  --face-ui: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --face-book: "Literata Variable", "Literata", Georgia, serif;
+  --face-mono: "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  --t-2xs: 11px; /* timestamps, rail group heads */
+  --t-xs: 12px; /* help, badges, captions, small buttons */
+  --t-sm: 13px; /* the dense interface: rows, buttons, inputs, the top bar */
+  --t-md: 14px; /* a page's lede, dialog bodies, card headings */
+  --t-book: 15.5px; /* Literata transcripts */
+  --t-lg: 17px; /* section heads inside a page, dialog titles */
+  --t-xl: 19px; /* an open note's title */
+  --t-page: 22px; /* the compact page heading */
+  --t-fig: 26px; /* telemetry figures (always tabular) */
+  --t-greet: 28px; /* Home's greeting */
+  --t-hero: 38px; /* the welcome tour's headline */
+
+  /* ---------- space (4px base) ---------- */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --s-16: 64px;
+
+  /* ---------- radii ---------- */
+  --r-xs: 4px; /* inline diff marks, micro badges */
+  --r-sm: 6px; /* keycaps, menu items, small tags, segmented thumbs */
+  --r-md: 8px; /* buttons, inputs, rail rows, tooltips */
+  --r-lg: 12px; /* folios, cards, popovers */
+  --r-xl: 16px; /* the composer, the keyboard chassis, dialogs */
+  --r-pill: 9999px; /* switches, the overlay pill */
+
+  /* ---------- motion: crisp, and the calm path collapses it ---------- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* entrances, drawers */
+  --ease-std: cubic-bezier(0.4, 0, 0.2, 1); /* hover, colour, border, background */
+  --ease-snap: cubic-bezier(0.22, 1.18, 0.36, 1); /* switch and segmented thumbs, the rail sliver */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+  --ease-tactile: cubic-bezier(0.3, 1.32, 0.55, 1); /* a hair of overshoot, for things you flick */
+  --dur-fast: 120ms; /* hovers, presses, exits */
+  --dur-std: 160ms; /* switches, menus, tooltips */
+  --dur-panel: 220ms; /* dialogs, drawers */
+}

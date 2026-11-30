@@ -1,0 +1,41 @@
+name: Feature request
+description: Suggest an improvement or new capability for Vellum
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow
+      description: Describe the task you are trying to do and where Vellum gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you would like this to work.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Dictation & audio
+        - Cleanup, styles & dictionary
+        - Assistant & tools
+        - Calendar, notes & reminders
+        - MCP connectors
+        - Shortcuts & overlay
+        - Accessibility
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Examples, target apps, or edge cases worth considering.
+    validations:
+      required: false

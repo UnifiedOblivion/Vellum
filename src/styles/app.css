@@ -1,0 +1,1110 @@
+@import "./tokens.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text);
+  font: 500 var(--t-sm) / 1.5 var(--face-ui);
+  letter-spacing: -0.003em;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "kern", "liga";
+  user-select: none;
+  overflow: hidden;
+}
+
+#app {
+  height: 100%;
+}
+
+::selection {
+  background: rgb(var(--accent-rgb) / 0.26);
+  color: #fff;
+}
+
+input,
+textarea,
+[contenteditable] {
+  user-select: text;
+  caret-color: var(--accent);
+}
+
+.selectable {
+  user-select: text;
+}
+
+/* Scrollbars: a 6px rounded thumb that shows only while the pointer is over the pane it scrolls,
+   so panes run edge to edge with no standing grey track. */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+:hover::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 0.14);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 0.28);
+}
+
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+a,
+.link {
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--accent-rgb) / 0.32);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition:
+    text-decoration-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std);
+}
+.link {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+}
+a:hover,
+.link:hover {
+  color: #fff;
+  text-decoration-color: rgb(var(--accent-rgb) / 0.8);
+}
+
+.num {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* ---------- the compact page intro ----------
+   The top bar already says where you are; a page opens with its name and one line of what it
+   is for, then its content. No emblem, no rule under it. A page's primary control lives in the
+   top bar (components/PageActions.svelte), not here. */
+.page-head {
+  margin: 0 0 var(--s-5);
+}
+.page-head .lede {
+  margin-top: 4px;
+}
+.h-page {
+  font: 650 var(--t-page) / 1.2 var(--face-ui);
+  letter-spacing: -0.028em;
+  margin: 0;
+  color: var(--text);
+  text-wrap: balance;
+}
+.lede {
+  color: var(--text-2);
+  font-size: var(--t-sm);
+  font-weight: 450;
+  line-height: 1.55;
+  max-width: 62ch;
+  margin: var(--s-3) 0 0;
+  text-wrap: pretty;
+}
+.h-section {
+  font: 600 var(--t-lg) / 1.3 var(--face-ui);
+  letter-spacing: -0.02em;
+  margin: 0;
+  color: var(--text);
+}
+.muted {
+  color: var(--text-3);
+}
+/* The one heroic flourish, kept for the welcome tour's headline only: white fading to grey. */
+.lit-line {
+  background: linear-gradient(180deg, #ffffff 10%, #8d8d95 115%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Lit wells: one material for every icon tile (a shortcut's well, the tour's pillars). A dark,
+   solid tile, never glass: nothing shows through it. The light comes from the glyph, like a
+   backlit key switch: a glow pooled behind the glyph, the body tinted from the top down to a deep
+   foot over an opaque ground, a crisp top edge, a hairline rim and a dark lower lip; a contact
+   shadow and a soft cast below. Graphite and white by default; ActionWell sets a shortcut's ramp
+   (--w-hi, --w, --w-lo). */
+.lit-well {
+  --w-hi: 255 255 255;
+  --w: 118 118 130;
+  --w-lo: 18 18 22;
+  --w-core: 0.2;
+  --w-top: 0.3;
+  --w-foot: 0.9;
+  --w-edge: 0.26;
+  --w-rim: 0.2;
+  --w-glow: 0.35;
+  --w-cast: rgb(0 0 0 / 0.8);
+  --w-ink: #dcdce2;
+  --w-ink-2: #9b9ba4;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--w-ink);
+  background:
+    radial-gradient(62% 58% at 50% 52%, rgb(var(--w) / var(--w-core)), transparent 74%),
+    linear-gradient(180deg, rgb(var(--w) / var(--w-top)), rgb(var(--w-lo) / var(--w-foot))),
+    #0c0c0f;
+  box-shadow:
+    inset 0 1px 0 rgb(var(--w-hi) / var(--w-edge)),
+    inset 0 0 0 1px rgb(var(--w) / var(--w-rim)),
+    inset 0 -1px 0 rgb(0 0 0 / 0.5),
+    0 1px 1.5px rgb(0 0 0 / 0.6),
+    0 7px 16px -8px var(--w-cast);
+  /* ActionGlyph's layers */
+  --g-line-a: var(--w-ink);
+  --g-line-b: var(--w-ink-2);
+  --g-lit-a: #ffffff;
+  --g-lit-b: rgb(var(--w-hi));
+  --g-body: rgb(var(--w));
+  --g-body-alpha: 0.3;
+}
+.lit-well svg {
+  filter: drop-shadow(0 0 1.5px rgb(var(--w) / var(--w-glow)));
+}
+/* House icons (lib/icons.ts) in a well: their solids are the lit layer. */
+.lit-well svg [stroke="none"] {
+  fill: #ffffff;
+}
+
+/* ---------- buttons ----------
+   Machined: a faint fill, a control rim and a 1px top lip that disappears the moment the button
+   is pressed, focused or disabled. Sizes: .xs 24px, .sm 28px, default 32px. */
+.btn {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-control);
+  /* The face falls off from the lip to the foot (a static sheen over the fill); hover and press
+     change the fill under it, so the colour still eases. */
+  background: var(--sheen) rgb(255 255 255 / 0.04);
+  box-shadow: var(--bevel-top), var(--shadow-control);
+  color: var(--text);
+  font: 500 var(--t-sm) / 1 var(--face-ui);
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std),
+    color var(--dur-fast) var(--ease-std),
+    box-shadow var(--dur-fast) var(--ease-std),
+    transform var(--dur-fast) var(--ease-std);
+}
+.btn:hover {
+  background-color: rgb(255 255 255 / 0.075);
+  border-color: var(--border-strong);
+}
+.btn:active {
+  background-color: rgb(255 255 255 / 0.1);
+  background-image: none;
+  box-shadow: none;
+  transform: translateY(0.5px);
+}
+.btn:focus-visible {
+  box-shadow: none;
+}
+.btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}
+/* Primary is pearl with ink text: the one bright thing on a page, and it isn't the main colour,
+   so the main colour keeps meaning "live". */
+.btn.primary {
+  /* A pearl cap, like the keyboard's lit keys: white at the lip easing to pearl, a bright top
+     edge and a shaded foot. */
+  background: var(--sheen-pearl) var(--primary-bg);
+  border-color: transparent;
+  box-shadow: var(--lip-pearl), var(--shadow-control);
+  color: var(--text-inv);
+  font-weight: 600;
+}
+.btn.primary:hover {
+  background-color: var(--primary-bg-hover);
+  border-color: transparent;
+}
+.btn.primary:active {
+  background-color: var(--primary-bg-active);
+  background-image: none;
+  box-shadow: none;
+}
+/* Waiting, not broken: a charcoal plate with a hairline rim instead of a faded button. */
+.btn.primary:disabled,
+.btn.primary:disabled:hover {
+  opacity: 1;
+  background: #1c1c20;
+  border-color: var(--border-subtle);
+  color: var(--text-4);
+  box-shadow: none;
+}
+.btn.quiet {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+}
+.btn.quiet:hover {
+  background: rgb(255 255 255 / 0.06);
+  border-color: transparent;
+  color: var(--text);
+}
+.btn.quiet:active {
+  background: rgb(255 255 255 / 0.1);
+}/* Rose only once you reach for it: a destructive button rests neutral and turns rose on hover. */
+.btn.danger {
+  color: var(--text-2);
+}
+.btn.danger:hover,
+.btn.danger:focus-visible {
+  color: var(--danger);
+  background: var(--danger-wash);
+  border-color: rgb(var(--danger-rgb) / 0.28);
+}
+.btn.danger.solid {
+  /* Flat fill: a white sheen here lowered the contrast of the white label. */
+  background: var(--danger-solid);
+  border-color: transparent;
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 rgb(0 0 0 / 0.18),
+    var(--shadow-control);
+  font-weight: 600;
+}
+.btn.danger.solid:hover {
+  background-color: #e85c67;
+  border-color: transparent;
+  color: #fff;
+}
+.btn.sm {
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.btn.xs {
+  height: 24px;
+  padding: 0 8px;
+  gap: 5px;
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+}
+.btn.icon {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+}
+.btn.sm.icon {
+  width: 28px;
+}
+.btn.xs.icon {
+  width: 24px;
+}
+.btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.btn.sm svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- inputs ----------
+   Recessed but crisp: a faint fill over the canvas, the control rim and the top lip, which clears
+   on focus as the rim brightens. .sm is the 28px filter field the top bar uses. */
+.input,
+.select,
+.textarea {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-control);
+  background: rgb(255 255 255 / 0.032);
+  /* A field sits below the surface: shade under its top edge, light caught along its foot. */
+  box-shadow: var(--recess);
+  color: var(--text);
+  font: 450 var(--t-sm) / 1 var(--face-ui);
+  transition:
+    border-color var(--dur-fast) var(--ease-std),
+    background var(--dur-fast) var(--ease-std),
+    box-shadow var(--dur-std) var(--ease-std);
+}
+.input.sm {
+  height: 28px;
+  font-size: 12.5px;
+}
+.textarea {
+  height: auto;
+  min-height: 84px;
+  padding: var(--s-2) 10px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-4);
+}
+.input:hover,
+.select:hover,
+.textarea:hover {
+  border-color: var(--border-strong);
+}
+.input:focus,
+.select:focus,
+.textarea:focus {
+  border-color: rgb(var(--accent-rgb) / 0.34);
+  background: rgb(255 255 255 / 0.045);
+  box-shadow: 0 0 0 3px rgb(var(--accent-rgb) / 0.07);
+  outline: none;
+}
+/* A closed select reads as a raised button, not a well; its menu is the system's. */
+.select {
+  appearance: none;
+  padding-right: 30px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  background-color: rgb(255 255 255 / 0.04);
+  box-shadow: var(--bevel-top), var(--shadow-control);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%23888891' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+}
+.select:hover {
+  background-color: rgb(255 255 255 / 0.075);
+}
+.select option {
+  background: var(--bg-menu);
+  color: var(--text);
+}
+
+/* ---------- folios: grouped rows ----------
+   Static containers almost dissolve into the canvas: one step of light, a whisper of a rim, no
+   top lip and no shadow (those belong to things you can press). Rows sit together inside with
+   hairlines between them, the way Windows 11 groups settings. .rows and .panel are the same
+   material under their older names. */
+.folio,
+.rows,
+.panel {
+  background: var(--bg-folio);
+  border: 1px solid var(--border);
+  /* The overhead light lands on the top edge: a brighter hairline, still no lip and no shadow. */
+  border-top-color: var(--border-lit);
+  border-radius: var(--r-lg);
+}
+.rows {
+  overflow: hidden;
+}
+/* The composer surface (Home's try-it, the tour's demos): one step brighter than a folio, the
+   faintest lip, still no shadow. */
+.hero-card {
+  background: #111114;
+  border: 1px solid var(--border);
+  border-top-color: var(--border-lit);
+  border-radius: var(--r-xl);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-6);
+  padding: 11px var(--s-4);
+  border-top: 1px solid var(--border-subtle);
+  min-height: 50px;
+  transition: background var(--dur-fast) var(--ease-std);
+}
+.row:first-child {
+  border-top: 0;
+}
+.row.stack {
+  grid-template-columns: 1fr;
+  gap: var(--s-3);
+}
+.row-label {
+  font-weight: 550;
+  color: var(--text);
+}
+.row-help {
+  color: var(--text-3);
+  font-size: var(--t-xs);
+  font-weight: 450;
+  line-height: 1.45;
+  margin-top: 2px;
+  max-width: 70ch;
+  text-wrap: pretty;
+}
+.row-control {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.group-title {
+  font: 550 var(--t-xs) / 1.3 var(--face-ui);
+  letter-spacing: 0;
+  color: var(--text-2);
+  margin: 22px 0 var(--s-2);
+  padding-left: 2px;
+}
+.group-title:first-child {
+  margin-top: 0;
+}
+
+/* ---------- keycaps: sculpted physical keys, lit from above ----------
+   Sizes: .sm 20px for running text and tight rows, default 24px, .lg 36px for the tour. A
+   shortcut's keys can carry its action's tone (data-tone), which lifts them a step, so the same
+   chord looks the same everywhere. The keys themselves stay neutral. */
+.keys {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  --lip: 2px;
+}
+.key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px calc(var(--lip) - 1px);
+  border-radius: var(--r-sm);
+  background: linear-gradient(180deg, #25252a, #1a1a1e);
+  border: 1px solid rgb(255 255 255 / 0.13);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.1),
+    inset 0 calc(var(--lip) * -1) 0 rgb(0 0 0 / 0.55),
+    0 1px 1px rgb(0 0 0 / 0.4);
+  color: #fff;
+  font: 600 11.5px / 1 var(--face-ui);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  transition:
+    transform 70ms var(--ease-out),
+    box-shadow 70ms var(--ease-out),
+    background var(--dur-fast);
+}
+.key svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+.key.mod {
+  color: #dcdce2;
+}
+.key.char {
+  font-family: var(--face-mono);
+  font-weight: 600;
+}
+.keys.sm {
+  gap: 3px;
+  --lip: 2px;
+}
+.keys.sm .key {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px 1px;
+  font-size: 10.5px;
+  border-radius: 5px;
+  gap: 4px;
+}
+.keys.sm .key svg {
+  width: 10px;
+  height: 10px;
+}
+.keys.lg {
+  gap: 6px;
+  --lip: 3px;
+}
+.keys.lg .key {
+  height: 36px;
+  min-width: 40px;
+  padding: 0 12px 2px;
+  font-size: 13px;
+  border-radius: 9px;
+  gap: 7px;
+}
+.keys.lg .key svg {
+  width: 13px;
+  height: 13px;
+}
+.keys .plus {
+  color: var(--text-4);
+  font: 600 11px/1 var(--face-ui);
+}
+.keys.lg .plus {
+  font-size: 14px;
+  margin: 0 2px;
+}
+/* A shortcut's keys: one step brighter than a plain keycap, with the same dark lip, so they read
+   as real keys rather than backlit ones. */
+.keys[data-tone] .key {
+  background: linear-gradient(180deg, #2c2c32, #202025);
+  border-color: rgb(255 255 255 / 0.2);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    inset 0 calc(var(--lip) * -1) 0 rgb(0 0 0 / 0.6),
+    0 1px 1px rgb(0 0 0 / 0.4);
+}
+.key.down {
+  transform: translateY(calc(var(--lip) - 1px));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.3),
+    inset 0 -1px 0 rgb(0 0 0 / 0.5),
+    0 0 0 1px rgb(var(--k-rgb, var(--accent-rgb)) / 0.5);
+}
+
+/* Keycaps set inside running text sit on the line instead of stretching it. */
+p .key,
+.lede .key,
+.muted .key,
+.row-help .key {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px 1px;
+  font-size: 10.5px;
+  vertical-align: 1px;
+  border-radius: 5px;
+}
+p .keys,
+.lede .keys,
+.muted .keys,
+.row-help .keys {
+  vertical-align: baseline !important;
+  gap: 3px;
+}
+
+/* ---------- tags: small labels; a glyph leads when the tag names a state ---------- */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--t-xs);
+  font-weight: 550;
+  color: var(--text-2);
+  background: rgb(255 255 255 / 0.045);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  white-space: nowrap;
+}
+.tag svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+/* Former colour names all read neutral now: there is no hue for a tag to carry. */
+.tag.violet,
+.tag.cyan,
+.tag.cobalt,
+.tag.area {
+  color: var(--text);
+  background: rgb(255 255 255 / 0.07);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.tag.ok {
+  color: var(--ok);
+}
+.tag.danger {
+  color: var(--danger);
+  background: var(--danger-wash);
+  box-shadow: inset 0 0 0 1px rgb(var(--danger-rgb) / 0.22);
+}
+.tag.warn {
+  color: var(--warn);
+  background: var(--warn-wash);
+  box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.22);
+}
+
+/* ---------- transcripts: the words in the book face ---------- */
+.ms {
+  font: 400 var(--t-book) / 1.68 var(--face-book);
+  font-optical-sizing: auto;
+  color: var(--text);
+  text-wrap: pretty;
+  user-select: text;
+}
+
+/* ---------- arrival: a list appears as a list ----------
+   Entrances fill "backwards" only: a finished animation that keeps its end state (both or
+   forwards) keeps its element on a GPU layer for as long as it stays on screen. */
+.rise {
+  animation: rise 320ms var(--ease-out) backwards;
+  animation-delay: calc(min(var(--i, 0), 8) * 24ms);
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* A quiet note of what will appear here. */
+.empty {
+  padding: var(--s-8) var(--s-6);
+  color: var(--text-3);
+  text-align: left;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-lg);
+}
+.empty .h-section {
+  color: var(--text);
+  margin-bottom: var(--s-1);
+}
+
+/* ---------- tooltips: lib/tip.ts puts one bubble in the top layer ---------- */
+.tip-bubble {
+  position: fixed;
+  z-index: 1000;
+  max-width: 280px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: #19191e;
+  border: 1px solid rgb(255 255 255 / 0.11);
+  box-shadow:
+    var(--bevel-top),
+    0 8px 24px rgb(0 0 0 / 0.75);
+  color: var(--text);
+  font: 500 var(--t-xs) / 1.4 var(--face-ui);
+  pointer-events: none;
+  white-space: pre-line;
+  animation: tip-in 130ms var(--ease-out) backwards;
+}
+.tip-bubble[data-side="bottom"] {
+  animation-name: tip-in-down;
+}
+.tip-bubble[data-side="right"] {
+  animation-name: tip-in-right;
+}
+.tip-bubble.rich {
+  padding: 8px 11px 9px;
+  white-space: normal;
+}
+.tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.tip-title {
+  font: 600 12.5px / 1.25 var(--face-ui);
+  color: #fff;
+}
+.tip-desc {
+  margin-top: 3px;
+  color: var(--text-2);
+  font-size: var(--t-xs);
+  line-height: 1.45;
+}
+.tip-keys .key {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px 1px;
+  font-size: 10.5px;
+  border-radius: 5px;
+}
+@keyframes tip-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+}
+@keyframes tip-in-down {
+  from {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+@keyframes tip-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(-3px) scale(0.98);
+  }
+}
+
+/* ---------- press: every click answers ----------
+   lib/press.ts drops a .ink bloom where the pointer went down; :active gives the slight give. */
+.ink {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
+}
+.ink::before {
+  content: "";
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--s);
+  height: var(--s);
+  margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.03) 40%, transparent 65%);
+  animation: ink 520ms var(--ease-out) forwards;
+}
+@keyframes ink {
+  from {
+    transform: scale(0.08);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+:where(.card, .pick, .tries button, .mark, .chip, .seg button):active {
+  transform: scale(0.97);
+}
+
+/* Windows high contrast: let the system colours draw every edge and selection. */
+@media (forced-colors: active) {
+  .rows,
+  .folio,
+  .btn,
+  .input,
+  .select,
+  .key,
+  .tip-bubble,
+  .lit-well,
+  .hero-card,
+  .tag {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+    forced-color-adjust: auto;
+  }
+  .btn,
+  .btn.primary,
+  .btn.danger.solid {
+    background-image: none !important;
+  }
+  .btn.primary,
+  .key.down {
+    background: Highlight !important;
+    color: HighlightText !important;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+  }
+  .lit-well svg {
+    filter: none;
+  }
+  .lit-well svg [stroke="none"] {
+    fill: CanvasText;
+  }
+}
+
+/* Reduced motion: set by lib/motion.ts from Windows' setting or the in-app Motion setting. */
+:root.calm *,
+:root.calm *::before,
+:root.calm *::after {
+  animation-duration: 1ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 1ms !important;
+}
+
+/* =======================================================================================
+   PAGES: shared pieces for the page bodies (folio heads, the filter field, edit tallies, the
+   open-canvas empty state, starter chips, info strips, counts).
+   ======================================================================================= */
+
+/* A folio's own head: a quiet title and its aside, over a hairline. No icon box. */
+.panel-head,
+.folio-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.panel-title,
+.folio-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 600 12.5px / 1.2 var(--face-ui);
+  letter-spacing: -0.005em;
+  color: var(--text);
+}
+.panel-aside {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.panel-body {
+  padding: 14px 16px;
+}
+
+/* A small glyph beside a title: bare, in the muted ink. (It used to sit in its own box; nested
+   boxes are gone.) .lg is the open-canvas empty state's tile, below. */
+.well-ico {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--text-3);
+}
+
+/* A strip for a list's filters: no box of its own. */
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.search-field {
+  position: relative;
+  display: block;
+  flex: 1 1 220px;
+  max-width: 400px;
+  color: var(--text-3);
+}
+.search-field > .icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.search-field .input {
+  padding-left: 31px;
+}
+.search-field .input.sm {
+  padding-left: 29px;
+}
+.search-field:has(.input.sm) > .icon {
+  left: 9px;
+}
+
+/* A shortcut beside a label (the top bar's Ask keys): label, then its keys. No box. */
+.head-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font: 500 var(--t-xs) / 1 var(--face-ui);
+}
+
+/* Edit tallies: what cleanup did. The glyph and count carry the kind (rose removed, the main
+   colour for rewritten, white added); the word stays quiet. No pill around them. */
+.tally-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.tally-k b {
+  font-weight: 600;
+}
+.tally-k.t-cut :is(b, .icon) {
+  color: var(--danger);
+}
+.tally-k.t-chg :is(b, .icon) {
+  color: var(--live-2);
+}
+.tally-k.t-add :is(b, .icon),
+.tally-k.t-brk :is(b, .icon) {
+  color: var(--text);
+}
+/* The same tallies as tags (Manuscript's summary): neutral tags led by the coloured glyph. */
+.tag.t-cut svg {
+  color: var(--danger);
+}
+.tag.t-chg svg {
+  color: var(--live-2);
+}
+.tag.t-add svg,
+.tag.t-brk svg {
+  color: var(--text);
+}
+
+/* The open-canvas empty state: no box. A small tile holding the page's glyph with two blank
+   cards fanned behind it, a title, what will appear here and how to get it. */
+.empty-studio {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 56px 24px 48px;
+  text-align: center;
+}
+.empty-studio .well-ico.lg {
+  position: relative;
+  isolation: isolate;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 14px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  box-shadow: var(--bevel-top), 0 6px 14px -6px rgb(0 0 0 / 0.8);
+  color: var(--text-2);
+}
+.empty-studio .well-ico.lg::before,
+.empty-studio .well-ico.lg::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--bg-folio);
+  border: 1px solid var(--border);
+}
+.empty-studio .well-ico.lg::before {
+  transform: translateX(-11px) rotate(-10deg) scale(0.84);
+  animation: fan 460ms var(--ease-out) 80ms backwards;
+}
+.empty-studio .well-ico.lg::after {
+  transform: translateX(11px) rotate(10deg) scale(0.84);
+  animation: fan 460ms var(--ease-out) 80ms backwards;
+}
+/* The two blank cards start squared behind the tile and fan out once as the state arrives. */
+@keyframes fan {
+  from {
+    transform: scale(0.84);
+    opacity: 0;
+  }
+}
+.empty-studio h2 {
+  margin: 0;
+  font: 600 16px / 1.3 var(--face-ui);
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+.empty-studio p {
+  margin: 0;
+  max-width: 48ch;
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+
+/* Starter chips: things to say, as buttons that start them. */
+.starters {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.starter {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 12px 5px 10px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-md);
+  background: rgb(255 255 255 / 0.03);
+  box-shadow: var(--bevel-top);
+  color: var(--text);
+  font: 400 var(--t-sm) / 1.3 var(--face-book);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std);
+}
+.starter svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--text-3);
+}
+.starter:hover {
+  background: rgb(255 255 255 / 0.065);
+  border-color: var(--border-strong);
+}
+.starter:active {
+  box-shadow: none;
+}
+
+/* A one-line note under a page's intro: a hairline, no fill. */
+.info-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 14px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border-subtle);
+}
+.info-strip p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--t-xs);
+  text-wrap: pretty;
+}
+
+/* A count beside a title, or beside the page's name in the top bar. */
+.count-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  background: rgb(255 255 255 / 0.06);
+  color: var(--text-2);
+  font: 550 11px / 1 var(--face-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (forced-colors: active) {
+  .panel,
+  .toolbar,
+  .empty-studio .well-ico.lg,
+  .starter,
+  .info-strip,
+  .count-badge {
+    border: 1px solid CanvasText !important;
+    box-shadow: none !important;
+  }
+}

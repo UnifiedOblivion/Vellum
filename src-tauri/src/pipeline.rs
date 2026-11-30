@@ -1,0 +1,1144 @@
+//! The dictation state machine: hotkey events in, text out.
+//!
+//! Hot path on release: stop mic -> trim -> WAV -> STT (hedged) -> local rules -> LLM (optional,
+//! with timeout fallback) -> paste. Long dictations are cut at natural pauses and the finished
+//! chunks are transcribed while the user is still talking, so release only waits for the tail.
+//! Audio is written to disk before any network call, so a failed request can be retried.
+
+use crate::audio::{self, Audio};
+use crate::cleanup::{self, PromptContext};
+use crate::context::{self, AppContext};
+use crate::history::{self, Entry, History};
+use crate::hotkey::{self, Action, HotkeyEvent};
+use crate::insert;
+use crate::openrouter::{self as or, ChatMessage, ChatOptions, OrError, SttOptions, Transcript};
+use crate::settings::{self, InsertMethod, MicWarm, Settings};
+use crate::sounds;
+use parking_lot::{Mutex, RwLock};
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::task::JoinHandle;
+
+const TAP_MS: u128 = 220;
+const DOUBLE_TAP_WINDOW_MS: u128 = 450;
+const WARM_AFTER_USE: Duration = Duration::from_secs(300);
+/// The Mic setting changed: the idle loop looks again at once instead of at its next wake.
+static MIC_SETTING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub fn mic_setting_changed() {
+    MIC_SETTING.notify_one();
+}
+
+/// Work in flight beyond a recording and its processing (which `hotkey::is_busy` tracks): an
+/// assistant turn, a background research run and a clipboard restore.
+static WORKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Something is under way that closing Vellum would lose; an update waits for it. Read from the
+/// pipeline's own state rather than the overlay's phase, which a reminder card can overwrite
+/// mid-recording.
+pub fn busy() -> bool {
+    hotkey::is_busy() || WORKING.load(Ordering::Acquire) > 0
+}
+
+/// Marks work in flight for as long as it lives, so an update waits for it.
+pub struct Working(());
+
+impl Working {
+    pub fn begin() -> Self {
+        WORKING.fetch_add(1, Ordering::AcqRel);
+        Working(())
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+/// The level tick while recording: the pill's wave moves one reed per tick. Exactly three steps of
+/// Windows' default 15.625 ms timer, so ticks stay evenly spaced even where the finer timer
+/// (FineTimer) isn't granted. A 40 ms tick woke on that grid at 47, 47 and 31 ms (measured), so the
+/// wave scrolled at an uneven speed and hitched every few reeds.
+pub const TICK: Duration = Duration::from_micros(46_875);
+/// Chunking: cut after at least this much audio, at a pause of at least QUIET_TICKS ticks (375 ms,
+/// what the old 9 uneven 40 ms ticks averaged).
+const CHUNK_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 12;
+const QUIET_TICKS: u32 = 8;
+const QUIET_LEVEL: f32 = 0.012;
+
+pub struct AppState {
+    pub settings: RwLock<Settings>,
+    pub audio: Audio,
+    pub history: History,
+    pub paused: AtomicBool,
+    /// Cached OpenRouter key (Credential Manager is read once).
+    pub key: RwLock<Option<String>>,
+    /// Result shown in the overlay, for its Copy / Insert buttons.
+    pub overlay_result: Mutex<Option<(String, AppContext)>>,
+}
+
+impl AppState {
+    pub fn settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+    pub fn key(&self) -> Option<String> {
+        self.key.read().clone()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayState {
+    /// idle | listening | processing | done | error | answer | cancelled
+    pub phase: &'static str,
+    pub mode: &'static str,
+    pub hands_free: bool,
+    pub message: String,
+    pub text: String,
+    pub app: String,
+    pub ms: u64,
+    pub action: &'static str,
+}
+
+fn mode_name(a: Action) -> &'static str {
+    match a {
+        Action::Dictate | Action::HandsFree => "dictate",
+        Action::Command => "command",
+        Action::Ask => "ask",
+        Action::PasteLast => "paste",
+    }
+}
+
+pub fn emit_overlay(app: &AppHandle, s: OverlayState) {
+    let interactive = matches!(s.phase, "answer" | "error");
+    if s.phase != "answer" {
+        // Whatever replaces a reminder or alarm card, Esc stops dismissing it.
+        crate::alarm::card_closed();
+    }
+    crate::pill::set_card(app, interactive);
+    // The pill spends most of the day idle: let WebView2 trim it then, and give it full
+    // resources back the moment there is something to draw.
+    crate::memory::overlay_live(matches!(s.phase, "listening" | "processing" | "answer"));
+    match s.phase {
+        "listening" | "processing" | "answer" => crate::memory::overlay_active(app),
+        _ => crate::memory::overlay_idle_soon(app),
+    }
+    // Every way a recording is dropped ends here; circles drawn for it go with it.
+    if matches!(s.phase, "cancelled" | "idle" | "error") {
+        crate::ink::cancel(app);
+    }
+    let _ = app.emit_to("overlay", "vellum://overlay", &s);
+    let _ = app.emit_to("main", "vellum://overlay", &s);
+}
+
+fn recordings_dir() -> std::path::PathBuf {
+    let d = settings::data_dir().join("recordings");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+type ChunkTask = JoinHandle<Result<Transcript, OrError>>;
+
+struct Recording {
+    mode: Action,
+    down_at: Instant,
+    started: Instant,
+    hands_free: bool,
+    pending_tap: Option<Instant>,
+    /// The chord went down again within the double-tap window and is still held.
+    second_tap: bool,
+    ctx: AppContext,
+    chunk_start: usize,
+    quiet_ticks: u32,
+    /// Loudest input level seen so far in this recording.
+    peak_level: f32,
+    chunks: Vec<ChunkTask>,
+    /// Held while this Edit/Ask recording's selection is still to be copied.
+    selection_hold: Option<insert::SelectionHold>,
+    /// The window's names and terms, read while the user speaks (screen.rs).
+    screen: Option<tokio::sync::oneshot::Receiver<crate::screen::ScreenContext>>,
+    /// What the user circled while asking, captured at release (ink.rs).
+    circles: Option<tokio::sync::oneshot::Receiver<crate::ink::Captured>>,
+    /// 1 ms timer precision while the mic records (the level tick stays even); `finish` drops it.
+    _fine: Option<FineTimer>,
+}
+
+/// Vellum's timers wake to the millisecond while held. At Windows' default 15.6 ms precision even a
+/// grid-aligned tick slipped a whole step every ~17 ticks (measured 61 ms gaps among 46 ms ones),
+/// a visible hitch in the scrolling wave. Held only while recording; Windows 11 applies it to
+/// this process alone.
+struct FineTimer;
+
+impl FineTimer {
+    fn hold() -> Self {
+        unsafe { windows::Win32::Media::timeBeginPeriod(1) };
+        FineTimer
+    }
+}
+
+impl Drop for FineTimer {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::Media::timeEndPeriod(1) };
+    }
+}
+
+impl Recording {
+    fn set_mode(&mut self, mode: Action) {
+        self.mode = mode;
+        if matches!(mode, Action::Command | Action::Ask) {
+            self.selection_hold.get_or_insert_with(insert::SelectionHold::new);
+        } else {
+            self.selection_hold = None;
+        }
+    }
+
+    /// A held chord grew into another shortcut (Ctrl+Win, then Shift: Dictate becomes Ask).
+    /// Circle to point follows the mode: it starts when the recording becomes Ask.
+    fn grow(&mut self, app: &AppHandle, s: &Settings, mode: Action) {
+        let was = self.mode;
+        self.set_mode(mode);
+        if mode == Action::Ask && was != Action::Ask && s.circle_to_point {
+            crate::ink::begin(app, self.started);
+        } else if was == Action::Ask && mode != Action::Ask {
+            crate::ink::cancel(app);
+        }
+    }
+
+    fn overlay(&self, phase: &'static str) -> OverlayState {
+        OverlayState { phase, mode: mode_name(self.mode), hands_free: self.hands_free, app: self.ctx.app_name.clone(), ..Default::default() }
+    }
+}
+
+pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver<HotkeyEvent>) {
+    let mut rec: Option<Recording> = None;
+    let mut task: Option<JoinHandle<()>> = None;
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_used = Instant::now();
+    let mut mic_open = false;
+    let mut queued: Option<HotkeyEvent> = None;
+
+    if state.settings().mic_warm == MicWarm::Always {
+        mic_open = warm_mic(&state).await;
+        // The start tap's output keeps the mic's hours: open with it, closed when it closes.
+        if state.settings().sounds {
+            sounds::warm();
+        }
+    }
+
+    loop {
+        // The level tick runs only while recording. Between dictations with the mic warm, the
+        // loop instead sleeps until the mic is due to close (or the Mic setting changes).
+        let cool_in = (rec.is_none() && mic_open && task.is_none()).then(|| match state.settings.read().mic_warm {
+            MicWarm::Never => Duration::ZERO,
+            MicWarm::AfterUse => WARM_AFTER_USE.saturating_sub(last_used.elapsed()) + Duration::from_millis(1),
+            MicWarm::Always => Duration::from_secs(3600),
+        });
+        let ev = if let Some(q) = queued.take() {
+            Some(q)
+        } else {
+            tokio::select! {
+                ev = rx.recv() => match ev { Some(e) => Some(e), None => break },
+                _ = tick.tick(), if rec.is_some() => None,
+                _ = tokio::time::sleep(cool_in.unwrap_or_default()), if cool_in.is_some() => None,
+                _ = MIC_SETTING.notified(), if cool_in.is_some() => None,
+                _ = async { task.as_mut().unwrap().await }, if task.is_some() => {
+                    task = None;
+                    hotkey::set_busy(rec.is_some());
+                    last_used = Instant::now();
+                    None
+                }
+            }
+        };
+
+        let Some(ev) = ev else {
+            on_tick(&app, &state, &mut rec, &mut task).await;
+            if rec.is_none() && mic_open && task.is_none() {
+                let warm = state.settings.read().mic_warm.clone();
+                if warm == MicWarm::Never || (warm == MicWarm::AfterUse && last_used.elapsed() > WARM_AFTER_USE) {
+                    state.audio.cool();
+                    sounds::cool();
+                    mic_open = false;
+                }
+            }
+            continue;
+        };
+
+        if !matches!(ev, HotkeyEvent::Captured(_) | HotkeyEvent::Capturing(_)) {
+            log::info!("hotkey event: {ev:?}");
+        }
+        // Paused drops new shortcuts, but Esc must still be able to stop what is already running
+        // (the hook keeps swallowing Esc while Vellum is busy).
+        if state.paused.load(Ordering::Relaxed) && !matches!(ev, HotkeyEvent::Captured(_) | HotkeyEvent::Capturing(_) | HotkeyEvent::Cancel) {
+            continue;
+        }
+
+        match ev {
+            HotkeyEvent::Capturing(keys) => {
+                let _ = app.emit_to("main", "vellum://capturing", keys);
+            }
+            HotkeyEvent::Captured(keys) => {
+                let _ = app.emit_to("main", "vellum://captured", keys);
+            }
+            HotkeyEvent::Cancel => {
+                // Esc on a reminder or alarm card dismisses it (alarm.rs).
+                if rec.is_none() && task.is_none() && crate::alarm::escape(&app) {
+                    continue;
+                }
+                crate::assistant::interrupt();
+                if let Some(r) = rec.take() {
+                    state.audio.cancel();
+                    r.chunks.into_iter().for_each(|c| c.abort());
+                }
+                if let Some(t) = task.take() {
+                    t.abort();
+                }
+                hotkey::set_busy(false);
+                emit_overlay(&app, OverlayState { phase: "cancelled", message: "Canceled".into(), ..Default::default() });
+            }
+            HotkeyEvent::Abort(a) => {
+                if rec.as_ref().map(|r| !r.hands_free).unwrap_or(false) {
+                    log::info!("{a:?} chord grew into another shortcut; recording dropped");
+                    let r = rec.take().unwrap();
+                    state.audio.cancel();
+                    r.chunks.into_iter().for_each(|c| c.abort());
+                    hotkey::set_busy(task.is_some());
+                    emit_overlay(&app, OverlayState { phase: "idle", ..Default::default() });
+                }
+            }
+            HotkeyEvent::Toggle(action) => {
+                let at = Instant::now();
+                match rec.take() {
+                    None if task.is_none() => {
+                        crate::assistant::interrupt();
+                        if let Some(mut r) = start_recording(&app, &state, action, at).await {
+                            // Started by a click, so nothing is held: it runs until Finish.
+                            r.hands_free = true;
+                            emit_overlay(&app, r.overlay("listening"));
+                            mic_open = true;
+                            rec = Some(r);
+                        }
+                    }
+                    None => {}
+                    Some(r) => task = Some(finish(&app, &state, r, at).await),
+                }
+            }
+            HotkeyEvent::Down(Action::PasteLast, _) => {
+                if let Some(e) = state.history.last_ok() {
+                    let s = state.settings();
+                    let app = app.clone();
+                    tokio::spawn(async move {
+                        let text = e.text.clone();
+                        if let Ok(o) = tokio::task::spawn_blocking(move || insert::insert(&text, s.insert_method == InsertMethod::Paste, s.restore_clipboard)).await {
+                            report_unpasted(&app, &o);
+                        }
+                    });
+                }
+            }
+            HotkeyEvent::Down(action, at) => match rec.as_mut() {
+                None => {
+                    // Any shortcut cuts the assistant off mid-sentence: the user wants to talk.
+                    crate::assistant::interrupt();
+                    if let Some(r) = start_recording(&app, &state, action, at).await {
+                        mic_open = true;
+                        rec = Some(r);
+                    }
+                }
+                Some(r) => {
+                    if action == Action::HandsFree {
+                        if r.hands_free {
+                            let r = rec.take().unwrap();
+                            task = Some(finish(&app, &state, r, at).await);
+                        } else {
+                            r.hands_free = true;
+                            r.grow(&app, &state.settings(), Action::Dictate);
+                            emit_overlay(&app, r.overlay("listening"));
+                        }
+                    } else if r.pending_tap.is_some() && action == r.mode {
+                        // A possible second tap. It only locks hands-free once released quickly
+                        // (see Up): locking on this Down would let Ctrl+Win+Arrow, which starts
+                        // the same way, lock hands-free before its Abort arrives.
+                        r.pending_tap = None;
+                        r.second_tap = true;
+                        r.down_at = at;
+                    } else if r.hands_free {
+                        // Any dictation chord ends hands-free.
+                        let r = rec.take().unwrap();
+                        task = Some(finish(&app, &state, r, at).await);
+                    } else if action != r.mode {
+                        // Chord grew (Ctrl+Win -> Ctrl+Win+Alt): switch mode, keep the audio.
+                        r.grow(&app, &state.settings(), action);
+                        emit_overlay(&app, r.overlay("listening"));
+                    }
+                }
+            },
+            HotkeyEvent::Up(action, at) => {
+                let Some(r) = rec.as_mut() else { continue };
+                if r.hands_free {
+                    continue;
+                }
+                // A chord upgrade arrives as Up(old) immediately followed by Down(new).
+                if let Ok(next) = rx.try_recv() {
+                    if let HotkeyEvent::Down(new_action, _) = next {
+                        if new_action != action && new_action != Action::PasteLast {
+                            if new_action == Action::HandsFree {
+                                r.hands_free = true;
+                                r.grow(&app, &state.settings(), Action::Dictate);
+                            } else {
+                                r.grow(&app, &state.settings(), new_action);
+                            }
+                            emit_overlay(&app, r.overlay("listening"));
+                            continue;
+                        }
+                    }
+                    queued = Some(next);
+                }
+                let held = at.duration_since(r.down_at).as_millis();
+                if r.second_tap {
+                    r.second_tap = false;
+                    if held < TAP_MS {
+                        // Second quick tap of a double-tap: lock into hands-free.
+                        r.hands_free = true;
+                        emit_overlay(&app, r.overlay("listening"));
+                        continue;
+                    }
+                    // Tap then hold: an ordinary hold-to-talk dictation; finish below.
+                } else if held < TAP_MS {
+                    if state.settings().double_tap_hands_free && r.mode == Action::Dictate {
+                        r.pending_tap = Some(Instant::now());
+                    } else {
+                        let r = rec.take().unwrap();
+                        state.audio.cancel();
+                        r.chunks.into_iter().for_each(|c| c.abort());
+                        hotkey::set_busy(task.is_some());
+                        emit_overlay(&app, OverlayState { phase: "idle", ..Default::default() });
+                    }
+                    continue;
+                }
+                let r = rec.take().unwrap();
+                task = Some(finish(&app, &state, r, at).await);
+            }
+        }
+    }
+}
+
+/// Key down: open the mic, then show the pill and play the start tap together, the moment the mic
+/// is capturing (the tap means "speak now", so never before). The output for the tap opens
+/// alongside the mic, and the work that isn't needed for that moment runs after it.
+async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action, at: Instant) -> Option<Recording> {
+    let s = state.settings();
+    if s.sounds {
+        sounds::warm();
+    }
+    // A shortcut pressed with the pill's menu open: the menu gives way to the live pill instead
+    // of sitting over it (does nothing when the menu is already closed).
+    crate::pill::set_menu(app, false);
+    let ctx = context::foreground();
+    or::prewarm();
+    if action == Action::Ask {
+        crate::speech::prewarm(s.assistant_speak.then(|| crate::assistant::voice(&s)));
+        crate::tools::warm();
+    }
+    let device = s.input_device.clone();
+    let audio = state.audio.clone();
+    match tokio::task::spawn_blocking(move || audio.start(device)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(open_ms) => {
+            let capturing = at.elapsed();
+            let hands_free = action == Action::HandsFree;
+            let r = Recording {
+                mode: if hands_free { Action::Dictate } else { action },
+                down_at: at,
+                started: Instant::now(),
+                hands_free,
+                pending_tap: None,
+                second_tap: false,
+                ctx,
+                chunk_start: 0,
+                quiet_ticks: 0,
+                peak_level: 0.0,
+                chunks: vec![],
+                selection_hold: None,
+                screen: None,
+                circles: None,
+                _fine: Some(FineTimer::hold()),
+            };
+            let mut r = r;
+            r.set_mode(r.mode);
+            position_overlay(app, &s, r.ctx.hwnd);
+            // One moment: the tap and the pill go out back to back.
+            if s.sounds {
+                sounds::start();
+            }
+            let cued = at.elapsed();
+            emit_overlay(app, r.overlay("listening"));
+            let shown = at.elapsed();
+            hotkey::set_busy(true);
+            log::info!(
+                "start timing: key down -> mic capturing {} ms (open took {open_ms} ms) -> tap queued {} ms -> pill {} ms",
+                capturing.as_millis(),
+                cued.as_millis(),
+                shown.as_millis()
+            );
+            if s.screen_context && r.mode == Action::Dictate {
+                let mut known: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
+                known.extend(crate::vocab::terms().iter().map(|t| t.to_string()));
+                r.screen = crate::screen::start(&r.ctx, known);
+            }
+            if action == Action::Ask && s.circle_to_point {
+                crate::ink::begin(app, r.started);
+            }
+            Some(r)
+        }
+        Err(e) => {
+            // A slow device can still finish opening after we gave up on it; make sure it does
+            // not keep recording into a buffer nobody reads.
+            state.audio.cancel();
+            if s.sounds {
+                sounds::error();
+            }
+            emit_overlay(app, OverlayState { phase: "error", message: format!("Microphone unavailable: {e}"), action: "openAudio", ..Default::default() });
+            // No recording, so the warm window the mic keeps never starts; the output doesn't
+            // stay open for it either.
+            if s.mic_warm != MicWarm::Always {
+                sounds::cool();
+            }
+            None
+        }
+    }
+}
+
+/// When keys stayed held so long that pasting was unsafe, the text was left on the clipboard.
+fn report_unpasted(app: &AppHandle, o: &insert::PasteOutcome) {
+    log::info!("inserted by {}", o.method);
+    if o.method == "clipboard" {
+        emit_overlay(
+            app,
+            OverlayState { phase: "error", message: "Keys were still held, so Vellum could not paste. The text is on your clipboard.".into(), ..Default::default() },
+        );
+    }
+}
+
+async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Recording>, task: &mut Option<JoinHandle<()>>) {
+    let Some(r) = rec.as_mut() else { return };
+    if state.paused.load(Ordering::Relaxed) {
+        // Pausing stops a running recording too (hands-free would otherwise run to its limit).
+        let r = rec.take().unwrap();
+        state.audio.cancel();
+        r.chunks.into_iter().for_each(|c| c.abort());
+        hotkey::set_busy(task.is_some());
+        emit_overlay(app, OverlayState { phase: "cancelled", message: "Paused".into(), ..Default::default() });
+        return;
+    }
+    let level = state.audio.level();
+    r.peak_level = r.peak_level.max(level);
+    let _ = app.emit_to("overlay", "vellum://level", level);
+    // Home's try-it stage shows the same wave whenever the main window is open, minimised too, so
+    // a window restored mid-dictation shows the live wave at once. The main window is never
+    // hidden, only minimised or closed, so this needs no UI-thread round trip (`is_visible`
+    // waited on one every tick, and said yes while minimised).
+    if app.get_webview_window("main").is_some() {
+        let _ = app.emit_to("main", "vellum://level", level);
+    }
+
+    if let Some(t) = r.pending_tap {
+        if t.elapsed().as_millis() > DOUBLE_TAP_WINDOW_MS {
+            // A lone short tap: treat as accidental.
+            let r = rec.take().unwrap();
+            state.audio.cancel();
+            r.chunks.into_iter().for_each(|c| c.abort());
+            hotkey::set_busy(task.is_some());
+            emit_overlay(app, OverlayState { phase: "idle", ..Default::default() });
+            return;
+        }
+    }
+
+    let max_secs = state.settings.read().max_recording_secs as u64;
+    if r.started.elapsed().as_secs() >= max_secs {
+        let r = rec.take().unwrap();
+        *task = Some(finish(app, state, r, Instant::now()).await);
+        return;
+    }
+
+    // Chunked transcription at natural pauses (dictation only; commands need the whole utterance).
+    // "Quiet" is relative to how loud this speaker has been, so a quiet mic whose speech sits
+    // below the fixed level is not cut mid-sentence.
+    let quiet = QUIET_LEVEL.min(r.peak_level * 0.25).max(0.002);
+    r.quiet_ticks = if level < quiet { r.quiet_ticks + 1 } else { 0 };
+    if r.mode == Action::Dictate && r.quiet_ticks == QUIET_TICKS {
+        let Some(key) = state.key() else { return };
+        let cut = state.audio.len16().saturating_sub((audio::TARGET_RATE / 5) as usize); // keep 200 ms of the pause
+        if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
+            // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
+            // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
+            let (mic, from, s2, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len() + 1);
+            r.chunks.push(tokio::spawn(async move {
+                let prepared = tokio::task::spawn_blocking(move || {
+                    // Normalize before trimming, as the whole-clip path does, so soft words are kept.
+                    let gained = audio::normalize(&mic.segment16(from, cut));
+                    audio::trim_silence(&gained, audio::TARGET_RATE).map(|sp| (audio::encode_wav(sp, audio::TARGET_RATE), sp.len()))
+                })
+                .await
+                .map_err(|e| OrError::Network(format!("chunk preparation failed: {e}")))?;
+                let Some((wav, n16)) = prepared else {
+                    // A silent stretch: nothing to send, and nothing lost.
+                    return Ok(Transcript { text: String::new(), model: String::new(), ms: 0, cost: None });
+                };
+                let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
+                log::info!("chunk {n} sent ({dur} ms of speech)");
+                transcribe_wav(&s2, &key, &wav, dur).await
+            }));
+            r.chunk_start = cut;
+        }
+    }
+}
+
+async fn warm_mic(state: &Arc<AppState>) -> bool {
+    let audio = state.audio.clone();
+    let device = state.settings().input_device;
+    let ok = tokio::task::spawn_blocking(move || audio.start(device)).await.ok().map(|r| r.is_ok()).unwrap_or(false);
+    // Cancel either way: a timed-out start can still complete later.
+    state.audio.cancel();
+    ok
+}
+
+/// Stop recording and spawn the processing task. `key_at` is when the key that ended it went up
+/// (or down, for hands-free), for the timing line.
+///
+/// One moment on release: capture ends, then the stop tap and the pill's switch to processing go
+/// out together, before the recording is collected and resampled. Ending capture first keeps
+/// the tap out of what is transcribed.
+async fn finish(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, key_at: Instant) -> JoinHandle<()> {
+    let released = Instant::now();
+    // Capture the circles now, before the answer card or anything else changes the screen.
+    r.circles = crate::ink::end(app);
+    state.audio.halt();
+    // The wave stops here: back to the default timer for transcription and the answer.
+    r._fine = None;
+    let halted = key_at.elapsed();
+    let s = state.settings();
+    if s.sounds {
+        sounds::stop();
+    }
+    let cued = key_at.elapsed();
+    emit_overlay(app, r.overlay("processing"));
+    let shown = key_at.elapsed();
+    log::info!(
+        "stop timing: release -> capture stopped {} ms -> tap queued {} ms -> pill {} ms",
+        halted.as_millis(),
+        cued.as_millis(),
+        shown.as_millis()
+    );
+    let audio = state.audio.clone();
+    let recording = tokio::task::spawn_blocking(move || audio.stop()).await.ok().flatten();
+    let device_err = state.audio.last_error();
+    if s.mic_warm == MicWarm::Never {
+        state.audio.cool();
+        sounds::cool();
+    }
+    let app = app.clone();
+    let state = state.clone();
+    tokio::spawn(async move {
+        let Some(recording) = recording else {
+            let message = match device_err {
+                Some(e) => format!("Microphone stopped: {e}"),
+                None => "Recording failed".into(),
+            };
+            emit_overlay(&app, OverlayState { phase: "error", message, action: "openAudio", ..Default::default() });
+            return;
+        };
+        if let Some(e) = device_err {
+            log::warn!("microphone reported an error during this recording: {e}");
+        }
+        if let Err(msg) = process(&app, &state, r, recording, released).await {
+            if state.settings().sounds {
+                sounds::error();
+            }
+            emit_overlay(&app, OverlayState { phase: "error", message: msg.0, action: msg.1, ..Default::default() });
+        }
+    })
+}
+
+/// (message, overlay action hint)
+struct Fail(String, &'static str);
+
+impl From<OrError> for Fail {
+    fn from(e: OrError) -> Self {
+        let action = match e {
+            OrError::NoKey | OrError::Unauthorized | OrError::NoCredits => "openAccount",
+            _ => "openHistory",
+        };
+        Fail(e.to_string(), action)
+    }
+}
+
+fn hedge_after(duration_ms: u64) -> Duration {
+    // Typical latency is ~0.4–0.9 s; give long clips more room before hedging.
+    Duration::from_millis(1600 + duration_ms / 30)
+}
+
+async fn transcribe_wav(s: &Settings, key: &str, wav: &[u8], duration_ms: u64) -> Result<Transcript, OrError> {
+    let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
+    let opts = SttOptions { language: &s.language, keyterms: &keyterms, zdr: s.zero_data_retention };
+    or::transcribe_hedged(key, &s.stt_model, &s.stt_fallback_model, wav, &opts, hedge_after(duration_ms)).await
+}
+
+/// Local rules, then (when enabled) the LLM pass with a timeout that falls back to the local text;
+/// also what the LLM pass cost in USD (0 when it didn't run).
+pub(crate) async fn clean_priced(s: &Settings, key: &str, raw: &str, ctx: &AppContext) -> (String, u64, String, f64) {
+    let (text, ms, style, cost, _) = clean_with_reply(s, key, raw, ctx).await;
+    (text, ms, style, cost)
+}
+
+/// `clean_priced`, plus the model's reply as it came, before any check (none when no model ran),
+/// so the bench can judge the model and not only what Vellum kept.
+pub(crate) async fn clean_with_reply(s: &Settings, key: &str, raw: &str, ctx: &AppContext) -> (String, u64, String, f64, Option<String>) {
+    let (c, style) = s.cleanup_for(&ctx.process);
+    let local = cleanup::local_pass(raw, &c, &s.dictionary, &s.snippets, &s.language);
+    let style_name = style.unwrap_or_else(|| "Default".into());
+    if !cleanup::needs_llm(&local, &c) {
+        return (local, 0, style_name, 0.0, None);
+    }
+    let (screen_terms, before_caret) = match &ctx.screen {
+        Some(sc) => (sc.terms.clone(), sc.before_caret.clone()),
+        None => (vec![], String::new()),
+    };
+    let sys = cleanup::system_prompt(
+        &c,
+        &PromptContext { app_name: &ctx.app_name, window_title: &ctx.title, dictionary: &s.dictionary, transcript: &local, screen_terms: &screen_terms, before_caret: &before_caret },
+    );
+    // Screen terms the speaker said nothing like are held to the same rule as the dictionary:
+    // the model may not bring them in.
+    let mut guarded = s.dictionary.clone();
+    let heard = crate::screen::Heard::new(&format!("{raw} {local}"));
+    guarded.extend(
+        screen_terms
+            .iter()
+            .filter(|t| !heard.like(t))
+            .map(|t| settings::DictionaryEntry { id: String::new(), term: t.clone(), sounds_like: vec![] }),
+    );
+    // Words, with Chinese or Japanese counted by characters, so their token budget and timeout
+    // grow with the dictation too.
+    let words = cleanup::length_units(&local).ceil() as u32;
+    let opts = ChatOptions {
+        max_tokens: (words * 3).max(64) + 64,
+        web_search: false,
+        zdr: s.zero_data_retention,
+        timeout: Duration::from_millis(2500 + words as u64 * 25),
+    };
+    match or::chat_priced(key, &s.cleanup_model, &[ChatMessage::system(sys), ChatMessage::user(cleanup::transcript_message(&local))], &opts).await {
+        Ok((reply, ms, cost)) => {
+            let said = format!("{raw} {local}");
+            let out = cleanup::finish_cleanup(&reply, &said, &c);
+            let reply = Some(reply);
+            // Some models answer or carry out a dictated request instead of cleaning it (Claude
+            // Haiku 5.5 did on 23 of 48 real dictations): that is never text to type.
+            if cleanup::drifted(&said, &local, &out, &c) {
+                log::warn!("cleanup model wrote something other than a cleanup; using local cleanup");
+                return (local, ms, format!("{style_name} (local cleanup)"), cost, reply);
+            }
+            // Re-apply snippets/dictionary in case the model respelled a term.
+            let out = cleanup::apply_snippets(&cleanup::apply_dictionary(&out, &s.dictionary), &s.snippets);
+            // The model may only use dictionary terms the speaker said (it once appended
+            // "for NorthwindLabs" to unrelated dictations). Heard forms count, so check the raw text.
+            let out = match cleanup::guard_terms(&said, &out, &guarded) {
+                cleanup::Guarded::Clean(t) => t,
+                cleanup::Guarded::Trimmed(t, terms) => {
+                    log::warn!("cleanup model added unspoken terms {terms:?}; cut them");
+                    t
+                }
+                cleanup::Guarded::Rejected(terms) => {
+                    log::warn!("cleanup model wove in unspoken terms {terms:?}; using local cleanup");
+                    return (local, ms, style_name, cost, reply);
+                }
+            };
+            if out.trim().is_empty() && words > 3 {
+                (local, ms, style_name, cost, reply)
+            } else {
+                (out, ms, style_name, cost, reply)
+            }
+        }
+        Err(e) => {
+            log::warn!("cleanup LLM failed ({e}); using local cleanup");
+            (local, 0, format!("{style_name} (local cleanup)"), 0.0, None)
+        }
+    }
+}
+
+/// The Edit/Write request: apply a spoken instruction to the selection, or write new text at
+/// the cursor when nothing is selected.
+pub(crate) fn command_request(s: &Settings, instruction: &str, selection: Option<&str>, app_name: &str) -> (Vec<ChatMessage>, ChatOptions) {
+    let app = if app_name.is_empty() { "the active app" } else { app_name };
+    // Shared by both: the instruction was spoken, and the reply is pasted as it comes.
+    let spoken = "The instruction was spoken: ignore its filler words and follow the speaker's final correction. Return ONLY the text itself: no preamble, no explanation, no notes on what changed, no quotes or code fences.";
+    let (sys, user) = match selection {
+        Some(sel) => (
+            format!(
+                "You edit text in {app}. Apply the user's spoken instruction to the selected text and return ONLY the replacement text. {spoken} Change only what the instruction asks for; keep the rest of the meaning, names and facts. Preserve formatting conventions (line breaks, lists, plain text or markdown) unless told otherwise. Lists put one item per line, starting with \"- \" (\"1.\" for steps)."
+            ),
+            format!("Instruction: {instruction}\n\nSelected text:\n<<<\n{sel}\n>>>"),
+        ),
+        None => (
+            format!(
+                "You write text on request. The text is inserted into {app} at the cursor. Return ONLY the text to insert. {spoken} Write what was asked at the length asked, in the form that suits {app}. Use plain text unless asked for formatting, and no subject line or placeholders such as [Your Name] unless asked."
+            ),
+            instruction.to_string(),
+        ),
+    };
+    let words = selection.map(|t| t.split_whitespace().count()).unwrap_or(0) as u64;
+    let opts = ChatOptions { max_tokens: 2000, web_search: false, zdr: s.zero_data_retention, timeout: Duration::from_millis(8000 + words * 30) };
+    (vec![ChatMessage::system(sys), ChatMessage::user(user)], opts)
+}
+
+/// Join finished chunk transcripts with the tail. Any failed chunk means "redo the whole clip".
+async fn collect_chunks(chunks: Vec<ChunkTask>) -> Option<(String, f64)> {
+    let mut parts = Vec::with_capacity(chunks.len());
+    let mut cost = 0.0;
+    for c in chunks {
+        match c.await {
+            Ok(Ok(t)) => {
+                cost += t.cost.unwrap_or(0.0);
+                parts.push(t.text);
+            }
+            _ => return None,
+        }
+    }
+    Some((parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" "), cost))
+}
+
+async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut recording: audio::Recording, released: Instant) -> Result<(), Fail> {
+    // Through to the history write, whatever the overlay shows meanwhile.
+    let _working = Working::begin();
+    let s = state.settings();
+    // The un-normalised take isn't needed again: free it now rather than after the request.
+    let samples = audio::normalize(&std::mem::take(&mut recording.samples));
+    let Some(speech) = audio::trim_silence(&samples, audio::TARGET_RATE) else {
+        r.chunks.into_iter().for_each(|c| c.abort());
+        let silent = recording.peak < 0.002;
+        let msg = if silent { "Microphone is silent. Check your input device in Settings." } else { "No speech detected" };
+        emit_overlay(app, OverlayState { phase: "error", message: msg.into(), action: if silent { "openAudio" } else { "" }, ..Default::default() });
+        return Ok(());
+    };
+    let speech_ms = speech.len() as u64 * 1000 / audio::TARGET_RATE as u64;
+    if speech_ms < 250 && r.chunks.is_empty() {
+        emit_overlay(app, OverlayState { phase: "idle", ..Default::default() });
+        return Ok(());
+    }
+    let wav = audio::encode_wav(speech, audio::TARGET_RATE);
+    let wav_path = recordings_dir().join(format!("{}.wav", chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")));
+    // A recording that couldn't be written (disk full, no access) has no audio to retry from.
+    let saved = match std::fs::write(&wav_path, &wav) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("could not save the recording to {}: {e}", wav_path.display());
+            false
+        }
+    };
+
+    let mut entry = Entry {
+        mode: mode_name(r.mode).into(),
+        app: r.ctx.app_name.clone(),
+        process: r.ctx.process.clone(),
+        duration_ms: recording.duration_ms as i64,
+        audio_path: if saved { wav_path.to_string_lossy().into() } else { String::new() },
+        status: "failed".into(),
+        ..Default::default()
+    };
+
+    let key = match state.key() {
+        Some(k) => k,
+        None => {
+            entry.error = OrError::NoKey.to_string();
+            if !s.history_enabled {
+                // History is off: nothing will ever point at this recording.
+                let _ = std::fs::remove_file(&wav_path);
+            } else {
+                state.history.insert(&entry);
+            }
+            return Err(OrError::NoKey.into());
+        }
+    };
+
+    // Command and Ask read the selection while the audio uploads.
+    let wants_selection = matches!(r.mode, Action::Command | Action::Ask);
+    let hold = r.selection_hold.take();
+    let sel_task = if wants_selection {
+        Some(tokio::task::spawn_blocking(move || {
+            let sel = insert::capture_selection();
+            drop(hold); // only now may an earlier dictation's paste go ahead
+            sel
+        }))
+    } else {
+        drop(hold);
+        None
+    };
+
+    // Transcribe: earlier chunks are (mostly) done already; only the tail is new work.
+    let stt: Result<Transcript, OrError> = if r.chunks.is_empty() {
+        transcribe_wav(&s, &key, &wav, speech_ms).await
+    } else {
+        let tail_samples = &samples[r.chunk_start.min(samples.len())..];
+        let tail = audio::trim_silence(tail_samples, audio::TARGET_RATE).map(|t| audio::encode_wav(t, audio::TARGET_RATE));
+        let t0 = Instant::now();
+        let tail_fut = async {
+            match &tail {
+                Some(w) => transcribe_wav(&s, &key, w, (w.len() as u64 / 32).max(1)).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let (chunks, tail_res) = tokio::join!(collect_chunks(r.chunks), tail_fut);
+        match (chunks, tail_res) {
+            (Some((head, cost)), Ok(tail_t)) => {
+                let tail_text = tail_t.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+                Ok(Transcript {
+                    text: format!("{head} {tail_text}").trim().to_string(),
+                    model: s.stt_model.clone(),
+                    ms: t0.elapsed().as_millis() as u64,
+                    cost: Some(cost + tail_t.and_then(|t| t.cost).unwrap_or(0.0)),
+                })
+            }
+            _ => {
+                log::warn!("a chunk failed; transcribing the whole recording");
+                transcribe_wav(&s, &key, &wav, speech_ms).await
+            }
+        }
+    };
+
+    let transcript = match stt {
+        Ok(t) => t,
+        Err(e) => {
+            entry.error = e.to_string();
+            if s.history_enabled {
+                state.history.insert(&entry);
+            } else {
+                // History is off: nothing will ever point at this recording.
+                let _ = std::fs::remove_file(&wav_path);
+            }
+            let mut f: Fail = e.into();
+            if f.1 == "openHistory" {
+                if saved && s.history_enabled {
+                    f.0 = format!("{} — audio is saved. Retry from History.", f.0);
+                } else {
+                    // Nothing in History to retry from.
+                    f.1 = "";
+                }
+            }
+            return Err(f);
+        }
+    };
+    entry.raw = transcript.text.clone();
+    entry.stt_model = transcript.model.clone();
+    entry.stt_ms = transcript.ms as i64;
+    entry.cost = transcript.cost.unwrap_or(0.0);
+
+    if transcript.text.trim().is_empty() {
+        emit_overlay(app, OverlayState { phase: "error", message: "No speech detected".into(), ..Default::default() });
+        let _ = std::fs::remove_file(&wav_path);
+        return Ok(());
+    }
+
+    let selection = match sel_task {
+        Some(t) => t.await.ok().flatten(),
+        None => None,
+    };
+
+    if let Some(rx) = r.screen.take() {
+        // The read ran while the user spoke; a slow one gets a moment more, never longer.
+        if let Ok(Ok(sc)) = tokio::time::timeout(Duration::from_millis(150), rx).await {
+            r.ctx.screen = Some(Arc::new(sc));
+        }
+    }
+
+    // An Edit or Ask whose model call fails keeps no History entry: its recording goes with it,
+    // and the error doesn't send the user to History for something that isn't there.
+    let model_failed = |e: OrError| -> Fail {
+        let _ = std::fs::remove_file(&wav_path);
+        let mut f = Fail::from(e);
+        if f.1 == "openHistory" {
+            f.1 = "";
+        }
+        f
+    };
+    let (final_text, llm_ms, style) = match r.mode {
+        Action::Command => {
+            // "new line" or "bullet point" in an instruction is something to do, said to the model;
+            // turning it into a line break here would garble the instruction.
+            let ic = settings::CleanupSettings { spoken_formatting: false, ..settings::CleanupSettings::default() };
+            let instruction = cleanup::local_pass(&transcript.text, &ic, &s.dictionary, &[], &s.language);
+            let (messages, opts) = command_request(&s, &instruction, selection.as_deref(), &r.ctx.app_name);
+            let (out, ms, cost) = or::chat_priced(&key, &s.ask_model, &messages, &opts).await.map_err(model_failed)?;
+            entry.cost += cost;
+            let said = format!("{instruction}\n{}", selection.as_deref().unwrap_or(""));
+            (cleanup::sanitize_llm_output(&out, &said, cleanup::Reply::Edit), ms, if selection.is_some() { "Edit selection".into() } else { "Write".into() })
+        }
+        Action::Ask => {
+            let circles = match r.circles.take() {
+                Some(rx) => tokio::time::timeout(Duration::from_millis(2500), rx).await.ok().and_then(|c| c.ok()),
+                None => None,
+            };
+            let input = crate::assistant::TurnInput {
+                question: transcript.text.clone(),
+                selection: selection.clone(),
+                ctx: r.ctx.clone(),
+                circles,
+                duration_ms: recording.duration_ms as u64,
+            };
+            let t = crate::assistant::turn(app, state, &key, input).await.map_err(model_failed)?;
+            entry.cost += t.cost;
+            (t.text, t.llm_ms, "Assistant".into())
+        }
+        _ => {
+            let (text, ms, style, cost) = clean_priced(&s, &key, &transcript.text, &r.ctx).await;
+            entry.cost += cost;
+            (text, ms, style)
+        }
+    };
+
+    entry.llm_ms = llm_ms as i64;
+    entry.style = style;
+    entry.text = final_text.clone();
+    entry.words = history::word_count(&final_text);
+
+    if r.mode == Action::Ask {
+        entry.total_ms = released.elapsed().as_millis() as i64;
+        entry.status = "ok".into();
+        finalize_audio(&s, &mut entry, &wav_path);
+        if s.history_enabled {
+            state.history.insert(&entry);
+            let _ = app.emit_to("overlay", "vellum://answers", ());
+        }
+        // The conversation card already shows the answer; Copy and Insert use this.
+        *state.overlay_result.lock() = Some((final_text, r.ctx.clone()));
+        return Ok(());
+    }
+
+    if final_text.trim().is_empty() {
+        emit_overlay(app, OverlayState { phase: "error", message: "Nothing to insert".into(), ..Default::default() });
+        let _ = std::fs::remove_file(&wav_path);
+        return Ok(());
+    }
+    let mut to_insert = final_text.clone();
+    if s.trailing_space && r.mode == Action::Dictate && !to_insert.ends_with('\n') && !to_insert.ends_with(' ') {
+        to_insert.push(' ');
+    }
+    let paste = s.insert_method == InsertMethod::Paste;
+    let restore = s.restore_clipboard;
+    let smart_space = s.smart_spacing && r.mode == Action::Dictate;
+    let outcome = tokio::task::spawn_blocking(move || {
+        // Continuing after a word ("…the end.|" then a new dictation) gets a space first. Read
+        // from the field itself, so a new or empty field never starts with one.
+        if smart_space {
+            if let (Some(Some(prev)), Some(next)) = (context::char_before_caret(Duration::from_millis(180)), to_insert.chars().next()) {
+                if context::needs_space_between(prev, next) {
+                    to_insert.insert(0, ' ');
+                }
+            }
+        }
+        insert::insert(&to_insert, paste, restore)
+    })
+    .await;
+    let unpasted = matches!(&outcome, Ok(o) if o.method == "clipboard");
+
+    entry.total_ms = released.elapsed().as_millis() as i64;
+    entry.status = "ok".into();
+    finalize_audio(&s, &mut entry, &wav_path);
+    if s.history_enabled {
+        state.history.insert(&entry);
+        let (process, path) = (r.ctx.process.clone(), r.ctx.path.clone());
+        tokio::task::spawn_blocking(move || crate::appicon::remember(&process, &path));
+    }
+    *state.overlay_result.lock() = Some((final_text.clone(), r.ctx.clone()));
+    if let Ok(o) = &outcome {
+        if unpasted {
+            report_unpasted(app, o);
+            return Ok(());
+        }
+        log::info!("inserted by {}", o.method);
+    }
+    emit_overlay(app, OverlayState { phase: "done", mode: mode_name(r.mode), text: final_text, app: r.ctx.app_name.clone(), ms: entry.total_ms as u64, ..Default::default() });
+    Ok(())
+}
+
+fn finalize_audio(s: &Settings, entry: &mut Entry, path: &std::path::Path) {
+    if !s.keep_audio || !s.history_enabled {
+        let _ = std::fs::remove_file(path);
+        entry.audio_path.clear();
+    }
+}
+
+/// Re-run a saved recording (History -> Retry). Returns the updated entry; does not insert.
+pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
+    let mut e = state.history.get(id).ok_or("History entry not found")?;
+    // Retry re-runs transcription and cleanup only: on a question to the assistant it would put the
+    // cleaned question where the answer belongs (and into Answers as if it were one).
+    if e.mode == "ask" {
+        return Err("Retry works on dictations. Ask the assistant again to get a new answer.".into());
+    }
+    if e.audio_path.is_empty() {
+        return Err("No saved audio for this entry".into());
+    }
+    let wav = std::fs::read(&e.audio_path).map_err(|_| "Saved audio file is missing".to_string())?;
+    let s = state.settings();
+    let key = state.key().ok_or_else(|| OrError::NoKey.to_string())?;
+    let t = transcribe_wav(&s, &key, &wav, e.duration_ms as u64).await.map_err(|e| e.to_string())?;
+    let ctx = AppContext { process: e.process.clone(), app_name: e.app.clone(), ..Default::default() };
+    let (text, llm_ms, style, clean_cost) = clean_priced(&s, &key, &t.text, &ctx).await;
+    // What this retry spent joins what the entry already cost.
+    e.cost += t.cost.unwrap_or(0.0) + clean_cost;
+    e.raw = t.text;
+    e.text = text;
+    e.words = history::word_count(&e.text);
+    e.stt_model = t.model;
+    e.stt_ms = t.ms as i64;
+    e.llm_ms = llm_ms as i64;
+    e.style = style;
+    e.status = "ok".into();
+    e.error.clear();
+    if !s.keep_audio {
+        let _ = std::fs::remove_file(&e.audio_path);
+        e.audio_path.clear();
+    }
+    state.history.update(&e);
+    Ok(e)
+}
+
+/// Place the overlay at the bottom (or top) centre of the monitor that holds `hwnd`.
+pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    let Some(w) = app.get_webview_window("overlay") else { return };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let ok = unsafe {
+        let mon = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(mon, &mut mi).as_bool()
+    };
+    if !ok {
+        return;
+    }
+    let wa = mi.rcWork;
+    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(480, 240));
+    let x = wa.left + ((wa.right - wa.left) - size.width as i32) / 2;
+    let margin = 4;
+    let y = match s.overlay_position {
+        settings::OverlayPosition::BottomCenter => wa.bottom - size.height as i32 - margin,
+        settings::OverlayPosition::TopCenter => wa.top + margin,
+    };
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    crate::show_no_activate(&w);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tick must sit on Windows' 15.625 ms timer grid, or its wakes alternate between two
+    /// spacings and the pill's wave scrolls unevenly. Chunking keeps its 375 ms pause.
+    #[test]
+    fn level_tick_sits_on_the_windows_timer_grid() {
+        assert_eq!(TICK.as_micros() % 15_625, 0);
+        assert_eq!(TICK.as_micros() * QUIET_TICKS as u128, 375_000);
+    }
+}

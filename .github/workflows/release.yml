@@ -1,0 +1,90 @@
+name: Release
+
+# Push a version tag (git tag -a v0.1.1 -m "What changed" && git push origin v0.1.1) to build the
+# signed Windows installer and a draft GitHub Release holding it, its signature and latest.json.
+# Publishing the draft is what makes the in-app updater offer it: Vellum reads
+# releases/latest/download/latest.json, which only follows published releases.
+#
+# Needs two repository secrets, from the updater signing key whose public half is in
+# src-tauri/tauri.conf.json (plugins.updater.pubkey):
+#   TAURI_SIGNING_PRIVATE_KEY           the private key file's contents
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and draft the release
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches the app version
+        id: meta
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          # actions/checkout can leave the pushed tag as a lightweight ref; fetch the real one.
+          git fetch --force --quiet origin "+refs/tags/$tag:refs/tags/$tag"
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(grep -m1 '^version = ' src-tauri/Cargo.toml | cut -d'"' -f2)
+          if [ "$tag" != "v$conf" ] || [ "$conf" != "$cargo" ]; then
+            echo "::error::Tag $tag, tauri.conf.json $conf and Cargo.toml $cargo must all name the same version."
+            exit 1
+          fi
+          # The annotated tag's message becomes the release notes Vellum shows under "What's new".
+          # A lightweight tag has no message (git would hand back the commit's), so it is refused.
+          if [ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]; then
+            echo "::error::$tag is a lightweight tag. Tag with: git tag -a $tag -m \"What changed\""
+            exit 1
+          fi
+          # Subject and body only: a signed tag's PGP block stays out of the notes.
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$tag" > "$RUNNER_TEMP/notes.md"
+          {
+            echo "notes<<VELLUM_NOTES_END"
+            cat "$RUNNER_TEMP/notes.md"
+            echo "VELLUM_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build, sign and upload
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Vellum ${{ github.ref_name }}
+          releaseBody: ${{ steps.meta.outputs.notes }}
+          releaseDraft: true
+          updaterJsonPreferNsis: true
+          args: --config src-tauri/tauri.release.conf.json

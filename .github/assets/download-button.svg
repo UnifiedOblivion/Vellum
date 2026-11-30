@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 42" width="232" height="42" role="img" aria-label="Download Vellum for Windows 11">
+  <title>Download Vellum for Windows 11</title>
+  <style>
+    .ui   { font-family: 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
+    .book { font-family: 'Literata', Georgia, Cambria, 'Times New Roman', serif; }
+    .mono { font-family: 'Cascadia Mono', Consolas, ui-monospace, 'SFMono-Regular', monospace; }
+  </style>
+  <defs>
+    <linearGradient id="btn-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e8e8ee"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="231" height="41" rx="9" fill="url(#btn-bg)" stroke="#09090b" stroke-opacity="0.18" stroke-width="1"/>
+  <line x1="10" y1="1.5" x2="222" y2="1.5" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1"/>
+  <g transform="translate(21.00 12.50) scale(0.8500)" color="#09090b" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="butt" stroke-linejoin="miter"><path d="M5.75 7.5L10 11.75l4.25-4.25ZM7.5 13.45h5v1.6h-5Z" fill="currentColor" stroke="none"/><path d="M10 2.5v5.5"/><path d="M3.25 11.75v5h13.5v-5"/></g>
+  <text x="46" y="25.6" class="ui" font-size="14" font-weight="600" letter-spacing="-0.15" fill="#09090b">Download for Windows 11</text>
+</svg>

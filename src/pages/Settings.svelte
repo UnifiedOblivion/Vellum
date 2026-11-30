@@ -1,0 +1,1279 @@
+<script lang="ts" module>
+  /** The section last shown in this window, so coming back to Settings opens where you were. */
+  let last = "account";
+  /** The speech models from the last visit: shown at once while a fresh list loads every visit. */
+  let lastModels: import("../lib/api").ModelInfo[] | null = null;
+</script>
+
+<script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { emit } from "@tauri-apps/api/event";
+  import { api, type AppInfo, type ModelInfo } from "../lib/api";
+  import { store } from "../lib/store.svelte";
+  import type { IconName } from "../lib/icons";
+  import Switch from "../components/Switch.svelte";
+  import Segmented from "../components/Segmented.svelte";
+  import Icon from "../components/Icon.svelte";
+  import Loader from "../components/Loader.svelte";
+  import Confirm from "../components/Confirm.svelte";
+  import ActionGlyph from "../components/ActionGlyph.svelte";
+  import PageActions from "../components/PageActions.svelte";
+  import CalendarSection from "../components/CalendarSection.svelte";
+  import AccentPicker from "../components/AccentPicker.svelte";
+  import { toast } from "../lib/toast.svelte";
+  import { applyMotion } from "../lib/motion";
+  import { credit, dollars, runway } from "../lib/credit.svelte";
+  import { relTime } from "../lib/store.svelte";
+  import { updates } from "../lib/update.svelte";
+  import { renderMarkdown } from "../lib/markdown";
+
+  let {
+    section = null,
+    at = 0,
+    onkeychange,
+  }: { section?: string | null; at?: number; onkeychange?: (has: boolean) => void } = $props();
+
+  const s = $derived(store.settings!);
+  const save = () => store.persist();
+
+  // account
+  let masked = $state<string | null>(null);
+  let fromEnv = $state(false);
+  let keyInput = $state("");
+  let keyBusy = $state(false);
+  let keyMsg = $state("");
+  let keyOk = $state(false);
+  /** The key form behind "Replace key" once a key is saved; always open when there is none. */
+  let replacing = $state(false);
+
+  // models / audio / about
+  let models = $state<ModelInfo[]>([]);
+  let modelsErr = $state("");
+  let modelsLoading = $state(true);
+  let devices = $state<string[]>([]);
+  let app = $state<AppInfo | null>(null);
+  let measuring = $state(false);
+  let confirmRemove = $state(false);
+
+  /** One section at a time: the sub-nav switches the right pane, and links into Settings
+   *  ("Settings → Calendar" on the overlay, the dock's credit) land on theirs at once. */
+  const sections: { id: string; label: string; icon: IconName; lede: string }[] = [
+    { id: "account", label: "Account", icon: "key", lede: "Your OpenRouter API key and remaining credit." },
+    { id: "models", label: "Models", icon: "voice", lede: "Models used for speech recognition, cleanup, editing, and the assistant." },
+    { id: "audio", label: "Audio", icon: "mic", lede: "Microphone selection, readiness, and recording limits." },
+    { id: "insertion", label: "Insertion", icon: "insert", lede: "How dictated text is inserted into apps." },
+    { id: "calendar", label: "Calendar", icon: "calendar", lede: "Calendar connected to the assistant." },
+    { id: "privacy", label: "Privacy", icon: "lock", lede: "Local storage, retention, and screen context controls." },
+    { id: "general", label: "General", icon: "gear", lede: "Startup, overlay indicator, accent color, and motion." },
+    { id: "about", label: "About", icon: "info", lede: "Version, updates, memory usage, and local data folder." },
+  ];
+  const known = (id: string | null | undefined): id is string => !!id && sections.some((x) => x.id === id);
+  // Opens on the section asked for, else where you were; later asks go through the effect below.
+  const opening = () => (known(section) ? section : last);
+  let active = $state(opening());
+  const cur = $derived(sections.find((x) => x.id === active) ?? sections[0]);
+
+  /** Show a section, from the top. */
+  async function show(id: string) {
+    active = id;
+    last = id;
+    await tick();
+    document.getElementById("page")?.scrollTo({ top: 0 });
+  }
+  // A section asked for while Settings is open (a second overlay link); `at` tells two asks for
+  // the same section apart.
+  $effect(() => {
+    void at;
+    if (known(section)) show(section);
+  });
+
+  /** Up and down move through the sections, as in the main rail. */
+  let navEl = $state<HTMLElement>();
+  function navKey(e: KeyboardEvent) {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = sections.findIndex((x) => x.id === active);
+    const next = sections[(i + step + sections.length) % sections.length];
+    show(next.id);
+    tick().then(() => navEl?.querySelector<HTMLButtonElement>(`[data-id="${next.id}"]`)?.focus());
+  }
+
+  onMount(async () => {
+    // The model list is the slow one (a network request): ask for it first, alongside the rest,
+    // and show the last visit's list until the fresh one lands.
+    if (lastModels) {
+      models = lastModels;
+      modelsLoading = false;
+    }
+    api
+      .listSttModels()
+      .then((m) => {
+        models = lastModels = m;
+        modelsErr = "";
+        credit.learn(m, s.sttModel);
+      })
+      .catch((e) => (modelsErr = String(e)))
+      .finally(() => (modelsLoading = false));
+    const ks = await api.keyStatus();
+    masked = ks.masked;
+    fromEnv = ks.fromEnv;
+    if (masked) credit.refresh();
+    devices = await api.listDevices();
+    app = await api.appInfo();
+  });
+
+  async function saveKey(e: SubmitEvent) {
+    e.preventDefault();
+    keyBusy = true;
+    keyMsg = "";
+    try {
+      credit.set(await api.setApiKey(keyInput));
+      masked = (await api.keyStatus()).masked;
+      keyOk = true;
+      keyMsg = "API key verified and saved to Windows Credential Manager.";
+      keyInput = "";
+      onkeychange?.(true);
+      toast("API key verified and saved");
+    } catch (err) {
+      keyOk = false;
+      keyMsg = String(err);
+    } finally {
+      keyBusy = false;
+    }
+  }
+  async function removeKey() {
+    await api.setApiKey("").catch(() => {});
+    masked = null;
+    credit.clear();
+    keyMsg = "";
+    keyOk = false;
+    replacing = false;
+    onkeychange?.(false);
+    toast("API key removed", "info");
+  }
+  const checkedAt = (ms: number) => relTime(new Date(ms).toISOString());
+  /** Release notes often open with their own "What's new" heading; the section already says it. */
+  const withoutOwnTitle = (md: string) => md.replace(/^\s*#{1,6}\s*what['’]?s new\s*\n+/i, "");
+  /** Links in the release notes open in the browser, never inside Vellum. */
+  function openNoteLink(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[data-href]");
+    if (!a) return;
+    e.preventDefault();
+    api.openUrl(a.dataset.href!);
+  }
+  async function refreshApp() {
+    measuring = true;
+    try {
+      // Hold the loader for a beat so a fast measurement still reads as a fresh one.
+      [app] = await Promise.all([api.appInfo(), new Promise((r) => setTimeout(r, 350))]);
+    } finally {
+      measuring = false;
+    }
+  }
+
+  const languages: [string, string][] = [
+    ["auto", "Detect automatically"],
+    ["en", "English"],
+    ["es", "Spanish"],
+    ["fr", "French"],
+    ["de", "German"],
+    ["it", "Italian"],
+    ["pt", "Portuguese"],
+    ["nl", "Dutch"],
+    ["pl", "Polish"],
+    ["sv", "Swedish"],
+    ["tr", "Turkish"],
+    ["ru", "Russian"],
+    ["uk", "Ukrainian"],
+    ["hi", "Hindi"],
+    ["ja", "Japanese"],
+    ["ko", "Korean"],
+    ["zh", "Chinese"],
+    ["ar", "Arabic"],
+  ];
+  const price = (m: ModelInfo) => (m.pricePerMinute != null ? `$${m.pricePerMinute.toFixed(4)}/min` : "");
+  // "sk-or-v1…abcd" shown as its prefix, a mask, and the last four
+  const keyParts = $derived.by(() => {
+    const m = masked ?? "";
+    const i = m.search(/[….]{1,3}/);
+    return i > 0 ? [m.slice(0, i), m.slice(i).replace(/^[….]+/, "")] : [m, ""];
+  });
+  const share = $derived(credit.remaining != null && credit.cap ? Math.min(1, Math.max(0, credit.remaining / credit.cap)) : null);
+  const resets: Record<string, string> = { daily: "resets daily", weekly: "resets weekly", monthly: "resets monthly" };
+  const ofLine = $derived.by(() => {
+    let t = "left";
+    if (credit.cap) t += ` of ${dollars(credit.cap)}`;
+    const r = credit.info?.limitReset;
+    if (r && resets[r]) t += `, ${resets[r]}`;
+    return t;
+  });
+  const modelName = $derived(models.find((m) => m.id === s.sttModel)?.name.replace(/^[^:]+:\s*/, "") ?? "your speech model");
+  /** The listening pill's reeds, still: a few heights of a spoken word, drawn once. */
+  const REEDS = [5, 9, 14, 10, 16, 12, 7, 11, 15, 9, 6, 10, 13, 8, 5, 7];
+</script>
+
+<PageActions crumb={cur.label} />
+
+<div class="settings">
+  <!-- The sections, as a second rail: flat rows, the current one lit. -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <nav class="sub" aria-label="Settings sections" bind:this={navEl} onkeydown={navKey}>
+    {#each sections as x (x.id)}
+      <button class="sub-row" class:on={active === x.id} data-id={x.id} aria-current={active === x.id ? "page" : undefined} tabindex={active === x.id ? 0 : -1} onclick={() => show(x.id)}>
+        <Icon name={x.icon} size={14} />
+        <span class="sub-label">{x.label}</span>
+        {#if x.id === "account" && masked && (credit.level === "low" || credit.level === "out")}
+          <span class="sub-badge {credit.level}" aria-label={credit.level === "out" ? "No OpenRouter credit left" : "OpenRouter credit is low"}><Icon name="wallet" size={13} /></span>
+        {/if}
+      </button>
+    {/each}
+  </nav>
+
+  <div class="body">
+    {#key active}
+      <section class="sec" id="set-{active}" aria-labelledby="set-title">
+        <header class="sec-head">
+          <h1 id="set-title" class="sec-title">{cur.label}</h1>
+          <p class="sec-lede">{cur.lede}</p>
+        </header>
+
+        {#if active === "account"}
+          <!-- One ledger card: who the key is, what it can still spend, and the key's own actions. -->
+          <div class="folio acct" class:low={credit.level === "low"} class:out={credit.level === "out"}>
+            {#if masked}
+              <div class="who">
+                <span class="seal" aria-hidden="true"><Icon name="shield" size={20} /></span>
+                <div class="who-text">
+                  <div class="conn">Connected to OpenRouter</div>
+                  <div class="keyid num" title="Masked API key">
+                    <span>{keyParts[0]}</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>{keyParts[1]}</span>
+                    <!-- OpenRouter's default label is a fragment of the key itself; show only a name you gave it -->
+                    {#if credit.info?.label && !credit.info.label.startsWith("sk-")}<span class="label">{credit.info.label}</span>{/if}
+                  </div>
+                  {#if fromEnv}
+                    <span class="vault"><Icon name="key" size={12} />From VELLUM_OPENROUTER_KEY</span>
+                  {:else}
+                    <span class="vault"><Icon name="lock" size={12} />Stored in Windows Credential Manager</span>
+                  {/if}
+                </div>
+                <div class="who-acts">
+                  <button class="btn sm quiet disclose" aria-expanded={replacing} aria-controls="key-drawer" onclick={() => (replacing = !replacing)}
+                    >Replace key<span class="chev" class:open={replacing} aria-hidden="true"><Icon name="chevron" size={13} /></span></button
+                  >
+                  {#if !fromEnv}<button class="btn sm quiet danger" onclick={() => (confirmRemove = true)}>Remove</button>{/if}
+                </div>
+              </div>
+            {/if}
+
+            {#if !masked || replacing}
+              <div class="keybox" class:drawer={!!masked} id="key-drawer">
+                <div>
+                  <div class="row-label">{masked ? "Replace API key" : "OpenRouter API key"}</div>
+                  <div class="row-help">
+                    Vellum sends audio and text to OpenRouter with your own key, so you pay OpenRouter's price directly. Typical dictation costs about a tenth of a cent a minute.
+                    <button class="link" onclick={() => api.openUrl("https://openrouter.ai/keys")}>Create API key</button>
+                  </div>
+                </div>
+                <form class="keyform" onsubmit={saveKey}>
+                  <input class="input mono" type="password" autocomplete="off" spellcheck="false" placeholder={masked ? "Paste new API key" : "sk-or-v1-…"} bind:value={keyInput} aria-label="OpenRouter API key" />
+                  <button class="btn primary" type="submit" disabled={!keyInput.trim() || keyBusy}>{#if keyBusy}<Loader />Checking…{:else}Verify and save{/if}</button>
+                </form>
+                {#if keyMsg}<p class="msg" class:ok={keyOk} role="status"><Icon name={keyOk ? "check" : "alert"} size={14} />{keyMsg}</p>{/if}
+              </div>
+            {/if}
+
+            {#if masked}
+              <div class="bal">
+                {#if credit.info && credit.remaining != null}
+                  <div class="bal-top">
+                    <span class="amount num">{dollars(credit.remaining)}</span>
+                    <span class="of num">{ofLine}</span>
+                  </div>
+                  {#if share != null}
+                    <div class="meter" role="meter" aria-label="Credit left" aria-valuemin={0} aria-valuemax={credit.cap ?? 0} aria-valuenow={credit.remaining}>
+                      <i style:transform="scaleX({share})"></i>
+                    </div>
+                  {/if}
+                  <div class="runway">
+                    {#if credit.level === "out"}
+                      <Icon name="alert" size={14} /><span>No OpenRouter credit left. Dictation will fail until you add credit. <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                    {:else if credit.minutes != null}
+                      <Icon name="voice" size={14} /><span>{runway(credit.minutes)} of dictation<small class="at">at {modelName}'s rate</small>{#if credit.level === "low"} <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button>{/if}</span>
+                    {:else if credit.level === "low"}
+                      <Icon name="alert" size={14} /><span>Less than $1.00 left. <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                    {/if}
+                  </div>
+                {:else if credit.info}
+                  <div class="bal-top">
+                    <span class="amount sm">No spending cap</span>
+                  </div>
+                  <div class="runway num">
+                    <Icon name="wallet" size={14} /><span>{dollars(credit.info.usageMonthly ?? 0)} this month, {dollars(credit.info.usageDaily ?? 0)} today. Check your balance on
+                      <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>OpenRouter</button>.</span>
+                  </div>
+                {:else if credit.error}
+                  <div class="runway err"><Icon name="alert" size={14} /><span>Could not load credit balance: {credit.error}</span></div>
+                {:else}
+                  <div class="runway"><Loader /><span>Checking credit balance…</span></div>
+                {/if}
+                <button class="refresh" class:spin={credit.loading} onclick={() => credit.refresh(true)} disabled={credit.loading} title="Refresh balance from OpenRouter">
+                  <Icon name="refresh" size={13} />
+                  <span>{credit.loading ? "Checking…" : credit.at ? `Updated ${relTime(new Date(credit.at).toISOString())}` : "Check now"}</span>
+                </button>
+              </div>
+            {/if}
+          </div>
+        {:else if active === "models"}
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="row-label">Speech recognition</div>
+                <div class="row-help">Default: NVIDIA Nemotron 3.5 Transcribe, the most accurate open-weights model on OpenRouter for English and 40 languages.</div>
+              </div>
+              <div class="row-control">
+                {#if modelsLoading}<Loader label="Loading models" />{/if}
+                <select class="select ctl" bind:value={s.sttModel} onchange={save} aria-label="Speech recognition model">
+                  {#if !models.some((m) => m.id === s.sttModel)}<option value={s.sttModel}>{s.sttModel}</option>{/if}
+                  {#each models as m (m.id)}
+                    <option value={m.id} title={m.openWeights ? "Open-weights model" : undefined}>{m.name.replace(/^[^:]+:\s*/, "")} · {price(m)}</option>
+                  {/each}
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Backup model</div>
+                <div class="row-help">If the primary model is slow or fails, Vellum queries this backup in parallel and uses whichever responds first.</div>
+              </div>
+              <div class="row-control">
+                <select class="select ctl" bind:value={s.sttFallbackModel} onchange={save} aria-label="Backup speech model">
+                  <option value="">No backup</option>
+                  {#if s.sttFallbackModel && !models.some((m) => m.id === s.sttFallbackModel)}<option value={s.sttFallbackModel}>{s.sttFallbackModel}</option>{/if}
+                  {#each models as m (m.id)}<option value={m.id}>{m.name.replace(/^[^:]+:\s*/, "")} · {price(m)}</option>{/each}
+                </select>
+              </div>
+            </div>
+            {#if modelsErr}<p class="msg pad">Could not load model list: {modelsErr}</p>{/if}
+            <div class="row">
+              <div>
+                <div class="row-label">Language</div>
+                <div class="row-help">Selecting a fixed language is faster and more accurate than automatic detection.</div>
+              </div>
+              <div class="row-control">
+                <select class="select ctl" bind:value={s.language} onchange={save} aria-label="Language">
+                  {#each languages as [code, name]}<option value={code}>{name}</option>{/each}
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Cleanup model</div>
+                <div class="row-help">Runs Standard and Polished cleanup. Choose a fast model; any OpenRouter model ID works.</div>
+              </div>
+              <div class="row-control"><input class="input ctl mono" bind:value={s.cleanupModel} onchange={save} spellcheck="false" aria-label="Cleanup model" /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Edit and Ask model</div>
+                <div class="row-help">Handles Edit instructions and Ask requests. Choose a vision-capable model for screen context.</div>
+              </div>
+              <div class="row-control"><input class="input ctl mono" bind:value={s.askModel} onchange={save} spellcheck="false" aria-label="Edit and Ask model" /></div>
+            </div>
+          </div>
+        {:else if active === "audio"}
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="row-label">Microphone</div>
+                <div class="row-help">"Windows default" follows the input device chosen in Windows Sound settings.</div>
+              </div>
+              <div class="row-control">
+                <select
+                  class="select ctl"
+                  value={s.inputDevice ?? ""}
+                  onchange={(e) => store.update((st) => (st.inputDevice = (e.currentTarget as HTMLSelectElement).value || null))}
+                  aria-label="Microphone"
+                >
+                  <option value="">Windows default</option>
+                  {#each devices as d}<option value={d}>{d}</option>{/each}
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Keep microphone ready</div>
+                <div class="row-help">
+                  Prevents clipping the first word. Windows shows its microphone indicator while active. Audio is kept only while a shortcut is held.
+                </div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Keep microphone ready"
+                  bind:value={s.micWarm}
+                  onchange={save}
+                  options={[
+                    { value: "never", label: "Only while held", desc: "Opens the microphone when you press a shortcut. The start of the first word may be clipped." },
+                    { value: "afterUse", label: "5 min after use", desc: "Stays ready for 5 minutes after dictation so follow-ups start immediately." },
+                    { value: "always", label: "Always", desc: "Always open and ready. Windows displays its microphone indicator continuously." },
+                  ]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Sounds</div><div class="row-help">Play a soft chime when recording starts and stops.</div></div>
+              <div class="row-control"><Switch label="Sounds" bind:checked={s.sounds} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Maximum recording length</div><div class="row-help">Recording stops and processes automatically after this duration.</div></div>
+              <div class="row-control">
+                <select class="select ctl" bind:value={s.maxRecordingSecs} onchange={save} aria-label="Maximum recording length">
+                  <option value={120}>2 minutes</option>
+                  <option value={300}>5 minutes</option>
+                  <option value={600}>10 minutes</option>
+                  <option value={1200}>20 minutes</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        {:else if active === "insertion"}
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="row-label">Insertion method</div>
+                <div class="row-help">Paste is instant and works in most apps. Type avoids the clipboard but is slower for long text.</div>
+              </div>
+              <div class="row-control">
+                <Segmented label="Insertion method" bind:value={s.insertMethod} onchange={save} options={[{ value: "paste", label: "Paste" }, { value: "type", label: "Type" }]} />
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Restore clipboard</div><div class="row-help">Restore your previous clipboard contents after pasting. Dictations are excluded from Windows clipboard history (Win+V) either way.</div></div>
+              <div class="row-control"><Switch label="Restore clipboard" bind:checked={s.restoreClipboard} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Trailing space</div><div class="row-help">Append a space after each dictation so consecutive dictations do not run together.</div></div>
+              <div class="row-control"><Switch label="Trailing space" bind:checked={s.trailingSpace} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Smart leading space</div><div class="row-help">Insert a space when your cursor immediately follows a word. Vellum checks the character before the cursor and skips empty fields.</div></div>
+              <div class="row-control"><Switch label="Smart leading space" bind:checked={s.smartSpacing} onchange={save} /></div>
+            </div>
+          </div>
+        {:else if active === "calendar"}
+          <CalendarSection />
+        {:else if active === "privacy"}
+          <div class="rows">
+            <div class="row">
+              <div><div class="row-label">Keep history</div><div class="row-help">Save dictations on this PC in Vellum's data folder. Never uploaded.</div></div>
+              <div class="row-control"><Switch label="Keep history" bind:checked={s.historyEnabled} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Delete history older than</div></div>
+              <div class="row-control">
+                <select class="select ctl" bind:value={s.historyRetentionDays} onchange={save} aria-label="Delete history older than">
+                  <option value={0}>Keep forever</option>
+                  <option value={1}>1 day</option>
+                  <option value={7}>7 days</option>
+                  <option value={30}>30 days</option>
+                  <option value={90}>90 days</option>
+                </select>
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Keep audio recordings</div>
+                <div class="row-help">When off, audio is deleted immediately after insertion and saved only on failure so you can retry.</div>
+              </div>
+              <div class="row-control"><Switch label="Keep audio recordings" bind:checked={s.keepAudio} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label" title="Zero-retention providers" data-tip-desc="Ask OpenRouter to route only to providers that do not retain data. Fewer providers qualify, so requests may fail more often.">
+                  Zero-retention providers only <span class="hint-i" aria-hidden="true"><Icon name="info" size={13} /></span>
+                </div>
+                <div class="row-help">Ask OpenRouter to route only to providers that do not retain data. Fewer providers qualify, so requests may fail more often.</div>
+              </div>
+              <div class="row-control"><Switch label="Zero-retention providers only" bind:checked={s.zeroDataRetention} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Allow Ask to view active window</div>
+                <div class="row-help">Send a screenshot of the active window with Ask requests. Dictate and Edit never send screenshots.</div>
+              </div>
+              <div class="row-control"><Switch label="Allow Ask to view active window" bind:checked={s.screenContextForAsk} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label" title="Spell names from your screen" data-tip-desc="Reads visible names and terms in the active window on this PC. Password fields are never read.">
+                  Spell names from your screen <span class="hint-i" aria-hidden="true"><Icon name="info" size={13} /></span>
+                </div>
+                <div class="row-help">While dictating, Vellum reads visible names and terms in the active window on this PC so words like "Priya" or "useEffect" are spelled accurately. Only that short term list is sent. Password fields and password managers are never read.</div>
+              </div>
+              <div class="row-control"><Switch label="Spell names from your screen" bind:checked={s.screenContext} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Allow Ask to search the web</div>
+                <div class="row-help">Look up current events and live information. OpenRouter bills web search separately.</div>
+              </div>
+              <div class="row-control"><Switch label="Allow Ask to search the web" bind:checked={s.askWebSearch} onchange={save} /></div>
+            </div>
+          </div>
+        {:else if active === "general"}
+          <div class="rows">
+            <div class="row">
+              <div><div class="row-label">Start with Windows</div><div class="row-help">Launch Vellum quietly in the system tray when you sign in.</div></div>
+              <div class="row-control"><Switch label="Start with Windows" bind:checked={s.launchAtLogin} onchange={save} /></div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Overlay position</div></div>
+              <div class="row-control">
+                <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom" }, { value: "topCenter", label: "Top" }]} />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Show the pill</div>
+                <div class="row-help">A small pill above the taskbar shows Vellum is ready. Point at it to see your shortcut; click it for recent dictations and quick settings. It always shows while you dictate.</div>
+              </div>
+              <div class="row-control">
+                <Switch
+                  label="Show the pill"
+                  checked={s.idlePill === "always"}
+                  onchange={(on) => {
+                    s.idlePill = on ? "always" : "hover";
+                    save();
+                  }}
+                />
+              </div>
+            </div>
+            {#if s.idlePill !== "always"}
+              <div class="row">
+                <div><div class="row-label">Reveal on approach</div><div class="row-help">While the pill is hidden, it appears when the pointer comes near the bottom of the screen.</div></div>
+                <div class="row-control">
+                  <Switch
+                    label="Reveal on approach"
+                    checked={s.idlePill === "hover"}
+                    onchange={(on) => {
+                      s.idlePill = on ? "hover" : "never";
+                      save();
+                    }}
+                  />
+                </div>
+              </div>
+            {/if}
+            <div class="row">
+              <div><div class="row-label">Temperature</div><div class="row-help">Used for weather answers, with matching wind and rain units.</div></div>
+              <div class="row-control">
+                <Segmented label="Temperature" bind:value={s.temperatureUnit} onchange={save} options={[{ value: "fahrenheit", label: "°F" }, { value: "celsius", label: "°C" }]} />
+              </div>
+            </div>
+            <div class="row">
+              <div><div class="row-label">Clock</div><div class="row-help">Used for reminders, alarms, calendar events, and spoken times.</div></div>
+              <div class="row-control">
+                <Segmented label="Clock" bind:value={s.clockFormat} onchange={save} options={[{ value: "12h", label: "12-hour" }, { value: "24h", label: "24-hour" }]} />
+              </div>
+            </div>
+            <div class="row stack colour">
+              <div class="colour-head">
+                <div>
+                  <div class="row-label">Accent color</div>
+                  <div class="row-help">Highlights live activity: listening, cleanup, assistant work, and the Vellum mark.</div>
+                </div>
+                <!-- The pick seen where it lives: a small copy of the listening pill. -->
+                <span class="pill-preview" aria-hidden="true">
+                  <span class="pp-lead"><ActionGlyph action="dictate" size={13} /></span>
+                  <span class="pp-reeds">{#each REEDS as h, i (i)}<i style:height="{h}px"></i>{/each}</span>
+                  <span class="pp-word">Listening</span>
+                </span>
+              </div>
+              <AccentPicker bind:hue={s.accentHue} onchange={save} />
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Motion</div>
+                <div class="row-help">Match Windows follows Windows Settings › Accessibility › Visual effects › Animation effects. Reduced disables motion while keeping subtle loading pulses.</div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Motion"
+                  bind:value={s.motion}
+                  onchange={(v) => {
+                    applyMotion(v);
+                    save();
+                  }}
+                  options={[{ value: "system", label: "Match Windows" }, { value: "full", label: "Full" }, { value: "reduced", label: "Reduced" }]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Welcome tour</div>
+                <div class="row-help">Replay the walkthrough of shortcuts, dictation, and the assistant.</div>
+              </div>
+              <div class="row-control">
+                <button class="btn sm" onclick={() => emit("vellum://navigate", "tour")}><Icon name="play" size={13} />Replay tour</button>
+              </div>
+            </div>
+          </div>
+        {:else if active === "about"}
+          <div class="rows">
+            <div class="row">
+              <div>
+                <div class="row-label">Vellum {app?.version ?? ""}</div>
+                <div class="row-help num">
+                  {#if app}Using {app.workingSetMb.toFixed(0)} MB of memory across {app.processes} processes, including this window. Closing this window keeps Vellum running in the system tray.{/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <button class="btn sm quiet" onclick={refreshApp} disabled={measuring}>{#if measuring}<Loader />Measuring…{:else}Refresh{/if}</button>
+                <button class="btn sm" onclick={() => api.openDataDir()}><Icon name="external" size={14} />Data folder</button>
+              </div>
+            </div>
+          </div>
+
+          <h2 class="group-title">Updates</h2>
+          {#if updates.available}
+            {@const u = updates.available}
+            <!-- A new version: what it is, what installing does, then the release's own notes. -->
+            <div class="folio upd">
+              <div class="row upd-head">
+                <div>
+                  <div class="row-label num">Vellum {u.version} is ready to install</div>
+                  <div class="row-help num">
+                    You're on {u.current}. Vellum closes, installs it and opens again in a few seconds. Your settings, history and notes stay as they are.
+                  </div>
+                </div>
+                <div class="row-control">
+                  <button class="btn sm primary" onclick={() => updates.install()} disabled={updates.installing}>
+                    {#if updates.installing}
+                      <Loader /><span class="num">{updates.percent == null ? "Downloading…" : updates.percent >= 100 ? "Installing…" : `Downloading ${updates.percent}%`}</span>
+                    {:else}
+                      <Icon name="update" size={14} />Update and restart
+                    {/if}
+                  </button>
+                </div>
+              </div>
+              {#if updates.installing}
+                <div class="upd-meter" role="progressbar" aria-label="Downloading the update" aria-valuemin={0} aria-valuemax={100} aria-valuenow={updates.percent ?? undefined}>
+                  <i style:transform="scaleX({(updates.percent ?? 0) / 100})"></i>
+                </div>
+              {/if}
+              {#if u.notes}
+                <div class="upd-notes">
+                  <div class="upd-notes-title">What's new</div>
+                  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                  <div class="upd-md" onclick={openNoteLink}>{@html renderMarkdown(withoutOwnTitle(u.notes))}</div>
+                </div>
+              {/if}
+            </div>
+          {:else}
+            <div class="rows">
+              <div class="row">
+                <div>
+                  {#if updates.status?.checking}
+                    <div class="row-label">Checking for updates…</div>
+                    <div class="row-help">Looking for a newer version on GitHub.</div>
+                  {:else if updates.status?.error}
+                    <div class="row-label upd-state"><Icon name="info" size={14} />Couldn't check for updates</div>
+                    <div class="row-help">{updates.status.error}</div>
+                  {:else if updates.status?.checkedMs}
+                    <div class="row-label upd-state"><Icon name="check" size={14} />Vellum is up to date</div>
+                    <div class="row-help num">Checked {checkedAt(updates.status.checkedMs)}. Vellum looks again every six hours.</div>
+                  {:else}
+                    <div class="row-label">Automatic updates</div>
+                    <div class="row-help">Vellum checks for a new version when it starts and every six hours.</div>
+                  {/if}
+                </div>
+                <div class="row-control">
+                  <button class="btn sm quiet" onclick={() => updates.check()} disabled={!!updates.status?.checking}>
+                    {#if updates.status?.checking}<Loader />Checking…{:else}<Icon name="refresh" size={14} />Check now{/if}
+                  </button>
+                </div>
+              </div>
+            </div>
+          {/if}
+        {/if}
+      </section>
+    {/key}
+  </div>
+</div>
+
+<Confirm
+  bind:open={confirmRemove}
+  title="Remove OpenRouter API key?"
+  body="Dictation will stop working until you add a new key. The saved key will be deleted from Windows Credential Manager."
+  confirm="Remove key"
+  onconfirm={removeKey}
+/>
+
+<style>
+  /* Two panes under the top bar: the sections on the left, one section on the right. The page
+     pane scrolls; the sub-nav stays put beside it. */
+  .settings {
+    display: grid;
+    grid-template-columns: 184px minmax(0, 1fr);
+    min-height: calc(100vh - 44px);
+  }
+
+  /* ---------- the sub-nav: the main rail's rows, one size down ---------- */
+  .sub {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: calc(100vh - 44px);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 16px 10px;
+    border-right: 1px solid var(--border-subtle);
+    background: #080809;
+  }
+  .sub-row {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 30px;
+    padding: 0 8px 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-2);
+    font: 500 var(--t-sm) / 1 var(--face-ui);
+    letter-spacing: -0.005em;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .sub-row :global(.icon) {
+    color: #7c7c85;
+    transition: color var(--dur-fast) var(--ease-std);
+  }
+  .sub-label {
+    text-box: trim-both cap alphabetic;
+  }
+  .sub-row:hover {
+    background: var(--rail-row-hover);
+    color: var(--text);
+  }
+  .sub-row:hover :global(.icon),
+  .sub-row.on :global(.icon) {
+    color: var(--text);
+  }
+  .sub-row:active {
+    background: var(--rail-row-active);
+  }
+  .sub-row.on {
+    background: var(--rail-row-selected);
+    color: #fff;
+    font-weight: 550;
+  }
+  .sub-row:focus-visible {
+    outline-offset: -2px;
+  }
+  .sub-badge {
+    margin-left: auto;
+    display: grid;
+    place-items: center;
+  }
+  .sub-row .sub-badge :global(.icon) {
+    color: var(--warn);
+  }
+  .sub-row .sub-badge.out :global(.icon) {
+    color: var(--danger);
+  }
+
+  /* ---------- the section ---------- */
+  .body {
+    min-width: 0;
+    container: set / inline-size;
+  }
+  .sec {
+    /* The right-column control rail: every select and text field in a row is this wide, so
+       their edges line up down the page. */
+    --ctl: 288px;
+    /* centred in the right pane, so a wide window doesn't leave the column hugging the sub-nav */
+    max-width: 740px;
+    margin: 0 auto;
+    padding: 24px 32px 48px;
+    animation: sec-in 140ms var(--ease-out) backwards;
+  }
+  @keyframes sec-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  .sec-head {
+    margin-bottom: 18px;
+  }
+  .sec-title {
+    margin: 0;
+    font: 650 20px / 1.2 var(--face-ui);
+    letter-spacing: -0.024em;
+    color: var(--text);
+  }
+  .sec-lede {
+    margin: 4px 0 0;
+    color: var(--text-2);
+    font-size: var(--t-sm);
+    font-weight: 450;
+  }
+  .ctl {
+    width: var(--ctl);
+  }
+  .mono {
+    font-family: var(--face-mono);
+    font-size: 12.5px;
+  }
+  .hint-i {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-left: 4px;
+    color: var(--text-3);
+    cursor: help;
+  }
+  .msg {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--t-sm);
+  }
+  .msg.ok {
+    color: var(--ok);
+  }
+  .msg.pad {
+    padding: 10px 16px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  /* ---------- account: one ledger card ---------- */
+  .acct {
+    overflow: hidden;
+  }
+  .acct.low {
+    border-color: rgb(var(--warn-rgb) / 0.3);
+  }
+  .acct.out {
+    border-color: rgb(var(--danger-rgb) / 0.38);
+  }
+  .who {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px 12px 14px 16px;
+  }
+  /* The key is in: a bare shield and its check, white, the check drawn once. */
+  .seal {
+    flex: none;
+    display: grid;
+    place-items: center;
+    margin-top: -1px;
+    color: var(--ok);
+  }
+  .seal :global(path:last-child) {
+    stroke-dasharray: 12;
+    stroke-dashoffset: 0;
+    animation: tick 520ms var(--ease-out) 200ms backwards;
+  }
+  @keyframes tick {
+    from {
+      stroke-dashoffset: 12;
+    }
+  }
+  .who-text {
+    min-width: 0;
+    flex: 1;
+  }
+  .conn {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .keyid {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 5px;
+    font: 500 12.5px / 1 var(--face-mono);
+    color: var(--text-2);
+  }
+  .dots {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .dots i {
+    width: 4px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--text-4);
+  }
+  .label {
+    margin-left: 4px;
+    color: var(--text-3);
+    font: 500 var(--t-xs) / 1 var(--face-ui);
+  }
+  .vault {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    color: var(--text-3);
+    font-size: var(--t-xs);
+  }
+  .who-acts {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .chev {
+    display: inline-flex;
+    color: var(--text-3);
+    transition: transform var(--dur-panel) var(--ease-out);
+  }
+  .chev.open {
+    transform: rotate(90deg);
+  }
+
+  /* The key form: the whole card when there's no key yet; a recessed drawer under the identity
+     when you replace one. */
+  .keybox {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+  }
+  .keybox.drawer {
+    background: var(--bg-well);
+    border-top: 1px solid var(--border-subtle);
+    animation: drawer-in 180ms var(--ease-out) backwards;
+  }
+  @keyframes drawer-in {
+    from {
+      opacity: 0;
+      transform: translateY(-3px);
+    }
+  }
+  .keyform {
+    display: flex;
+    gap: var(--s-2);
+    max-width: 560px;
+  }
+
+  .bal {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 16px 12px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .bal-top {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .amount {
+    font: 650 30px / 1 var(--face-ui);
+    letter-spacing: -0.03em;
+    color: var(--text);
+  }
+  .amount.sm {
+    font-size: 19px;
+    letter-spacing: -0.015em;
+  }
+  .low .amount {
+    color: var(--warn);
+  }
+  .out .amount {
+    color: var(--danger);
+  }
+  .of {
+    color: var(--text-3);
+    font-size: var(--t-sm);
+  }
+  /* The runway: a 4px pearl bar; amber when low, rose when out. Credit isn't live, so it never
+     takes the main colour. */
+  .meter {
+    height: 4px;
+    border-radius: 2px;
+    background: rgb(255 255 255 / 0.08);
+    overflow: hidden;
+  }
+  .meter i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--text-3), var(--text));
+    transform-origin: left;
+    transition: transform 700ms var(--ease-out);
+    animation: fill 900ms var(--ease-out) 120ms backwards;
+  }
+  .low .meter i {
+    background: var(--warn);
+  }
+  .out .meter i {
+    background: var(--danger);
+  }
+  @keyframes fill {
+    from {
+      transform: scaleX(0);
+    }
+  }
+  .runway {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    line-height: 1.45;
+    color: var(--text-2);
+    font-size: var(--t-sm);
+  }
+  .runway :global(.icon) {
+    color: var(--text);
+    margin-top: 2px;
+    flex: none;
+  }
+  .runway .at {
+    display: block;
+    margin-top: 1px;
+    color: var(--text-3);
+    font-size: var(--t-xs);
+  }
+  .low .runway :global(.icon) {
+    color: var(--warn);
+  }
+  .runway.err,
+  .runway.err :global(.icon),
+  .out .runway :global(.icon) {
+    color: var(--danger);
+  }
+  .refresh {
+    appearance: none;
+    align-self: flex-start;
+    margin: 0 0 0 -8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    font: 500 var(--t-xs) / 1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast),
+      color var(--dur-fast);
+  }
+  .refresh:hover {
+    background: rgb(255 255 255 / 0.06);
+    color: var(--text);
+  }
+  .refresh.spin :global(.icon) {
+    animation: spin 900ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* ---------- general › main colour ---------- */
+  .colour {
+    gap: 14px;
+  }
+  .colour-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+  /* A small copy of the overlay's listening pill: near-black, ringed in the main colour, the
+     mode badge with the dictate glyph, still reeds and the word. No dot. */
+  .pill-preview {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 12px 0 3px;
+    border-radius: var(--r-pill);
+    background: #09090b;
+    box-shadow:
+      0 0 0 1px rgb(var(--live-rgb) / 0.65),
+      0 0 0 4px rgb(var(--live-rgb) / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.08);
+    transition: box-shadow 200ms var(--ease-std);
+  }
+  .pp-lead {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-pill);
+    color: var(--live-pale);
+    background: #131317;
+    box-shadow: inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.35);
+  }
+  .pp-reeds {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 18px;
+  }
+  .pp-reeds i {
+    width: 2px;
+    border-radius: 1px;
+    background: linear-gradient(to bottom, var(--live), #f4f4f6 50%, var(--live));
+  }
+  .pp-word {
+    color: var(--text);
+    font: 500 12px / 1 var(--face-ui);
+  }
+
+  /* ---------- narrow: a row with a wide control puts it under its words; a switch and a short
+     two-option segmented control stay beside them ---------- */
+  @container set (max-width: 600px) {
+    .sec {
+      padding: 20px 20px 40px;
+    }
+    .sec :global(.row:not(.stack):has(.select, .seg:not(.short), .input, .row-control > :nth-child(2))) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+    .sec :global(.row:has(.select, .seg:not(.short), .input, .row-control > :nth-child(2)) .row-control) {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+    }
+    .sec :global(.select),
+    .sec :global(.input) {
+      max-width: 100%;
+    }
+    .colour-head {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .colour :global(.accent) {
+      justify-items: start;
+    }
+    .who {
+      flex-wrap: wrap;
+    }
+    .who-acts {
+      width: 100%;
+      padding-left: 22px;
+    }
+  }
+  @media (max-width: 960px) {
+    .settings {
+      grid-template-columns: 164px minmax(0, 1fr);
+    }
+  }
+
+  /* ---------- About › Updates ---------- */
+  .upd {
+    overflow: hidden;
+  }
+  .upd-state {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .upd-state :global(.icon) {
+    color: var(--text);
+  }
+  /* Download progress: a 2px pearl hairline under the head (an update isn't live, so it never
+     takes the main colour). */
+  .upd-meter {
+    height: 2px;
+    background: rgb(255 255 255 / 0.08);
+  }
+  .upd-meter i {
+    display: block;
+    height: 100%;
+    background: var(--primary-bg);
+    transform-origin: left;
+    transition: transform 160ms linear;
+  }
+  .upd-notes {
+    padding: 12px var(--s-4) 14px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .upd-notes-title {
+    margin-bottom: 8px;
+    color: var(--text-2);
+    font: 550 var(--t-xs) / 1.3 var(--face-ui);
+  }
+  /* The release's own notes: the interface face at row size, scrolling past about twelve lines. */
+  .upd-md {
+    max-height: 232px;
+    overflow-y: auto;
+    color: var(--text-2);
+    font-size: var(--t-sm);
+    line-height: 1.55;
+    user-select: text;
+    text-wrap: pretty;
+  }
+  .upd-md :global(p),
+  .upd-md :global(:is(ul, ol)) {
+    margin: 0 0 0.6em;
+  }
+  .upd-md :global(:is(ul, ol)) {
+    padding-left: 1.3em;
+  }
+  .upd-md :global(li) {
+    margin: 0.1em 0;
+  }
+  .upd-md :global(li::marker) {
+    color: var(--text-4);
+  }
+  .upd-md :global(:is(h3, h4, h5)) {
+    margin: 0.9em 0 0.3em;
+    color: var(--text);
+    font: 600 var(--t-sm) / 1.3 var(--face-ui);
+  }
+  .upd-md :global(:is(h3, h4, h5):first-child) {
+    margin-top: 0;
+  }
+  .upd-md :global(> :last-child) {
+    margin-bottom: 0;
+  }
+  .upd-md :global(strong) {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .upd-md :global(code) {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--bg-well);
+    box-shadow: inset 0 0 0 1px var(--border-subtle);
+    font: 400 0.88em / 1.4 var(--face-mono, monospace);
+  }
+  .upd-md :global(a) {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: var(--border-strong);
+    text-underline-offset: 2px;
+  }
+  .upd-md :global(a:hover) {
+    text-decoration-color: currentColor;
+  }
+  @media (forced-colors: active) {
+    .pill-preview,
+    .pp-lead {
+      border: 1px solid CanvasText;
+      box-shadow: none;
+    }
+    .sub-row.on {
+      outline: 1px solid Highlight;
+    }
+  }
+</style>

@@ -1,0 +1,1077 @@
+mod agents;
+mod alarm;
+mod coding_agents;
+mod appicon;
+mod assistant;
+mod audio;
+mod calendar;
+mod cleanup;
+mod context;
+mod curator;
+mod formats;
+mod history;
+mod hotkey;
+mod ink;
+mod insert;
+mod logger;
+mod mcp;
+mod memory;
+#[cfg(test)]
+mod model_bench;
+mod notes;
+mod openrouter;
+mod operate;
+mod pill;
+mod pipeline;
+mod recall;
+mod research;
+mod schedule;
+mod screen;
+mod secrets;
+mod settings;
+mod sounds;
+mod speech;
+mod sysinfo;
+mod tools;
+mod update;
+mod vocab;
+mod winsettings;
+
+use hotkey::Action;
+use pipeline::{AppState, OverlayState};
+use serde::Serialize;
+use settings::Settings;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+
+type S<'a> = State<'a, Arc<AppState>>;
+
+/// Tauri links a different `windows` crate version, so convert its HWND by raw pointer.
+pub(crate) fn hwnd_of(w: &WebviewWindow) -> Option<windows::Win32::Foundation::HWND> {
+    w.hwnd().ok().map(|h| windows::Win32::Foundation::HWND(h.0 as *mut _))
+}
+
+/// Re-assert the overlay above other topmost windows without stealing focus.
+/// The overlay stays "visible" to Tauri for its whole life (hiding it behind Tauri's back made
+/// Tauri re-hide it on the next style change); when idle it simply draws nothing and ignores clicks.
+pub fn show_no_activate(w: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if let Some(hwnd) = hwnd_of(w) {
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+}
+
+pub(crate) fn make_no_activate(w: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    if let Some(hwnd) = hwnd_of(w) {
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize);
+        }
+    }
+}
+
+/// Give the window its large icon from the exe's own icon resource. Tauri sets only the small
+/// one (title bar, Alt+Tab), so the taskbar fell back to Explorer's cached icon for the exe,
+/// which can be a stale earlier icon after the icon set changes.
+fn set_taskbar_icon(w: &WebviewWindow) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let Some(hwnd) = hwnd_of(w) else { return };
+    unsafe {
+        let Ok(module) = GetModuleHandleW(PCWSTR::null()) else { return };
+        // tauri-build embeds the app icon under resource ID 32512.
+        let name = PCWSTR(32512usize as *const u16);
+        let load = |cx: i32, cy: i32| LoadImageW(HINSTANCE(module.0), name, IMAGE_ICON, cx, cy, LR_SHARED);
+        let big = load(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+        let small = load(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        if let Ok(h) = big {
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(h.0 as isize));
+        }
+        if let Ok(h) = small {
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(h.0 as isize));
+        }
+    }
+}
+
+fn apply_bindings(s: &Settings) {
+    hotkey::set_bindings(vec![
+        (Action::Dictate, s.dictate_hotkey.keys.clone()),
+        (Action::Command, s.command_hotkey.keys.clone()),
+        (Action::Ask, s.ask_hotkey.keys.clone()),
+        (Action::PasteLast, s.paste_last_hotkey.keys.clone()),
+        (Action::HandsFree, s.hands_free_hotkey.keys.clone()),
+    ]);
+}
+
+/// WebView2 switches for every window (they share one browser process, so they must match).
+/// wry's own defaults come first; the rest switch off browser services Vellum never uses
+/// (background fetches, component updates, translate, media casting, spare renderers).
+pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess --disable-background-networking --disable-component-update --disable-sync --disable-extensions";
+
+pub fn open_main(app: &AppHandle, section: Option<&str>) {
+    if let Some(w) = app.get_webview_window("main") {
+        memory::main_showing(&w);
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if let Some(sec) = section {
+            let _ = w.emit("vellum://navigate", sec);
+        }
+        return;
+    }
+    let url = match section {
+        Some(sec) => format!("index.html#{sec}"),
+        None => "index.html".to_string(),
+    };
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+        .title("Vellum")
+        .inner_size(1120.0, 740.0)
+        .min_inner_size(920.0, 620.0)
+        .decorations(false)
+        .shadow(true)
+        .theme(Some(tauri::Theme::Dark))
+        // Opaque ink ground: a transparent Mica webview dimmed every colour by ~25%.
+        .background_color(tauri::window::Color(11, 11, 15, 255))
+        .additional_browser_args(BROWSER_ARGS)
+        .center()
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => set_taskbar_icon(&w),
+        Err(e) => log::error!("main window: {e}"),
+    }
+}
+
+fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
+    let w = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+        .title("Vellum overlay")
+        // Tall enough for the assistant's conversation card, or the pill's menu, above the pill.
+        // Transparent and click-through outside what is drawn (pill.rs).
+        .inner_size(520.0, 440.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .visible(false)
+        .additional_browser_args(BROWSER_ARGS)
+        .build()?;
+    make_no_activate(&w);
+    let _ = w.set_ignore_cursor_events(true);
+    // Shown once, at startup, while nothing else has focus to lose.
+    let _ = w.show();
+    Ok(())
+}
+
+// ---------- commands ----------
+
+/// The spellings Vellum knows without being taught (code, AI tools, apps).
+#[tauri::command]
+fn builtin_terms() -> Vec<vocab::Group> {
+    vocab::groups()
+}
+
+/// The icon of the app a dictation went into, as a PNG data URL (None when it can't be found).
+#[tauri::command]
+async fn app_icon(process: String) -> Option<String> {
+    use base64::Engine;
+    let png = tauri::async_runtime::spawn_blocking(move || appicon::get(&process)).await.ok().flatten()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
+#[tauri::command]
+fn get_settings(state: S) -> Settings {
+    state.settings()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: S, settings: Settings) -> Result<(), String> {
+    let prev = state.settings();
+    settings::save(&settings).map_err(|e| e.to_string())?;
+    apply_bindings(&settings);
+    if prev.launch_at_login != settings.launch_at_login {
+        let al = app.autolaunch();
+        let _ = if settings.launch_at_login { al.enable() } else { al.disable() };
+    }
+    if prev.input_device != settings.input_device {
+        state.audio.cool();
+    }
+    let mic_warm_moved = prev.mic_warm != settings.mic_warm;
+    // The voice's gain is read on every audio buffer, so a new volume is heard at once, even
+    // part-way through an answer or the sample.
+    speech::set_volume(settings.assistant_volume);
+    // Sounds off closes the cue output; on, it opens with the next shortcut.
+    sounds::set_enabled(settings.sounds);
+    if prev.connectors != settings.connectors {
+        let removed: Vec<String> = prev.connectors.iter().filter(|p| !settings.connectors.iter().any(|c| c.id == p.id)).map(|p| p.id.clone()).collect();
+        mcp::want(settings.connectors.clone());
+        tauri::async_runtime::spawn(async move {
+            // A removed connector takes its sign-in with it.
+            for id in removed {
+                mcp::sign_out(&id).await;
+            }
+            mcp::sync().await;
+        });
+    }
+    formats::set(&settings);
+    let idle_pill = settings.idle_pill.clone();
+    let calendar_moved = prev.calendar != settings.calendar;
+    let overlay_moved = prev.overlay_position != settings.overlay_position;
+    *state.settings.write() = settings;
+    if mic_warm_moved {
+        pipeline::mic_setting_changed();
+    }
+    if calendar_moved {
+        // Another calendar or alert time: the alert loop looks again with the new settings.
+        calendar::changed();
+    }
+    pill::set_mode(&app, idle_pill);
+    // The new settings travel with the event, so the pill and ink layer don't each ask for them
+    // back (a dragged slider saves about four times a second).
+    let now = state.settings();
+    if overlay_moved {
+        // The resting pill shows all day: move it to the new edge now, on the monitor it is on,
+        // instead of at the next recording. Off this (UI) thread, as the pipeline places it.
+        let (h, s) = (app.clone(), now.clone());
+        tauri::async_runtime::spawn(async move {
+            let hwnd = h.get_webview_window("overlay").and_then(|w| hwnd_of(&w)).map_or(0, |w| w.0 as isize);
+            pipeline::position_overlay(&h, &s, hwnd);
+        });
+    }
+    let _ = app.emit_to("overlay", "vellum://settings", &now);
+    // The ink layer reads the Motion setting again.
+    let _ = app.emit_to("ink", "vellum://settings", &now);
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyStatus {
+    masked: Option<String>,
+    from_env: bool,
+}
+
+// `async` on the slower plain commands runs them off the UI thread, which also serves the pill.
+#[tauri::command(async)]
+fn key_status() -> KeyStatus {
+    KeyStatus { masked: secrets::masked(), from_env: std::env::var("VELLUM_OPENROUTER_KEY").map(|v| !v.is_empty()).unwrap_or(false) }
+}
+
+#[tauri::command]
+async fn set_api_key(state: S<'_>, key: String) -> Result<openrouter::KeyInfo, String> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        secrets::set_key("").map_err(|e| e.to_string())?;
+        *state.key.write() = None;
+        return Err("API key removed".into());
+    }
+    let info = openrouter::key_info(&key).await.map_err(|e| e.to_string())?;
+    secrets::set_key(&key).map_err(|e| e.to_string())?;
+    *state.key.write() = Some(key);
+    Ok(info)
+}
+
+#[tauri::command]
+async fn key_info(state: S<'_>) -> Result<openrouter::KeyInfo, String> {
+    let key = state.key().ok_or("No OpenRouter API key")?;
+    openrouter::key_info(&key).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn list_devices() -> Vec<String> {
+    audio::list_devices()
+}
+
+#[tauri::command]
+async fn list_stt_models() -> Result<Vec<openrouter::ModelInfo>, String> {
+    openrouter::stt_models().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn history_list(state: S, query: String, limit: i64, offset: i64) -> Vec<history::Entry> {
+    state.history.list(&query, limit, offset)
+}
+
+/// The pill's lists: recent dictations (`asks` false) or recent assistant answers.
+#[tauri::command(async)]
+fn history_recent(state: S, asks: bool, limit: i64) -> Vec<history::Entry> {
+    state.history.recent(asks, limit.clamp(1, 100))
+}
+
+#[tauri::command]
+fn history_delete(app: AppHandle, state: S, id: i64) {
+    if let Some(p) = state.history.delete(id) {
+        let _ = std::fs::remove_file(p);
+    }
+    let _ = app.emit_to("overlay", "vellum://answers", ());
+}
+
+#[tauri::command]
+fn history_clear(app: AppHandle, state: S) {
+    state.history.clear();
+    let _ = std::fs::remove_dir_all(settings::data_dir().join("recordings"));
+    let _ = app.emit_to("overlay", "vellum://answers", ());
+}
+
+#[tauri::command]
+async fn history_retry(state: S<'_>, id: i64) -> Result<history::Entry, String> {
+    pipeline::retry(&state, id).await
+}
+
+#[tauri::command(async)]
+fn get_stats(state: S) -> history::Stats {
+    state.history.stats()
+}
+
+#[tauri::command]
+fn copy_text(text: String) -> bool {
+    insert::set_clipboard_text(&text, false)
+}
+
+#[tauri::command]
+fn capture_hotkey(begin: bool) {
+    if begin {
+        hotkey::begin_capture();
+    } else {
+        hotkey::cancel_capture();
+    }
+}
+
+#[tauri::command]
+fn set_paused(app: AppHandle, state: S, paused: bool) {
+    pause(&app, &state, paused);
+}
+
+/// The tray's "Pause shortcuts" item, kept so its tick follows a pause made anywhere.
+static PAUSE_ITEM: parking_lot::Mutex<Option<CheckMenuItem<tauri::Wry>>> = parking_lot::Mutex::new(None);
+
+/// Pause or resume shortcuts from any of the three places that offer it (the main window's dock,
+/// the pill's menu, the tray): the tray's tick and both windows follow, so none of them shows a
+/// stale state and a click there flips the real one.
+fn pause(app: &AppHandle, state: &AppState, paused: bool) {
+    state.paused.store(paused, Ordering::Relaxed);
+    if let Some(item) = PAUSE_ITEM.lock().as_ref() {
+        let _ = item.set_checked(paused);
+    }
+    let _ = app.emit("vellum://paused", paused);
+}
+
+#[tauri::command]
+async fn overlay_action(app: AppHandle, state: S<'_>, action: String) -> Result<(), String> {
+    let result = state.overlay_result.lock().clone();
+    match action.as_str() {
+        "copy" => {
+            if let Some((text, _)) = result {
+                insert::set_clipboard_text(&text, false);
+            }
+            // The card stays: the conversation may go on.
+            return Ok(());
+        }
+        "insert" => {
+            if let Some((text, ctx)) = result {
+                let s = state.settings();
+                tokio::task::spawn_blocking(move || {
+                    use windows::Win32::Foundation::HWND;
+                    use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+                    unsafe {
+                        let _ = SetForegroundWindow(HWND(ctx.hwnd as *mut _));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    insert::insert(&text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard);
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        // Stop talking but keep the card (and the conversation) open.
+        "stop" => {
+            assistant::interrupt();
+            return Ok(());
+        }
+        "dismiss" => {
+            // Closing a reminder or alarm card dismisses it.
+            alarm::dismiss();
+            assistant::end_conversation()
+        }
+        "snooze" => {
+            alarm::snooze(&app, alarm::SNOOZE_MIN);
+            assistant::end_conversation()
+        }
+        "openAccount" => open_main(&app, Some("account")),
+        "openHistory" => open_main(&app, Some("history")),
+        "openAudio" => open_main(&app, Some("audio")),
+        "openCalendar" => open_main(&app, Some("calendar")),
+        // A research result's "Open report": the Notes page with that note open.
+        a if a.starts_with("openNote:") => match a["openNote:".len()..].parse::<i64>() {
+            Ok(id) => open_main(&app, Some(&format!("notes:{id}"))),
+            Err(_) => open_main(&app, Some("notes")),
+        },
+        _ => {}
+    }
+    pipeline::emit_overlay(&app, OverlayState { phase: "idle", ..Default::default() });
+    Ok(())
+}
+
+/// The circle-to-point layer loaded; send it whatever is already drawn.
+#[tauri::command]
+fn ink_ready(app: AppHandle) {
+    ink::resync(&app);
+}
+
+#[tauri::command]
+fn overlay_hide(app: AppHandle) {
+    pill::set_card(&app, false);
+}
+
+/// Where the pill reaches the pointer (`hot`) and where its open menu sits, in CSS pixels of the
+/// overlay window; None for neither.
+#[tauri::command]
+fn pill_zones(hot: Option<pill::Rect>, aside: Option<pill::Rect>, menu: Option<pill::Rect>) {
+    pill::set_zones(hot, aside, menu);
+}
+
+#[tauri::command]
+fn pill_menu(app: AppHandle, open: bool) {
+    pill::set_menu(&app, open);
+}
+
+/// A recent dictation from the pill's menu: pasted into the app you are in (the overlay never
+/// takes focus), or only copied.
+#[tauri::command]
+fn pill_paste(app: AppHandle, state: S, text: String, copy: bool) {
+    if copy {
+        // Copying leaves the menu open: its button shows Copied.
+        insert::set_clipboard_text(&text, false);
+        return;
+    }
+    pill::set_menu(&app, false);
+    let s = state.settings();
+    std::thread::spawn(move || insert::insert(&text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard));
+}
+
+#[tauri::command]
+fn get_paused(state: S) -> bool {
+    state.paused.load(Ordering::Relaxed)
+}
+
+fn pill_open_section(action: &str) -> Option<Option<&'static str>> {
+    match action {
+        "openVellum" => Some(None),
+        "openSettings" => Some(Some("general")),
+        "openPrivacy" => Some(Some("privacy")),
+        "openHistory" => Some(Some("history")),
+        _ => None,
+    }
+}
+
+/// The pill and its menu acting for the keyboard: "dictate" starts (or ends) a hands-free
+/// dictation into the app you are in, "cancel" is Esc, "pasteLast" pastes the last dictation.
+/// Async (off the UI thread): Open Vellum and Settings may create the main window, and creating a
+/// window inside a synchronous command deadlocks the UI thread on Windows (the whole app froze,
+/// the new window stuck on about:blank).
+#[tauri::command(async)]
+fn pill_action(app: AppHandle, action: String) {
+    let now = std::time::Instant::now();
+    if let Some(section) = pill_open_section(&action) {
+        open_main(&app, section);
+    } else {
+        match action.as_str() {
+            "dictate" => pill::send(hotkey::HotkeyEvent::Toggle(hotkey::Action::Dictate)),
+            "ask" => pill::send(hotkey::HotkeyEvent::Toggle(hotkey::Action::Ask)),
+            "edit" => pill::send(hotkey::HotkeyEvent::Toggle(hotkey::Action::Command)),
+            // Finish whatever is recording, whichever way it started.
+            "finish" => pill::send(hotkey::HotkeyEvent::Toggle(hotkey::Action::Dictate)),
+            "cancel" => pill::send(hotkey::HotkeyEvent::Cancel),
+            "pasteLast" => pill::send(hotkey::HotkeyEvent::Down(hotkey::Action::PasteLast, now)),
+            _ => {}
+        }
+    }
+    pill::set_menu(&app, false);
+}
+
+/// The launch intro plays once per process: the first window open after Vellum starts. Reopening
+/// the window from the tray later goes straight to work.
+static INTRO_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+fn take_intro() -> bool {
+    !INTRO_TAKEN.swap(true, Ordering::Relaxed)
+}
+
+#[tauri::command(async)]
+fn app_info(app: AppHandle) -> sysinfo::AppInfo {
+    let mut info = sysinfo::app_info();
+    // The version the updater compares against (tauri.conf.json), so About and Updates agree.
+    info.version = app.package_info().version.to_string();
+    info
+}
+
+#[tauri::command]
+fn open_data_dir() {
+    let _ = std::process::Command::new("explorer").arg(settings::data_dir()).spawn();
+}
+
+#[tauri::command]
+fn open_url(url: String) {
+    if url.starts_with("https://") {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    }
+}
+
+// ---------- assistant ----------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceKeyStatus {
+    masked: Option<String>,
+    from_env: bool,
+    account: Option<speech::ElevenAccount>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn eleven_status() -> VoiceKeyStatus {
+    let masked = secrets::eleven_masked();
+    let (account, error) = match secrets::get_eleven() {
+        Some(k) => match speech::eleven_account(&k).await {
+            Ok(a) => (Some(a), None),
+            Err(e) => (None, Some(e)),
+        },
+        None => (None, None),
+    };
+    VoiceKeyStatus { masked, from_env: secrets::eleven_from_env(), account, error }
+}
+
+#[tauri::command]
+async fn set_eleven_key(key: String) -> Result<VoiceKeyStatus, String> {
+    let key = key.trim().to_string();
+    if !key.is_empty() {
+        speech::eleven_account(&key).await?;
+    }
+    secrets::set_eleven(&key).map_err(|e| e.to_string())?;
+    Ok(eleven_status().await)
+}
+
+#[tauri::command]
+async fn eleven_voices() -> Result<Vec<speech::VoiceInfo>, String> {
+    let key = secrets::get_eleven().ok_or("No ElevenLabs API key")?;
+    speech::eleven_voices(&key).await
+}
+
+/// OpenRouter's speech models with their voices, speed ranges and prices (cached for an hour).
+#[tauri::command]
+async fn speech_models() -> Result<Vec<openrouter::SpeechModel>, String> {
+    openrouter::speech_models().await
+}
+
+/// Say a short line in a voice, so the owner can hear it before choosing. Each argument left out
+/// comes from the saved settings; `voice` is the voice on the given (or saved) platform.
+/// Resolves when the line has finished playing, or as soon as it is stopped (stop_speaking, or
+/// another preview).
+#[tauri::command]
+async fn voice_preview(state: S<'_>, platform: Option<String>, model: Option<String>, voice: Option<String>, name: Option<String>) -> Result<(), String> {
+    let mut s = state.settings();
+    if let Some(p) = platform.filter(|p| p == settings::PLATFORM_OPENROUTER || p == settings::PLATFORM_ELEVENLABS) {
+        s.assistant_platform = p;
+    }
+    if let Some(m) = model.filter(|m| !m.is_empty()) {
+        s.assistant_or_model = m;
+    }
+    if let Some(v) = voice.filter(|v| !v.is_empty()) {
+        if s.assistant_platform == settings::PLATFORM_ELEVENLABS {
+            s.assistant_voice = v;
+        } else {
+            s.assistant_or_voice = v;
+        }
+    }
+    assistant::interrupt();
+    let v = assistant::voice(&s);
+    // The sample plays at the volume on screen, not the last answer's.
+    speech::set_volume(v.volume);
+    let gen = speech::generation();
+    let name = name.unwrap_or_default();
+    let line = match (&v.cloud, name.trim()) {
+        (None, _) => "Hi. This is the Windows voice, which Vellum uses when your chosen voice isn't available.".to_string(),
+        (Some(_), "") => "Hi. Ask me anything, or tell me what to open, play, or remember.".to_string(),
+        (Some(_), n) => format!("Hi, I'm {n}. Ask me anything, or tell me what to open, play, or remember."),
+    };
+    speech::speak_sample(&v, gen, &line).await?;
+    speech::drained(gen).await;
+    Ok(())
+}
+
+/// Ask by typing: the same turn as the Ask shortcut, from the Assistant page.
+#[tauri::command]
+async fn ask_text(app: AppHandle, state: S<'_>, question: String) -> Result<String, String> {
+    let key = state.key().ok_or("No OpenRouter API key. Add one in Settings › Account.")?;
+    let ctx = context::foreground();
+    pipeline::position_overlay(&app, &state.settings(), ctx.hwnd);
+    assistant::interrupt();
+    let st = state.inner().clone();
+    let r = assistant::turn(&app, &st, &key, assistant::TurnInput { question, selection: None, ctx: ctx.clone(), circles: None, duration_ms: 0 }).await.map_err(|e| e.to_string())?;
+    *state.overlay_result.lock() = Some((r.text.clone(), ctx));
+    Ok(r.text)
+}
+
+#[tauri::command]
+fn stop_speaking() {
+    assistant::interrupt();
+}
+
+#[tauri::command]
+fn connectors_status() -> Vec<mcp::Status> {
+    mcp::statuses()
+}
+
+fn connector(state: &S<'_>, id: &str) -> Result<settings::Connector, String> {
+    state.settings().connectors.into_iter().find(|c| c.id == id).ok_or_else(|| "Connector not found".to_string())
+}
+
+/// OAuth sign-in in the browser; resolves when the server is connected (or sign-in failed).
+#[tauri::command]
+async fn connector_sign_in(state: S<'_>, id: String) -> Result<mcp::Status, String> {
+    let c = connector(&state, &id)?;
+    mcp::sign_in(c).await
+}
+
+#[tauri::command]
+async fn connector_set_token(state: S<'_>, id: String, token: String) -> Result<mcp::Status, String> {
+    let c = connector(&state, &id)?;
+    mcp::set_token(&id, &token)?;
+    mcp::disconnect(&id).await;
+    Ok(mcp::connect(&c).await)
+}
+
+#[tauri::command]
+async fn connector_sign_out(id: String) {
+    mcp::sign_out(&id).await;
+}
+
+#[tauri::command]
+async fn connector_reconnect(state: S<'_>, id: String) -> Result<mcp::Status, String> {
+    let c = connector(&state, &id)?;
+    mcp::disconnect(&id).await;
+    Ok(mcp::connect(&c).await)
+}
+
+#[tauri::command]
+async fn coding_projects() -> Vec<String> {
+    tokio::task::spawn_blocking(|| agents::projects().into_iter().map(|(n, _)| n).collect()).await.unwrap_or_default()
+}
+
+/// The coding agents on this PC and where each can run; looked at again when the Assistant page
+/// opens (or after half a minute), never polled.
+#[tauri::command]
+async fn coding_agents_list() -> Vec<coding_agents::Agent> {
+    tokio::task::spawn_blocking(|| coding_agents::agents(false).as_ref().clone()).await.unwrap_or_default()
+}
+
+#[tauri::command]
+fn memory_list() -> Vec<recall::Fact> {
+    assistant::get().recall.facts()
+}
+
+#[tauri::command]
+fn memory_add(text: String) -> Option<i64> {
+    assistant::get().recall.remember(&text)
+}
+
+#[tauri::command]
+fn memory_update(id: i64, text: String) -> bool {
+    assistant::get().recall.update_fact(id, &text)
+}
+
+#[tauri::command]
+fn memory_delete(id: i64) -> bool {
+    assistant::get().recall.forget(id)
+}
+
+#[tauri::command]
+fn memory_lock(id: i64, locked: bool) -> bool {
+    assistant::get().recall.set_locked(id, locked)
+}
+
+#[tauri::command]
+fn memory_clear() {
+    assistant::get().recall.forget_all();
+}
+
+/// Reminders, alarms and timers still to come (paused series included), and one-offs missed in
+/// the last week.
+#[tauri::command]
+fn reminders_list() -> Vec<recall::Reminder> {
+    assistant::get().recall.reminders()
+}
+
+/// Remove a reminder, alarm or timer (a whole series), or a missed one from the list.
+#[tauri::command]
+fn reminder_cancel(app: AppHandle, id: i64) -> bool {
+    let gone = assistant::get().recall.delete_reminder(id);
+    assistant::reminders_changed(&app);
+    gone
+}
+
+/// Add a reminder or alarm from the app. `due` is local "YYYY-MM-DDTHH:MM"; for a series only
+/// its time of day matters and it starts at the next occurrence.
+#[tauri::command]
+fn reminder_add(app: AppHandle, text: String, due: String, repeat: String, kind: String) -> Result<recall::Reminder, String> {
+    let when = recall::parse(&due).ok_or("Select a date and time")?;
+    let rule = schedule::Repeat::parse(&repeat).ok_or("Select at least one day")?;
+    let now = chrono::Local::now().naive_local();
+    let mut first = rule.first_at_or_after(when);
+    if first <= now {
+        first = rule.next_after(first, now).ok_or("That time has already passed")?;
+    }
+    if text.trim().is_empty() && kind != "alarm" {
+        return Err("Enter what to be reminded about".into());
+    }
+    let r = &assistant::get().recall;
+    let id = r.add_scheduled(&first, &text, &kind, rule);
+    assistant::reminders_changed(&app);
+    r.reminder(id).ok_or_else(|| "Could not save reminder".into())
+}
+
+/// Pause or resume a repeating reminder or alarm.
+#[tauri::command]
+fn reminder_pause(app: AppHandle, id: i64, paused: bool) -> bool {
+    let ok = assistant::get().recall.set_reminder_paused(id, paused, &chrono::Local::now().naive_local());
+    assistant::reminders_changed(&app);
+    ok
+}
+
+/// Play the alarm pattern once at the volume on screen.
+#[tauri::command]
+fn alarm_preview(volume: f32) {
+    sounds::alarm_start(volume, false);
+}
+
+/// Cut the preview short (the page's Stop).
+#[tauri::command]
+fn alarm_preview_stop() {
+    sounds::alarm_stop();
+}
+
+// ---------- notes ----------
+
+#[tauri::command(async)]
+fn notes_list(query: String) -> Vec<recall::NoteHit> {
+    assistant::get().recall.notes(&query, 500)
+}
+
+#[tauri::command(async)]
+fn note_get(id: i64) -> Option<recall::Note> {
+    assistant::get().recall.note(id)
+}
+
+#[tauri::command]
+fn note_add(title: String, body: String) -> Option<recall::Note> {
+    let r = &assistant::get().recall;
+    r.note(r.add_note(&title, &body, "note", ""))
+}
+
+#[tauri::command]
+fn note_save(id: i64, title: String, body: String) -> Option<recall::Note> {
+    let r = &assistant::get().recall;
+    r.update_note(id, Some(&title), Some(&body)).then(|| r.note(id)).flatten()
+}
+
+#[tauri::command]
+fn note_pin(id: i64, pinned: bool) -> bool {
+    assistant::get().recall.set_note_pinned(id, pinned)
+}
+
+#[tauri::command]
+fn note_delete(id: i64) -> bool {
+    assistant::get().recall.delete_note(id)
+}
+
+// ---------- calendar ----------
+
+fn calendar_provider(provider: &str) -> Result<calendar::Provider, String> {
+    calendar::Provider::from(provider).ok_or_else(|| "Choose Google, Microsoft, or On this PC".to_string())
+}
+
+#[tauri::command]
+fn calendar_status(state: S) -> calendar::Status {
+    calendar::status(&state.settings().calendar)
+}
+
+/// Browser sign-in; resolves with the account's address once the sign-in is kept.
+#[tauri::command]
+async fn calendar_sign_in(state: S<'_>, provider: String) -> Result<String, String> {
+    let p = calendar_provider(&provider)?;
+    calendar::sign_in(p, &state.settings().calendar).await
+}
+
+#[tauri::command]
+fn calendar_sign_out(provider: String) -> Result<(), String> {
+    calendar::sign_out(calendar_provider(&provider)?);
+    Ok(())
+}
+
+/// A Google client secret typed under Advanced; kept encrypted, never in settings.json.
+#[tauri::command]
+fn calendar_set_google_secret(secret: String) -> Result<(), String> {
+    calendar::set_google_secret(&secret)
+}
+
+#[tauri::command]
+async fn calendar_calendars(state: S<'_>, provider: String) -> Result<Vec<calendar::CalendarInfo>, String> {
+    let p = calendar_provider(&provider)?;
+    calendar::calendars(p, &state.settings().calendar).await
+}
+
+#[tauri::command]
+async fn calendar_upcoming(state: S<'_>, days: u32) -> Result<Vec<calendar::Event>, String> {
+    calendar::upcoming(&state.settings(), days).await
+}
+
+#[tauri::command]
+async fn calendar_delete_event(state: S<'_>, id: String) -> Result<(), String> {
+    calendar::delete_from_app(&state.settings(), &id).await
+}
+
+/// "Add to Windows Calendar": the event as an .ics file, opened in the app Windows uses for them.
+#[tauri::command]
+async fn calendar_export_ics(event: calendar::Event) -> Result<(), String> {
+    calendar::export(event).await
+}
+
+// ---------- tray ----------
+
+fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Vellum", true, None::<&str>)?;
+    let history = MenuItem::with_id(app, "history", "History", true, None::<&str>)?;
+    let paste = MenuItem::with_id(app, "paste_last", "Paste last dictation", true, None::<&str>)?;
+    let pause_item = CheckMenuItem::with_id(app, "pause", "Pause shortcuts", true, state.paused.load(Ordering::Relaxed), None::<&str>)?;
+    *PAUSE_ITEM.lock() = Some(pause_item.clone());
+    let quit = MenuItem::with_id(app, "quit", "Quit Vellum", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &history, &PredefinedMenuItem::separator(app)?, &paste, &pause_item, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let st = state.clone();
+    TrayIconBuilder::with_id("vellum")
+        .icon(app.default_window_icon().cloned().expect("icon"))
+        .tooltip("Vellum — hold Ctrl+Win to dictate")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(move |app, ev| match ev.id().as_ref() {
+            "open" => open_main(app, None),
+            "history" => open_main(app, Some("history")),
+            "paste_last" => {
+                if let Some(e) = st.history.last_ok() {
+                    let s = st.settings();
+                    std::thread::spawn(move || insert::insert(&e.text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard));
+                }
+            }
+            "pause" => {
+                let p = !st.paused.load(Ordering::Relaxed);
+                pause(app, &st, p);
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                open_main(tray.app_handle(), None);
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    logger::init();
+    let settings = settings::load();
+    formats::set(&settings);
+    let history = history::History::open(&settings::data_dir().join("history.db")).expect("open history database");
+    for p in history.prune(settings.history_retention_days) {
+        let _ = std::fs::remove_file(p);
+    }
+    let state = Arc::new(AppState {
+        settings: parking_lot::RwLock::new(settings.clone()),
+        audio: audio::Audio::spawn(),
+        history,
+        paused: Default::default(),
+        key: parking_lot::RwLock::new(secrets::get_key()),
+        overlay_result: Default::default(),
+    });
+    match recall::Recall::open(&settings::data_dir().join("assistant.db")) {
+        Ok(r) => {
+            // Learned facts nobody confirmed in half a year go; told and locked facts stay.
+            let gone = r.forget_stale(recall::LEARNED_KEEP_DAYS);
+            if gone > 0 {
+                log::info!("memory: let go of {gone} stale learned facts");
+            }
+            assistant::init(r)
+        }
+        Err(e) => {
+            log::error!("assistant memory unavailable ({e}); keeping it for this session only");
+            assistant::init(recall::Recall::memory());
+        }
+    }
+    let background = std::env::args().any(|a| a == "--background");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_main(app, None)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--background"])))
+        .manage(state.clone())
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::Resized(_) => memory::main_resized(window.app_handle()),
+                tauri::WindowEvent::Destroyed => memory::main_closed(),
+                _ => {}
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            key_status,
+            set_api_key,
+            key_info,
+            list_devices,
+            list_stt_models,
+            history_list,
+            history_recent,
+            history_delete,
+            history_clear,
+            history_retry,
+            get_stats,
+            copy_text,
+            capture_hotkey,
+            set_paused,
+            overlay_action,
+            overlay_hide,
+            pill_zones,
+            pill_menu,
+            pill_action,
+            pill_paste,
+            get_paused,
+            ink_ready,
+            take_intro,
+            app_info,
+            open_data_dir,
+            open_url,
+            app_icon,
+            builtin_terms,
+            eleven_status,
+            set_eleven_key,
+            eleven_voices,
+            speech_models,
+            voice_preview,
+            ask_text,
+            stop_speaking,
+            memory_list,
+            memory_add,
+            memory_update,
+            memory_delete,
+            memory_lock,
+            memory_clear,
+            reminders_list,
+            reminder_cancel,
+            reminder_add,
+            reminder_pause,
+            alarm_preview,
+            alarm_preview_stop,
+            notes_list,
+            note_get,
+            note_add,
+            note_save,
+            note_pin,
+            note_delete,
+            calendar_status,
+            calendar_sign_in,
+            calendar_sign_out,
+            calendar_set_google_secret,
+            calendar_calendars,
+            calendar_upcoming,
+            calendar_delete_event,
+            calendar_export_ics,
+            connectors_status,
+            connector_sign_in,
+            connector_set_token,
+            connector_sign_out,
+            connector_reconnect,
+            coding_projects,
+            coding_agents_list,
+            update::update_status,
+            update::update_check,
+            update::update_download,
+            update::update_apply,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            create_overlay(&handle)?;
+            memory::overlay_idle_soon(&handle);
+            build_tray(&handle, state.clone())?;
+            sounds::preload();
+            sounds::set_enabled(settings.sounds);
+            apply_bindings(&settings);
+            if settings.launch_at_login {
+                let _ = handle.autolaunch().enable();
+            }
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            pill::set_sender(tx.clone());
+            pill::set_mode(&handle, settings.idle_pill.clone());
+            pill::start(handle.clone());
+            hotkey::start(tx);
+            let st = state.clone();
+            let h2 = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                openrouter::load_reasoning_catalog().await;
+            });
+            tauri::async_runtime::spawn(assistant::run_reminders(handle.clone(), state.clone()));
+            tauri::async_runtime::spawn(calendar::run_alerts(handle.clone(), state.clone()));
+            let h3 = handle.clone();
+            mcp::on_change(move |list| {
+                let _ = h3.emit_to("main", "vellum://connectors", list);
+            });
+            mcp::want(settings.connectors.clone());
+            tauri::async_runtime::spawn(mcp::sync());
+            tauri::async_runtime::spawn(pipeline::run(h2, st, rx));
+            pipeline::position_overlay(&handle, &settings, 0);
+            // After an update the installer may restart Vellum with --background; show it anyway.
+            let updated = update::start(&handle);
+            if !background || !settings.onboarded || updated {
+                open_main(&handle, None);
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Vellum")
+        .run(|_app, event| {
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = event {
+                // Closing the main window keeps Vellum running in the tray.
+                api.prevent_exit();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pill_open_section_routes_main_window_targets() {
+        assert_eq!(pill_open_section("openVellum"), Some(None));
+        assert_eq!(pill_open_section("openSettings"), Some(Some("general")));
+        assert_eq!(pill_open_section("openPrivacy"), Some(Some("privacy")));
+        assert_eq!(pill_open_section("openHistory"), Some(Some("history")));
+        assert_eq!(pill_open_section("dictate"), None);
+        assert_eq!(pill_open_section("unknown"), None);
+    }
+}
