@@ -3,7 +3,8 @@
  *  One listener replaces the system tooltip (slow, unstyled, light-themed) with Vellum's bubble:
  *  it appears after a short hover, at once when you move from one tooltipped control to the next
  *  or reach one with the keyboard, sits above the control and flips below near the top edge.
- *  The `title` moves to `data-tip-text` so the system bubble never shows too; an icon-only control
+ *  The `title`'s text moves to `data-tip-text` (the attribute is left empty) so the system bubble
+ *  never shows too, and follows the title when it changes or is cleared; an icon-only control
  *  keeps its accessible name through `aria-label`. */
 
 const MODS = new Set(["Ctrl", "Alt", "Shift", "Win"]);
@@ -20,11 +21,47 @@ let owner: HTMLElement | null = null;
 let timer: number | undefined;
 let hiddenAt = 0;
 
+/** Writes this file made to a claimed element's `title`, still to come back through the watch. */
+const own = new WeakMap<Element, number>();
+let watch: MutationObserver | null = null;
+
+/** A claimed element's `title` changed from outside (a reactive title in the markup). A new
+ *  text is claimed again, and the tip on screen follows it; a title cleared (emptied or removed)
+ *  takes the tip with it, so it never shows what the control used to say. */
+function changed(records: MutationRecord[]) {
+  for (const r of records) {
+    const el = r.target as HTMLElement;
+    const n = own.get(el) ?? 0;
+    if (n) {
+      if (n === 1) own.delete(el);
+      else own.set(el, n - 1);
+      continue;
+    }
+    if (el.getAttribute("title")) {
+      claim(el);
+      if (el === owner) show(el);
+      continue;
+    }
+    if (!el.hasAttribute("data-tip-text")) continue;
+    el.removeAttribute("data-tip-text");
+    if (el.hasAttribute("data-tip-aria")) {
+      el.removeAttribute("aria-label");
+      el.removeAttribute("data-tip-aria");
+    }
+    if (el === owner) hide(false);
+  }
+}
+
 function claim(el: HTMLElement): string | null {
   const t = el.getAttribute("title");
   if (t) {
     el.setAttribute("data-tip-text", t);
-    el.removeAttribute("title");
+    // Emptied, not removed: an empty title still keeps the system bubble away, and a title the
+    // markup clears later (to nothing, or by removing it) is then a change the watch can see.
+    // Watched first, so this write comes back through the watch (and is let pass) like any other.
+    (watch ??= new MutationObserver(changed)).observe(el, { attributes: true, attributeFilter: ["title"] });
+    own.set(el, (own.get(el) ?? 0) + 1);
+    el.setAttribute("title", "");
     // A name tip.ts gave (marked data-tip-aria) follows the tip; one set in markup is left alone,
     // so a control that names itself stays right however its tip changes.
     if (el.hasAttribute("data-tip-aria")) el.setAttribute("aria-label", t);

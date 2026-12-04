@@ -11,13 +11,16 @@ import {
   siDropbox,
   siFigma,
   siGithub,
+  siGmail,
   siGooglecalendar,
   siGooglegemini,
+  siHostinger,
   siLinear,
   siMeta,
   siMiro,
   siNotion,
   siOpencode,
+  siProtonmail,
   siSentry,
   siStrava,
   siStripe,
@@ -112,6 +115,10 @@ const brands: Record<string, Brand> = {
   },
   // Settings → Calendar's providers.
   "google-calendar": p(siGooglecalendar),
+  // Connectors → Mail presets.
+  gmail: p(siGmail),
+  proton: p(siProtonmail),
+  hostinger: p(siHostinger),
   microsoft: {
     kind: "shapes",
     shapes: [

@@ -62,7 +62,8 @@ const settings = {
   pasteLastHotkey: hotkey("Alt", "Shift", "Z"),
   handsFreeHotkey: hotkey("Ctrl", "Win", "Space"),
   doubleTapHandsFree: true,
-  inputDevice: null,
+  // ?mic=<name>: a saved microphone; one not in list_devices reads as unplugged.
+  inputDevice: q.get("mic"),
   micWarm: "afterUse",
   sounds: true,
   maxRecordingSecs: 600,
@@ -111,12 +112,13 @@ const settings = {
   assistantAutoMemory: true,
   alarmVolume: 0.8,
   connectors: [],
+  mailAccounts: [],
   codingAgent: "claude",
   codingOpenIn: "terminal",
   calendar: { provider: "", calendarId: "", calendarName: "", eventMinutes: 60, alertMinutes: 10, googleClientId: "", microsoftClientId: "" },
 };
 
-const LISTS = new Set(["list_devices", "list_stt_models", "history_list", "memory_list", "reminders_list", "notes_list", "connectors_status", "coding_projects", "builtin_terms", "eleven_voices", "speech_models", "calendar_upcoming"]);
+const LISTS = new Set(["list_devices", "list_stt_models", "history_list", "memory_list", "reminders_list", "notes_list", "connectors_status", "mail_statuses", "coding_projects", "builtin_terms", "eleven_voices", "speech_models", "calendar_upcoming"]);
 
 // ?demo fills the window with a believable week of use (stats, history, a capped key), so pages
 // can be judged with content in them; without it every list is empty.
@@ -401,6 +403,46 @@ const P5 = {
     { id: "github", name: "GitHub", url: "https://api.githubcopilot.com/mcp/", command: "", auth: "token", enabled: true, confirmWrites: true },
     { id: "linear", name: "Linear", url: "https://mcp.linear.app/mcp", command: "", auth: "oauth", enabled: true, confirmWrites: true },
   ],
+  mailAccounts: [
+    {
+      id: "gmail",
+      name: "Gmail",
+      preset: "gmail",
+      email: "maya@gmail.com",
+      username: "",
+      imapHost: "imap.gmail.com",
+      imapPort: 993,
+      imapSecurity: "tls",
+      smtpHost: "smtp.gmail.com",
+      smtpPort: 465,
+      smtpSecurity: "tls",
+      enabled: true,
+    },
+    {
+      id: "proton",
+      name: "Proton Mail",
+      preset: "proton",
+      email: "maya@proton.me",
+      username: "",
+      imapHost: "127.0.0.1",
+      imapPort: 1143,
+      imapSecurity: "starttls",
+      smtpHost: "127.0.0.1",
+      smtpPort: 1025,
+      smtpSecurity: "starttls",
+      enabled: true,
+    },
+  ],
+  mailTools: [
+    { name: "mail_list", title: "List & search mail", readOnly: true },
+    { name: "mail_read", title: "Read message", readOnly: true },
+    { name: "mail_send", title: "Send email", readOnly: false },
+    { name: "mail_reply", title: "Reply to email", readOnly: false },
+  ],
+  mailPasswords: new Set<string>(["gmail", "proton"]),
+  mailErrors: new Map<string, string>([
+    ["proton", "Proton Mail Bridge isn't running. Open Proton Mail Bridge and make sure the ports match."],
+  ]),
   status: [
     {
       id: "notion",
@@ -515,6 +557,21 @@ const CODING_AGENTS = [
   { id: "fx", name: "fx", subtitle: "Vercel", brand: "fx", terminal: T3_ONLY("fx"), app: T3_ONLY("fx"), t3code: route(false, "", "Install fx from fx.sh and run fx login, then turn it on in T3 Code's settings.") },
   { id: "pi", name: "Pi", subtitle: "Earendil", brand: "pi", terminal: T3_ONLY("Pi"), app: T3_ONLY("Pi"), t3code: route(false, "", "Install Pi from pi.dev and run pi, then /login; then turn it on in T3 Code's settings.") },
 ];
+function mailStatusFor(a: { id: string; preset: string; email: string; imapHost: string; smtpHost: string; enabled: boolean }) {
+  const hasPassword = P5.mailPasswords.has(a.id);
+  if (!a.enabled) return { id: a.id, state: "off", message: "", hasPassword, tools: [] };
+  if (!a.email.trim() || !a.imapHost.trim() || !a.smtpHost.trim()) return { id: a.id, state: "signin", message: "Finish setup to connect", hasPassword, tools: [] };
+  if (!hasPassword) {
+    const msg = a.preset === "gmail" ? "Add an app password to connect" : a.preset === "proton" ? "Add your Bridge password to connect" : "Add a password to connect";
+    return { id: a.id, state: "signin", message: msg, hasPassword: false, tools: [] };
+  }
+  const err = P5.mailErrors.get(a.id);
+  if (err) return { id: a.id, state: "error", message: err, hasPassword: true, tools: [] };
+  return { id: a.id, state: "ready", message: "4 tools", hasPassword: true, tools: P5.mailTools };
+}
+function allMailStatuses() {
+  return (settings.mailAccounts as { id: string; preset: string; email: string; imapHost: string; smtpHost: string; enabled: boolean }[]).map(mailStatusFor);
+}
 function phase5(cmd: string): unknown {
   if (cmd === "speech_models") return P5.models;
   if (cmd === "memory_list") return P5.facts;
@@ -524,7 +581,7 @@ function phase5(cmd: string): unknown {
   if (cmd === "eleven_status") return { masked: null, fromEnv: false, account: null, error: null };
   return undefined;
 }
-if (demo) Object.assign(settings, { dictionary: P5.dictionary, snippets: P5.snippets, connectors: P5.connectors });
+if (demo) Object.assign(settings, { dictionary: P5.dictionary, snippets: P5.snippets, connectors: P5.connectors, mailAccounts: structuredClone(P5.mailAccounts) });
 
 // ---- ?demo&activity=rich|sparse|empty: Home's Activity card in three data states. rich (the
 // default) is the demo's ten weeks plus when-you-dictate hours and top apps; sparse is the
@@ -851,6 +908,48 @@ function answer(cmd: string, args: Args): unknown {
     const p5 = demo ? phase5(cmd) : undefined;
     if (p5 !== undefined) return p5;
     if (cmd === "get_settings") return structuredClone(settings);
+    if (cmd === "save_settings") {
+      if (args.settings && typeof args.settings === "object") {
+        Object.assign(settings, structuredClone(args.settings));
+        const live = new Set((settings.mailAccounts as { id: string }[]).map((a) => a.id));
+        for (const id of [...P5.mailPasswords]) if (!live.has(id)) P5.mailPasswords.delete(id);
+        for (const id of [...P5.mailErrors.keys()]) if (!live.has(id)) P5.mailErrors.delete(id);
+        void emit("vellum://mail", allMailStatuses());
+      }
+      return null;
+    }
+    if (cmd === "mail_statuses") return allMailStatuses();
+    if (cmd === "mail_save_password") {
+      const id = String(args.id ?? "");
+      const pw = String(args.password ?? "").trim();
+      if (pw) P5.mailPasswords.add(id);
+      else P5.mailPasswords.delete(id);
+      P5.mailErrors.delete(id);
+      const list = allMailStatuses();
+      void emit("vellum://mail", list);
+      return list.find((x) => x.id === id) ?? { id, state: "signin", message: "", hasPassword: false, tools: [] };
+    }
+    if (cmd === "mail_test") {
+      const id = String(args.id ?? "");
+      const acct = (settings.mailAccounts as { id: string; preset: string; email: string; imapHost: string; smtpHost: string; enabled: boolean }[]).find((a) => a.id === id);
+      if (!acct) throw new Error("Mail account not found");
+      if (acct.preset === "proton" && !P5.mailPasswords.has(id)) {
+        // missing password stays signin
+      } else if (P5.mailPasswords.has(id)) {
+        P5.mailErrors.delete(id);
+      }
+      const list = allMailStatuses();
+      void emit("vellum://mail", list);
+      return list.find((x) => x.id === id);
+    }
+    if (cmd === "mail_sign_out") {
+      const id = String(args.id ?? "");
+      P5.mailPasswords.delete(id);
+      P5.mailErrors.delete(id);
+      const list = allMailStatuses();
+      void emit("vellum://mail", list);
+      return list.find((x) => x.id === id);
+    }
     // Detection is about this PC, not about a week of use, so it answers with or without ?demo.
     if (cmd === "coding_agents_list") return CODING_AGENTS;
     if (cmd === "key_status") return { masked: "sk-or-v1-…a9f2", fromEnv: false };

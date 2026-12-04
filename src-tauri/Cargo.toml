@@ -1,6 +1,6 @@
 [package]
 name = "vellum"
-version = "0.2.0"
+version = "0.3.0"
 description = "Vellum: fast, private-by-default voice dictation for Windows 11"
 edition = "2021"
 rust-version = "1.85"
@@ -23,7 +23,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "gzip"] }
 cpal = "0.15"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -44,6 +44,16 @@ rmcp = { version = "3.12", default-features = false, features = ["client", "tran
 reqwest13 = { package = "reqwest", version = "0.13", default-features = false }
 async-trait = "0.1"
 url = "2"
+# Built-in Mail connector (IMAP read + SMTP send), reusing reqwest's rustls stack.
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots", "rustls-native-certs"] }
+mail-parser = { version = "1", default-features = false }
+futures-util = { version = "0.3", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "1"
+rustls-native-certs = "0.8"
 # The same WebView2 bindings Tauri links, for runtime memory controls.
 webview2-com = "0.39"
 windows-core = "0.62"
@@ -101,6 +111,7 @@ features = [
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
 
 [features]
 # A second copy of Vellum that can run beside the installed one: its own identifier, data folder

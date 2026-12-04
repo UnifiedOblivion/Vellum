@@ -6,6 +6,8 @@
   import Icon from "../components/Icon.svelte";
   import PageActions from "../components/PageActions.svelte";
   import { removed } from "../lib/undo";
+  import { plate } from "../lib/plate";
+  import { row } from "../lib/drawer";
 
   const s = $derived(store.settings!);
   /** The style open in the editor: "default", or an app style's id. */
@@ -78,7 +80,7 @@
 <div class="split">
   <!-- The styles, master: one flat list in the rail's own language. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <nav class="list" aria-label="Styles" bind:this={listEl} onkeydown={listKey}>
+  <nav class="list" aria-label="Styles" bind:this={listEl} onkeydown={listKey} use:plate={{ selector: ".st.on", key: `${open}|${s.appStyles.map((x) => x.id).join()}` }}>
     <div class="st" class:on={open === "default"}>
       <button class="pick" aria-current={open === "default" ? "true" : undefined} onclick={() => (open = "default")}>
         <span class="st-name">Default</span>
@@ -91,7 +93,7 @@
       {#if s.appStyles.length}<span class="n num">{s.appStyles.length}</span>{/if}
     </div>
     {#each s.appStyles as st (st.id)}
-      <div class="st" class:on={open === st.id} class:disabled={!st.enabled}>
+      <div class="st" class:on={open === st.id} class:disabled={!st.enabled} transition:row>
         <button class="pick" aria-current={open === st.id ? "true" : undefined} onclick={() => (open = st.id)} title={st.processes.length ? st.processes.join(", ") : undefined}>
           <span class="st-name">{st.name || "Untitled style"}</span>
           <span class="st-sub">{apps(st)}<span class="dot" aria-hidden="true">·</span>{st.enabled ? levelName[st.cleanup.level] : "Off"}</span>
@@ -207,8 +209,15 @@
   .st:hover {
     background: var(--rail-row-hover);
   }
-  .st.on {
-    background: var(--rail-row-selected);
+  /* The chosen style's fill is the plate behind it (lib/plate.ts), which slides between rows. */
+  .st.on,
+  .st.on:hover {
+    background: transparent;
+  }
+  @media (forced-colors: active) {
+    .st.on {
+      outline: 1px solid Highlight;
+    }
   }
   .pick {
     appearance: none;
@@ -281,6 +290,18 @@
   /* ---------- the detail ---------- */
   .detail {
     min-width: 0;
+  }
+  /* A style arrives the way a page does (a 140ms fade and a 3px rise, once) as the plate in the
+     list reaches it, so choosing a style reads as one move from the list to its editor. */
+  .detail-head,
+  .detail > :global(.editor) {
+    animation: style-in 140ms var(--ease-out) backwards;
+  }
+  @keyframes style-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
   }
   .detail-head {
     display: flex;

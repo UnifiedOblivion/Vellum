@@ -5,13 +5,11 @@
 
 <script lang="ts">
   import { onMount } from "svelte";
-  import { slide } from "svelte/transition";
-  import { cubicOut } from "svelte/easing";
+  import { drawer, row } from "../lib/drawer";
   import { api, on, type Connector, type ConnectorStatus, type Settings } from "../lib/api";
   import { store } from "../lib/store.svelte";
   import { gallery, slug, type GalleryItem } from "../lib/connectors";
   import type { IconName } from "../lib/icons";
-  import { isCalm } from "../lib/motion";
   import Switch from "../components/Switch.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Icon from "../components/Icon.svelte";
@@ -22,6 +20,7 @@
   import BrandTile from "../components/BrandTile.svelte";
   import PageActions from "../components/PageActions.svelte";
   import CalendarSection from "../components/CalendarSection.svelte";
+  import MailSection from "../components/MailSection.svelte";
   import { toast } from "../lib/toast.svelte";
 
   let { section = null, at = 0 }: { section?: string | null; at?: number } = $props();
@@ -221,7 +220,6 @@
     return items;
   }
   const actionFor = (g: GalleryItem) => (g.auth === "oauth" ? "Connect" : g.auth === "token" ? "Add token" : "Add");
-  const drawer = () => ({ duration: isCalm() ? 0 : 220, easing: cubicOut });
 </script>
 
 <!-- The top bar: the gallery's filter and the way to add a server that isn't in it. -->
@@ -244,10 +242,13 @@
     <CalendarSection />
   </div>
 {:else}
+<div class="view">
 <p class="lede page-lede">
-  Give the assistant access to external services. Sign in once; write actions ask for confirmation by default.
-  {#if !s.connectors.length}Connect a service below, then use Ask: <q>add milk to my Todoist</q> or <q>what's in my Linear inbox</q>.{/if}
+  Give the assistant access to email and external services. Sign in once; sending mail and write actions ask for confirmation first.
+  {#if !s.connectors.length && !s.mailAccounts?.length}Connect a mailbox or service below, then use Ask: <q>check my unread Gmail</q> or <q>add milk to my Todoist</q>.{/if}
 </p>
+
+<MailSection {query} />
 
 {#if s.connectors.length}
   <section class="block" aria-labelledby="conn-h">
@@ -257,7 +258,7 @@
         {@const st = statuses[c.id]}
         {@const g = item(c.id)}
         {@const state = busy.has(c.id) ? "connecting" : stateOf(c)}
-        <li class="conn" class:expanded={open === c.id}>
+        <li class="conn" class:expanded={open === c.id} transition:row>
           <div class="conn-row">
             <button class="ident" onclick={() => (open = open === c.id ? null : c.id)} aria-expanded={open === c.id} aria-controls="conn-{c.id}">
               <BrandTile id={c.id} name={c.name} custom={customKind(c)} size={36} />
@@ -285,7 +286,7 @@
 
           {#if open === c.id}
             <!-- The drawer: a recessed well under the row, its content on the name's column. -->
-            <div class="detail" id="conn-{c.id}" transition:slide={drawer()}>
+            <div class="detail" id="conn-{c.id}" transition:drawer>
               <div class="detail-in">
                 {#if tokenFor === c.id}
                   <form class="token" onsubmit={(e) => saveToken(c, e)}>
@@ -352,6 +353,7 @@
     </div>
   </div>
 </section>
+</div>
 {/if}
 
 <Modal bind:open={custom} title="Add custom server">
@@ -404,11 +406,20 @@
     width: 220px;
     min-width: 130px;
   }
-  /* A narrow window keeps the button's glyph and drops its words, so the views still fit. */
+  /* Under 1200px (the default window is 1120) the button keeps its glyph and drops its words, so
+     the filter keeps room for its whole placeholder; a narrower window shortens the filter too. */
   @media (max-width: 1099px) {
     .tb-filter {
+      flex-basis: 150px;
       width: 150px;
     }
+  }
+  @media (min-width: 1100px) and (max-width: 1199px) {
+    .tb-filter {
+      flex-basis: 196px;
+    }
+  }
+  @media (max-width: 1199px) {
     .custom-btn {
       width: 28px;
       padding: 0;
@@ -425,6 +436,17 @@
   .cal-view {
     max-width: 740px;
     margin: 0 auto;
+  }
+  /* A view arrives the way a page does, as the Assistant's views do: a 140ms fade and a 3px rise. */
+  .cal-view,
+  .view {
+    animation: view-in 140ms var(--ease-out) backwards;
+  }
+  @keyframes view-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
   }
 
   .block + .block {
@@ -538,9 +560,10 @@
     display: inline-grid;
     place-items: center;
     flex: none;
-    color: var(--text-4);
+    /* text-3 at rest: the name opens a drawer, and the chevron is how you know. */
+    color: var(--text-3);
     transition:
-      transform var(--dur-panel) var(--ease-out),
+      transform var(--dur-std) var(--ease-snap),
       color var(--dur-fast) var(--ease-std);
   }
   .ident:hover .chev {

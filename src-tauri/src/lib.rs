@@ -16,6 +16,7 @@ mod hotkey;
 mod ink;
 mod insert;
 mod logger;
+mod mail;
 mod mcp;
 mod memory;
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod pill;
 mod pipeline;
 mod recall;
 mod research;
+#[cfg(test)]
+mod stt_bench;
 mod sandbox;
 mod schedule;
 mod screen;
@@ -199,15 +202,29 @@ fn get_settings(state: S) -> Settings {
     state.settings()
 }
 
+/// Saves from the main window and the pill, one at a time and each against the settings the one
+/// before it left: as an async command a save no longer queues on the UI thread behind the others.
+static SAVE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Async, with the file write and the start-with-Windows registry entry on a blocking thread: as
+/// a plain command they ran on the UI thread, which also draws the pill.
 #[tauri::command]
-fn save_settings(app: AppHandle, state: S, settings: Settings) -> Result<(), String> {
+async fn save_settings(app: AppHandle, state: S<'_>, settings: Settings) -> Result<(), String> {
+    let _turn = SAVE_TURN.lock().await;
     let prev = state.settings();
-    settings::save(&settings).map_err(|e| e.to_string())?;
+    let login = (prev.launch_at_login != settings.launch_at_login && sandbox::system()).then_some(settings.launch_at_login);
+    let (h, to_disk) = (app.clone(), settings.clone());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        settings::save(&to_disk).map_err(|e| e.to_string())?;
+        if let Some(on) = login {
+            let al = h.autolaunch();
+            let _ = if on { al.enable() } else { al.disable() };
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     apply_bindings(&settings);
-    if prev.launch_at_login != settings.launch_at_login && sandbox::system() {
-        let al = app.autolaunch();
-        let _ = if settings.launch_at_login { al.enable() } else { al.disable() };
-    }
     if prev.input_device != settings.input_device {
         state.audio.cool();
     }
@@ -228,10 +245,34 @@ fn save_settings(app: AppHandle, state: S, settings: Settings) -> Result<(), Str
             mcp::sync().await;
         });
     }
+    if prev.mail_accounts != settings.mail_accounts {
+        let removed: Vec<String> = prev
+            .mail_accounts
+            .iter()
+            .filter(|p| !settings.mail_accounts.iter().any(|a| a.id == p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        // A new account whose id an earlier one used (settings reset, an older build saving over
+        // them) must not inherit that account's stored password. Connectors saves a new account
+        // before its password, so nothing of the new account's is dropped here.
+        let added: Vec<String> = settings
+            .mail_accounts
+            .iter()
+            .filter(|a| !prev.mail_accounts.iter().any(|p| p.id == a.id))
+            .map(|a| a.id.clone())
+            .collect();
+        let gone: Vec<String> = removed.into_iter().chain(added).collect();
+        mail::sync_accounts(&settings.mail_accounts, &gone);
+    }
     formats::set(&settings);
     let idle_pill = settings.idle_pill.clone();
     let calendar_moved = prev.calendar != settings.calendar;
     let overlay_moved = prev.overlay_position != settings.overlay_position;
+    if prev.dictate_hotkey != settings.dictate_hotkey {
+        if let Some(tray) = app.tray_by_id("vellum") {
+            let _ = tray.set_tooltip(Some(tray_tooltip(&settings.dictate_hotkey.keys)));
+        }
+    }
     *state.settings.write() = settings;
     if mic_warm_moved {
         pipeline::mic_setting_changed();
@@ -246,7 +287,7 @@ fn save_settings(app: AppHandle, state: S, settings: Settings) -> Result<(), Str
     let now = state.settings();
     if overlay_moved {
         // The resting pill shows all day: move it to the new edge now, on the monitor it is on,
-        // instead of at the next recording. Off this (UI) thread, as the pipeline places it.
+        // instead of at the next recording. In its own task, as the pipeline places it.
         let (h, s) = (app.clone(), now.clone());
         tauri::async_runtime::spawn(async move {
             let hwnd = h.get_webview_window("overlay").and_then(|w| hwnd_of(&w)).map_or(0, |w| w.0 as isize);
@@ -313,10 +354,11 @@ fn history_counts(state: S, query: String) -> history::Counts {
     state.history.counts(&query, &pending::WAITING.ids(pending::Kind::History))
 }
 
-/// The pill's lists: recent dictations (`asks` false) or recent assistant answers.
+/// The pill's lists: recent dictations (`asks` false) or recent assistant answers. Like the
+/// counts, they leave out entries whose delete is waiting on its Undo.
 #[tauri::command(async)]
 fn history_recent(state: S, asks: bool, limit: i64) -> Vec<history::Entry> {
-    state.history.recent(asks, limit.clamp(1, 100))
+    state.history.recent(asks, limit.clamp(1, 100), &pending::WAITING.ids(pending::Kind::History))
 }
 
 /// Delete an entry. With `created`, only the entry made then: the delete that waited on its Undo.
@@ -335,15 +377,24 @@ fn history_delete(app: AppHandle, state: S, id: i64, created: Option<String>) {
 
 /// A delete was shown with its Undo. The row goes when the page says so, or on the way out.
 #[tauri::command]
-fn delete_pending(kind: pending::Kind, id: i64, created: String) {
+fn delete_pending(app: AppHandle, kind: pending::Kind, id: i64, created: String) {
     pending::WAITING.add(pending::Waiting { kind, id, created });
+    // An Answers panel open on the pill drops the row now, as History did.
+    if kind == pending::Kind::History {
+        let _ = app.emit_to("overlay", "vellum://answers", ());
+    }
 }
 
 /// Undo: that delete is off. False when it was not waiting any more: a way out has carried it
 /// out, and the page must not put the row back.
 #[tauri::command]
-fn delete_pending_drop(kind: pending::Kind, id: i64) -> bool {
-    pending::WAITING.drop_one(kind, id)
+fn delete_pending_drop(app: AppHandle, kind: pending::Kind, id: i64) -> bool {
+    let was = pending::WAITING.drop_one(kind, id);
+    // And puts it back on Undo.
+    if was && kind == pending::Kind::History {
+        let _ = app.emit_to("overlay", "vellum://answers", ());
+    }
+    was
 }
 
 /// Carry out the deletes still waiting on their Undo (`pending.rs`). Every way out of the main
@@ -364,12 +415,20 @@ pub(crate) fn commit_pending(app: &AppHandle) {
     }
 }
 
+/// Async, with the delete, the VACUUM that rewrites the whole file and the recordings' removal on
+/// a blocking thread: as a plain command they held the UI thread for as long as they took.
 #[tauri::command]
-fn history_clear(app: AppHandle, state: S) {
+async fn history_clear(app: AppHandle, state: S<'_>) -> Result<(), String> {
     pending::WAITING.drop_kind(pending::Kind::History);
-    state.history.clear();
-    let _ = std::fs::remove_dir_all(settings::data_dir().join("recordings"));
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        st.history.clear();
+        let _ = std::fs::remove_dir_all(settings::data_dir().join("recordings"));
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let _ = app.emit_to("overlay", "vellum://answers", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -377,9 +436,10 @@ async fn history_retry(state: S<'_>, id: i64) -> Result<history::Entry, String> 
     pipeline::retry(&state, id).await
 }
 
+/// Home's figures, without the entries whose delete is waiting on its Undo.
 #[tauri::command(async)]
 fn get_stats(state: S) -> history::Stats {
-    state.history.stats()
+    state.history.stats(&pending::WAITING.ids(pending::Kind::History))
 }
 
 #[tauri::command]
@@ -463,6 +523,7 @@ async fn overlay_action(app: AppHandle, state: S<'_>, action: String) -> Result<
         "openHistory" => open_main(&app, Some("history")),
         "openAudio" => open_main(&app, Some("audio")),
         "openCalendar" => open_main(&app, Some("calendar")),
+        "openConnectors" => open_main(&app, Some("connectors")),
         // A research result's "Open report": the Notes page with that note open.
         a if a.starts_with("openNote:") => match a["openNote:".len()..].parse::<i64>() {
             Ok(id) => open_main(&app, Some(&format!("notes:{id}"))),
@@ -508,7 +569,11 @@ fn pill_paste(app: AppHandle, state: S, text: String, copy: bool) {
     }
     pill::set_menu(&app, false);
     let s = state.settings();
-    std::thread::spawn(move || insert::insert(&text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard));
+    std::thread::spawn(move || {
+        // Left on the clipboard (an app run as administrator, keys still held): say so on the pill.
+        let o = insert::insert(&text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard);
+        pipeline::report_unpasted(&app, &o);
+    });
 }
 
 #[tauri::command]
@@ -670,7 +735,33 @@ async fn ask_text(app: AppHandle, state: S<'_>, question: String) -> Result<Stri
     pipeline::position_overlay(&app, &state.settings(), ctx.hwnd);
     assistant::interrupt();
     let st = state.inner().clone();
-    let r = assistant::turn(&app, &st, &key, assistant::TurnInput { question, selection: None, ctx: ctx.clone(), circles: None, duration_ms: 0 }).await.map_err(|e| e.to_string())?;
+    let t0 = std::time::Instant::now();
+    let r = assistant::turn(&app, &st, &key, assistant::TurnInput { question: question.clone(), selection: None, ctx: ctx.clone(), circles: None, duration_ms: 0 })
+        .await
+        .map_err(|e| e.to_string())?;
+    if r.replaced {
+        // A newer question owns the card, History's next entry and Copy/Insert.
+        return Ok(r.text);
+    }
+    // Saved like a spoken Ask (pipeline::process), so typed questions and Confirm/Cancel replies
+    // reach History and the pill's Answers too.
+    if state.settings().history_enabled && !r.text.trim().is_empty() {
+        state.history.insert(&history::Entry {
+            mode: "ask".into(),
+            raw: question,
+            text: r.text.clone(),
+            app: ctx.app_name.clone(),
+            process: ctx.process.clone(),
+            style: "Assistant".into(),
+            words: history::word_count(&r.text),
+            llm_ms: r.llm_ms as i64,
+            total_ms: t0.elapsed().as_millis() as i64,
+            status: "ok".into(),
+            cost: r.cost,
+            ..Default::default()
+        });
+        let _ = app.emit_to("overlay", "vellum://answers", ());
+    }
     *state.overlay_result.lock() = Some((r.text.clone(), ctx));
     Ok(r.text)
 }
@@ -714,6 +805,37 @@ async fn connector_reconnect(state: S<'_>, id: String) -> Result<mcp::Status, St
     let c = connector(&state, &id)?;
     mcp::disconnect(&id).await;
     Ok(mcp::connect(&c).await)
+}
+
+// ---------- mail ----------
+
+fn mail_account(state: &S<'_>, id: &str) -> Result<(Vec<settings::MailAccount>, settings::MailAccount), String> {
+    let all = state.settings().mail_accounts;
+    let acct = all.iter().find(|a| a.id == id).cloned().ok_or_else(|| "Mail account not found".to_string())?;
+    Ok((all, acct))
+}
+
+#[tauri::command]
+fn mail_statuses(state: S) -> Vec<mail::MailStatus> {
+    mail::statuses(&state.settings().mail_accounts)
+}
+
+#[tauri::command]
+fn mail_save_password(state: S, id: String, password: String) -> Result<mail::MailStatus, String> {
+    let (all, acct) = mail_account(&state, &id)?;
+    mail::save_password(&all, &acct, &password)
+}
+
+#[tauri::command]
+async fn mail_test(state: S<'_>, id: String) -> Result<mail::MailStatus, String> {
+    let (all, acct) = mail_account(&state, &id)?;
+    Ok(mail::test_connection(&all, &acct).await)
+}
+
+#[tauri::command]
+fn mail_sign_out(state: S, id: String) -> Result<mail::MailStatus, String> {
+    let (all, acct) = mail_account(&state, &id)?;
+    Ok(mail::sign_out(&all, &acct))
 }
 
 #[tauri::command]
@@ -907,6 +1029,17 @@ async fn calendar_export_ics(event: calendar::Event) -> Result<(), String> {
 
 // ---------- tray ----------
 
+/// The tray's hover text, naming the dictation shortcut as the Shortcuts page writes it.
+fn tray_tooltip(dictate_keys: &[String]) -> String {
+    if sandbox::ON {
+        "Vellum sandbox — a development copy".into()
+    } else if dictate_keys.is_empty() {
+        "Vellum".into()
+    } else {
+        format!("Vellum — hold {} to dictate", dictate_keys.join("+"))
+    }
+}
+
 fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Vellum", true, None::<&str>)?;
     let history = MenuItem::with_id(app, "history", "History", true, None::<&str>)?;
@@ -918,7 +1051,7 @@ fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
     let st = state.clone();
     TrayIconBuilder::with_id("vellum")
         .icon(app.default_window_icon().cloned().expect("icon"))
-        .tooltip(if sandbox::ON { "Vellum sandbox — a development copy" } else { "Vellum — hold Ctrl+Win to dictate" })
+        .tooltip(tray_tooltip(&state.settings().dictate_hotkey.keys))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
@@ -927,7 +1060,14 @@ fn build_tray(app: &AppHandle, state: Arc<AppState>) -> tauri::Result<()> {
             "paste_last" => {
                 if let Some(e) = st.history.last_ok() {
                     let s = st.settings();
-                    std::thread::spawn(move || insert::insert(&e.text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard));
+                    let app = app.clone();
+                    std::thread::spawn(move || {
+                        // The closing menu is still giving focus back to the app the user was in;
+                        // a paste sent at once can arrive before that app has it.
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        let o = insert::insert(&e.text, s.insert_method == settings::InsertMethod::Paste, s.restore_clipboard);
+                        pipeline::report_unpasted(&app, &o);
+                    });
                 }
             }
             "pause" => {
@@ -1081,6 +1221,10 @@ pub fn run() {
             connector_set_token,
             connector_sign_out,
             connector_reconnect,
+            mail_statuses,
+            mail_save_password,
+            mail_test,
+            mail_sign_out,
             coding_projects,
             coding_agents_list,
             update::update_status,
@@ -1106,14 +1250,16 @@ pub fn run() {
             hotkey::start(tx);
             let st = state.clone();
             let h2 = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                openrouter::load_reasoning_catalog().await;
-            });
+            tauri::async_runtime::spawn(openrouter::keep_reasoning_catalog());
             tauri::async_runtime::spawn(assistant::run_reminders(handle.clone(), state.clone()));
             tauri::async_runtime::spawn(calendar::run_alerts(handle.clone(), state.clone()));
             let h3 = handle.clone();
             mcp::on_change(move |list| {
                 let _ = h3.emit_to("main", "vellum://connectors", list);
+            });
+            let h4 = handle.clone();
+            mail::on_change(move |list| {
+                let _ = h4.emit_to("main", "vellum://mail", list);
             });
             mcp::want(settings.connectors.clone());
             tauri::async_runtime::spawn(mcp::sync());
@@ -1150,5 +1296,16 @@ mod tests {
         assert_eq!(pill_open_section("openHistory"), Some(Some("history")));
         assert_eq!(pill_open_section("dictate"), None);
         assert_eq!(pill_open_section("unknown"), None);
+    }
+
+    #[test]
+    fn tray_tooltip_names_the_saved_dictation_shortcut() {
+        if sandbox::ON {
+            return;
+        }
+        let keys = |k: &[&str]| k.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(tray_tooltip(&keys(&["Ctrl", "Win"])), "Vellum — hold Ctrl+Win to dictate");
+        assert_eq!(tray_tooltip(&keys(&["Alt", "F9"])), "Vellum — hold Alt+F9 to dictate");
+        assert_eq!(tray_tooltip(&[]), "Vellum");
     }
 }

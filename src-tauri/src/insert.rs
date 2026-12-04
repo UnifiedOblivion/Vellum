@@ -2,10 +2,13 @@
 
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 const CF_UNICODETEXT: u32 = 13;
 /// Formats that are GDI handles, not HGLOBAL memory, and cannot be copied byte-wise.
@@ -37,35 +40,37 @@ pub struct ClipboardSnapshot {
     items: Vec<(u32, Vec<u8>)>,
 }
 
-pub fn snapshot_clipboard() -> ClipboardSnapshot {
+/// None when the clipboard could not be opened (RDP, Excel or a clipboard manager holding it).
+/// That is not the same as an empty clipboard: restoring it would empty the clipboard and lose
+/// the dictation too, so callers skip the restore and leave the dictation there instead.
+pub fn snapshot_clipboard() -> Option<ClipboardSnapshot> {
+    let _g = ClipboardGuard::open()?;
     let mut items = Vec::new();
-    if let Some(_g) = ClipboardGuard::open() {
-        let mut fmt = 0u32;
-        loop {
-            fmt = unsafe { EnumClipboardFormats(fmt) };
-            if fmt == 0 {
-                break;
-            }
-            if NON_MEMORY_FORMATS.contains(&fmt) {
+    let mut fmt = 0u32;
+    loop {
+        fmt = unsafe { EnumClipboardFormats(fmt) };
+        if fmt == 0 {
+            break;
+        }
+        if NON_MEMORY_FORMATS.contains(&fmt) {
+            continue;
+        }
+        unsafe {
+            let Ok(h) = GetClipboardData(fmt) else { continue };
+            let hg = HGLOBAL(h.0);
+            let size = GlobalSize(hg);
+            if size == 0 || size > 64 * 1024 * 1024 {
                 continue;
             }
-            unsafe {
-                let Ok(h) = GetClipboardData(fmt) else { continue };
-                let hg = HGLOBAL(h.0);
-                let size = GlobalSize(hg);
-                if size == 0 || size > 64 * 1024 * 1024 {
-                    continue;
-                }
-                let p = GlobalLock(hg) as *const u8;
-                if p.is_null() {
-                    continue;
-                }
-                items.push((fmt, std::slice::from_raw_parts(p, size).to_vec()));
-                let _ = GlobalUnlock(hg);
+            let p = GlobalLock(hg) as *const u8;
+            if p.is_null() {
+                continue;
             }
+            items.push((fmt, std::slice::from_raw_parts(p, size).to_vec()));
+            let _ = GlobalUnlock(hg);
         }
     }
-    ClipboardSnapshot { items }
+    Some(ClipboardSnapshot { items })
 }
 
 unsafe fn put_bytes(fmt: u32, bytes: &[u8]) -> bool {
@@ -158,6 +163,66 @@ fn unicode_input(unit: u16, up: bool) -> INPUT {
     }
 }
 
+/// Whether a process's token is elevated (run as administrator); None when it can't be read.
+/// A same-account elevated process can be read with these rights from an unelevated one.
+unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut token = HANDLE::default();
+    OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+    let mut e = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    let ok = GetTokenInformation(token, TokenElevation, Some(&mut e as *mut _ as *mut std::ffi::c_void), size, &mut len).is_ok();
+    let _ = CloseHandle(token);
+    ok.then_some(e.TokenIsElevated != 0)
+}
+
+/// Vellum's own elevation never changes while it runs.
+static SELF_ELEVATED: once_cell::sync::Lazy<Option<bool>> = once_cell::sync::Lazy::new(|| unsafe { token_elevated(GetCurrentProcess()) });
+
+/// Whether the foreground window's process is elevated; None when that can't be told.
+fn foreground_elevated() -> Option<bool> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let elevated = match OpenProcessToken(h, TOKEN_QUERY, &mut token) {
+            Ok(()) => {
+                let _ = CloseHandle(token);
+                token_elevated(h)
+            }
+            // An elevated token's access list usually lets in only Administrators and SYSTEM,
+            // which an unelevated caller's token holds deny-only: the process opened but its
+            // token didn't, which is how an elevated app looks from here.
+            Err(e) if e.code() == windows::Win32::Foundation::E_ACCESSDENIED => Some(true),
+            Err(_) => None,
+        };
+        let _ = CloseHandle(h);
+        elevated
+    }
+}
+
+/// Windows (UIPI) silently drops synthetic keys an unelevated app sends to an elevated one, and
+/// SendInput still reports success. Only a known yes on both sides counts, so an unreadable
+/// token keeps the usual paste.
+fn uipi_blocks(own_elevated: Option<bool>, target_elevated: Option<bool>) -> bool {
+    own_elevated == Some(false) && target_elevated == Some(true)
+}
+
+/// Whether keys sent now would be dropped before reaching the foreground app.
+fn foreground_blocks_keys() -> bool {
+    let own = *SELF_ELEVATED;
+    // An elevated Vellum reaches every app, so the target's token is only read when it matters.
+    uipi_blocks(own, if own == Some(false) { foreground_elevated() } else { None })
+}
+
 fn send(inputs: &[INPUT]) {
     if !crate::sandbox::keys() {
         return;
@@ -231,10 +296,20 @@ pub fn send_ctrl(key: VIRTUAL_KEY) {
     send(&[key_input(VK_CONTROL, false), key_input(key, false), key_input(key, true), key_input(VK_CONTROL, true)]);
 }
 
+/// One line break per `\r\n`, `\n` or lone `\r`, as `\n`: typing the `\r` of a `\r\n` as its own
+/// key would give two line breaks.
+fn unify_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text.into()
+    }
+}
+
 /// Type text as Unicode keystrokes. Newlines become Shift+Enter so chat apps do not send early.
 pub fn type_text(text: &str) {
     let mut batch: Vec<INPUT> = Vec::with_capacity(64);
-    for ch in text.chars() {
+    for ch in unify_newlines(text).chars() {
         if ch == '\n' {
             batch.extend([key_input(VK_SHIFT, false), key_input(VK_RETURN, false), key_input(VK_RETURN, true), key_input(VK_SHIFT, true)]);
             continue;
@@ -256,8 +331,25 @@ pub fn type_text(text: &str) {
 }
 
 pub struct PasteOutcome {
-    /// "paste", "type", or "clipboard" (keys stayed held, so the text was left on the clipboard).
+    /// "paste", "type", or "clipboard" (the text was left on the clipboard for the user to paste).
     pub method: &'static str,
+    /// For "clipboard": why, in words for the user.
+    pub note: &'static str,
+}
+
+/// Keys stayed held, so synthetic keys would have combined with them.
+pub const NOTE_KEYS_HELD: &str = "Keys were still held, so Vellum could not paste. The text is on your clipboard.";
+/// The foreground app runs elevated and Vellum does not, so Windows would drop the keys.
+pub const NOTE_ELEVATED: &str = "This app runs as administrator: press Ctrl+V";
+
+impl PasteOutcome {
+    fn sent(method: &'static str) -> Self {
+        Self { method, note: "" }
+    }
+
+    fn on_clipboard(note: &'static str) -> Self {
+        Self { method: "clipboard", note }
+    }
 }
 
 /// Every clipboard operation runs on one worker thread, one at a time, and a paste's restore
@@ -332,7 +424,7 @@ fn pop_capture() -> Option<CaptureJob> {
 pub fn insert(text: &str, paste: bool, restore: bool) -> PasteOutcome {
     if !crate::sandbox::keys() {
         // A sandbox build never types into the user's other apps.
-        return PasteOutcome { method: "none" };
+        return PasteOutcome::sent("none");
     }
     wait_to_paste();
     let (rtx, rrx) = std::sync::mpsc::channel();
@@ -341,7 +433,7 @@ pub fn insert(text: &str, paste: bool, restore: bool) -> PasteOutcome {
         lock.lock().unwrap_or_else(|e| e.into_inner()).inserts.push_back(InsertJob { text: text.to_string(), paste, restore, reply: rtx });
         cv.notify_one();
     }
-    rrx.recv().unwrap_or(PasteOutcome { method: "none" })
+    rrx.recv().unwrap_or(PasteOutcome::sent("none"))
 }
 
 /// Copy the current selection via Ctrl+C without disturbing the user's clipboard.
@@ -376,26 +468,34 @@ fn do_insert(text: &str, paste: bool, restore: bool) -> (PasteOutcome, Option<(C
         // Synthetic keys now would combine with the held ones (Win+V, Ctrl+Alt+V...). Leave the
         // text on the clipboard instead, unrestored, and let the caller tell the user.
         set_clipboard_text(text, false);
-        return (PasteOutcome { method: "clipboard" }, None);
+        return (PasteOutcome::on_clipboard(NOTE_KEYS_HELD), None);
+    }
+    if foreground_blocks_keys() {
+        // Typed or pasted, the keys would be dropped and the text lost. Leave it on the
+        // clipboard, unrestored, for the user's own Ctrl+V.
+        set_clipboard_text(text, false);
+        return (PasteOutcome::on_clipboard(NOTE_ELEVATED), None);
     }
     if !paste || text.chars().count() <= 2 {
         type_text(text);
-        return (PasteOutcome { method: "type" }, None);
+        return (PasteOutcome::sent("type"), None);
     }
-    let snap = if restore { Some(snapshot_clipboard()) } else { None };
+    // An unreadable clipboard gives no snapshot, so the dictation stays on it after the paste.
+    let snap = if restore { snapshot_clipboard() } else { None };
     if !set_clipboard_text(text, true) {
         type_text(text);
-        return (PasteOutcome { method: "type" }, None);
+        return (PasteOutcome::sent("type"), None);
     }
     let seq = unsafe { GetClipboardSequenceNumber() };
     send_ctrl(VK_V);
-    (PasteOutcome { method: "paste" }, snap.map(|s| (s, seq)))
+    (PasteOutcome::sent("paste"), snap.map(|s| (s, seq)))
 }
 
 fn do_capture() -> Option<String> {
     if !wait_for_modifiers_released(Duration::from_millis(600)) {
         return None;
     }
+    // When the clipboard can't be read there is nothing to put back; the copied selection stays.
     let snap = snapshot_clipboard();
     let before = unsafe { GetClipboardSequenceNumber() };
     send_ctrl(VK_C);
@@ -418,8 +518,46 @@ fn do_capture() -> Option<String> {
         }
     }
     // Restore whenever the clipboard changed, whether or not text could be read from it.
-    if unsafe { GetClipboardSequenceNumber() } != before {
+    if let Some(snap) = snap.filter(|_| unsafe { GetClipboardSequenceNumber() } != before) {
         restore_clipboard(&snap);
     }
     text.filter(|t| !t.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crlf_pair_types_one_line_break() {
+        assert_eq!(unify_newlines("one\r\ntwo"), "one\ntwo");
+        assert_eq!(unify_newlines("a\r\n\r\nb"), "a\n\nb");
+        assert_eq!(unify_newlines("old mac\rline"), "old mac\nline");
+        assert_eq!(unify_newlines("unix\nline"), "unix\nline");
+        assert!(matches!(unify_newlines("no breaks"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn only_an_elevated_target_from_an_unelevated_vellum_is_blocked() {
+        assert!(uipi_blocks(Some(false), Some(true)));
+        assert!(!uipi_blocks(Some(false), Some(false)));
+        assert!(!uipi_blocks(Some(true), Some(true)));
+        assert!(!uipi_blocks(Some(true), None));
+        // Unknown on either side keeps the usual paste.
+        assert!(!uipi_blocks(Some(false), None));
+        assert!(!uipi_blocks(None, Some(true)));
+    }
+
+    #[test]
+    fn vellums_own_elevation_can_be_read() {
+        // Reading the token is what the elevated-target check rests on; its own always opens.
+        assert!(SELF_ELEVATED.is_some());
+    }
+
+    #[test]
+    fn clipboard_outcomes_say_why() {
+        assert_eq!(PasteOutcome::on_clipboard(NOTE_ELEVATED).method, "clipboard");
+        assert_eq!(PasteOutcome::on_clipboard(NOTE_ELEVATED).note, "This app runs as administrator: press Ctrl+V");
+        assert_eq!(PasteOutcome::sent("paste").note, "");
+    }
 }

@@ -12,6 +12,7 @@
   import Spark from "../components/Spark.svelte";
   import Icon from "../components/Icon.svelte";
   import AppBadge from "../components/AppBadge.svelte";
+  import type { IconName } from "../lib/icons";
 
   let {
     onnavigate,
@@ -155,6 +156,10 @@
     };
   });
 
+  /** An answer or an edit is marked as History marks it: its glyph and its word. */
+  const modeLabel: Record<string, string> = { dictate: "Dictation", command: "Edit", ask: "Answer" };
+  const modeIcon: Record<string, IconName> = { command: "quill", ask: "spark" };
+
   const fmt = (n: number) => Math.round(n).toLocaleString();
   const s = $derived(store.settings!);
   /** Credit already lives in the rail's dock; Home names it only when it needs attention. */
@@ -174,7 +179,7 @@
               ? `Inserted in ${secs(proven.ms)}.`
               : focused
                 ? "Ready. Hold the shortcut and speak."
-                : "Click inside the box, then hold the shortcut.",
+                : "Click the box, then hold the shortcut.",
   );
 </script>
 
@@ -257,16 +262,21 @@
           <ol class="list" bind:offsetHeight={listH}>
             {#each recent as e, i (e.id)}
               <li class="rise" class:failed={e.status === "failed"} style:--i={i}>
-                <div class="meta">
-                  {#if e.app}<AppBadge app={e.app} process={e.process} />{/if}
-                  <span>{relTime(e.createdAt)}</span>
-                  {#if e.status === "failed"}<span class="fail-k"><Icon name="alert" size={12} />Not transcribed</span>{:else if e.totalMs}<span class="num">{secs(e.totalMs)}</span>{/if}
-                </div>
-                {#if e.status === "failed"}
-                  <p class="fail">{e.error} <button class="link" onclick={() => onnavigate("history")}>Retry in History</button></p>
-                {:else}
-                  <Manuscript raw={e.raw} text={e.text} marks={e.mode === "dictate"} />
-                {/if}
+                <!-- The whole row opens the entry in History, where it can be copied, retried or
+                     looked into. -->
+                <button class="entry" type="button" onclick={() => (onentry ? onentry(e.id) : onnavigate("history"))}>
+                  <span class="meta">
+                    {#if e.mode !== "dictate"}<span class="mode"><Icon name={modeIcon[e.mode] ?? "info"} size={12} />{modeLabel[e.mode] ?? e.mode}</span>{/if}
+                    {#if e.app}<AppBadge app={e.app} process={e.process} />{/if}
+                    <span>{relTime(e.createdAt)}</span>
+                    {#if e.status === "failed"}<span class="fail-k"><Icon name="alert" size={12} />Not transcribed</span>{:else if e.totalMs}<span class="num">{secs(e.totalMs)}</span>{/if}
+                  </span>
+                  {#if e.status === "failed"}
+                    <span class="fail">{e.error}{#if e.audioPath && e.mode !== "ask" && e.mode !== "command"}{" "}<span class="link">Retry in History</span>{/if}</span>
+                  {:else}
+                    <Manuscript raw={e.raw} text={e.text} marks={e.mode === "dictate"} />
+                  {/if}
+                </button>
               </li>
             {/each}
           </ol>
@@ -538,6 +548,8 @@
     height: 24px;
     min-width: 0;
     overflow: hidden;
+    /* The gleam crosses the ribbon's own width (100cqw) on a transform, so it never lays out. */
+    container-type: inline-size;
   }
   .ribbon i {
     width: 2px;
@@ -578,10 +590,10 @@
   }
   @keyframes sweep {
     from {
-      left: -64px;
+      transform: translateX(-64px);
     }
     to {
-      left: 100%;
+      transform: translateX(100cqw);
     }
   }
   :global(:root.calm) .writing .ribbon::after {
@@ -635,11 +647,29 @@
     margin: 0;
     padding: 0;
   }
-  .list li {
-    padding: 10px 14px 11px;
-  }
   .list li + li {
     border-top: 1px solid var(--border-subtle);
+  }
+  /* Each row is one button that opens the entry in History, lit as History's rows are. */
+  .entry {
+    appearance: none;
+    display: block;
+    width: 100%;
+    padding: 10px 14px 11px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .entry:hover {
+    background: rgb(255 255 255 / 0.022);
+  }
+  .entry:focus-visible {
+    outline-offset: -2px;
   }
   .list :global(.ms) {
     display: -webkit-box;
@@ -664,21 +694,37 @@
   .meta > :global(*) {
     flex: none;
   }
+  /* With an answer's or an edit's word in front, the app's name gives way first, so the time
+     stays whole. */
+  .meta > :global(.badge) {
+    flex: 0 1 auto;
+  }
   .meta > :global(*:not(:first-child))::before {
     content: "·" / "";
     margin-right: 8px;
     color: var(--text-4);
   }
+  .mode,
   .fail-k {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+  }
+  .mode {
+    color: var(--text-2);
+  }
+  .fail-k {
     color: var(--danger);
     font-weight: 550;
   }
   .fail {
+    display: block;
     margin: 0;
     color: var(--text-2);
+  }
+  .entry:hover .link {
+    color: #fff;
+    text-decoration-color: rgb(var(--accent-rgb) / 0.8);
   }
   li.failed {
     background: linear-gradient(90deg, rgb(var(--danger-rgb) / 0.07), transparent 70%);

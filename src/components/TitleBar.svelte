@@ -14,8 +14,8 @@
   const win = getCurrentWindow();
   let { page, onpalette }: { page: string; onpalette: () => void } = $props();
   const claim = $derived(topbar.current);
-  /** Closing ends this page: a setting changed in the last moment is saved first, not dropped
-   *  with its debounce timer, and a delete still waiting on its Undo goes through. */
+  /** Closing ends this page: a setting or a note changed in the last moment is saved first, not
+   *  dropped with its debounce timer, and a delete still waiting on its Undo goes through. */
   async function closeToTray() {
     await commitDeletes();
     await store.flush();
@@ -27,13 +27,14 @@
   <div class="where" data-tauri-drag-region>
     <h1 class="title" data-tauri-drag-region>{page}</h1>
     {#if claim?.crumb}
-      <span class="part" data-tauri-drag-region>{claim.crumb}</span>
+      <!-- A new part (another section or view) eases in, as the page under it does. -->
+      {#key claim.crumb}<span class="part" data-tauri-drag-region>{claim.crumb}</span>{/key}
     {/if}
     {#if claim?.count != null && claim.count !== ""}
       {#if claim.countLabel}
-        <span class="count-badge num" data-tauri-drag-region><span aria-hidden="true">{claim.count}</span><span class="sr">{claim.countLabel}</span></span>
+        <span class="count-badge num" data-tauri-drag-region>{#key claim.count}<span class="n" aria-hidden="true">{claim.count}</span>{/key}<span class="sr">{claim.countLabel}</span></span>
       {:else}
-        <span class="count-badge num" data-tauri-drag-region>{claim.count}</span>
+        <span class="count-badge num" data-tauri-drag-region>{#key claim.count}<span class="n">{claim.count}</span>{/key}</span>
       {/if}
     {/if}
     {#if claim?.note}
@@ -117,6 +118,21 @@
     content: "/" / "";
     margin-right: 9px;
     color: var(--text-4);
+  }
+  .part {
+    animation: arrive 140ms var(--ease-out) backwards;
+  }
+  /* A count that changes (a row deleted, a search narrowing) steps to its new figure: the digits
+     come up 2px as they fade in, once. */
+  .count-badge .n {
+    display: inline-block;
+    animation: count-in 160ms var(--ease-out) backwards;
+  }
+  @keyframes count-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
   }
   /* Clipped for the ellipsis, with room below the trimmed line box for descenders. */
   .note {
@@ -203,11 +219,16 @@
     }
   }
 
+  /* A page's controls can never paint over the caption buttons: whatever doesn't fit is clipped
+     at the divider (with room left for a focus ring), and each page drops its extras before it
+     gets there. */
   .actions {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
+    overflow: clip;
+    overflow-clip-margin: 4px;
     animation: arrive 140ms var(--ease-out) backwards;
   }
   @keyframes arrive {

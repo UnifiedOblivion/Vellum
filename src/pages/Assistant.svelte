@@ -12,8 +12,7 @@
 
 <script lang="ts">
   import { onMount } from "svelte";
-  import { slide } from "svelte/transition";
-  import { cubicOut } from "svelte/easing";
+  import { drawer } from "../lib/drawer";
   import {
     api,
     on,
@@ -29,7 +28,6 @@
   } from "../lib/api";
   import BrandTile from "../components/BrandTile.svelte";
   import { byProvider, pricePerHour, voiceFor, voiceLabel, voicesOf } from "../lib/voices";
-  import { isCalm } from "../lib/motion";
   import Slider from "../components/Slider.svelte";
   import { store, clockTime } from "../lib/store.svelte";
   import Switch from "../components/Switch.svelte";
@@ -42,6 +40,7 @@
   import Modal from "../components/Modal.svelte";
   import PageActions from "../components/PageActions.svelte";
   import { toast } from "../lib/toast.svelte";
+  import { undoable, UNDO_MS, type Waiting } from "../lib/undo";
 
   const s = $derived(store.settings!);
   const save = () => store.persist();
@@ -61,7 +60,6 @@
     view = v;
     document.getElementById("page")?.scrollTo({ top: 0 });
   }
-  const drawer = () => ({ duration: isCalm() ? 0 : 220, easing: cubicOut });
 
   // "How the assistant works" opens on the first visit and stays folded once it has been seen.
   const MAP_SEEN = "vellum.assistantMap.seen";
@@ -140,8 +138,16 @@
         if (seq === statusSeq) voicesErr = String(e);
       });
   }
+  /** Facts and reminders deleted on screen and still waiting on their Undo: left out of the lists
+   *  until then, however often they reload. */
+  const hiddenFacts = new Set<number>();
+  const hiddenReminders = new Set<number>();
+  /** Each waiting delete, so leaving the page carries them out. */
+  const waiting = new Set<Waiting>();
   const loadMemory = async () => {
-    [facts, reminders] = await Promise.all([api.memoryList(), api.remindersList()]);
+    const [f, r] = await Promise.all([api.memoryList(), api.remindersList()]);
+    facts = hiddenFacts.size ? f.filter((x) => !hiddenFacts.has(x.id)) : f;
+    reminders = hiddenReminders.size ? r.filter((x) => !hiddenReminders.has(x.id)) : r;
   };
 
   // ---------- coding agents: what this PC has, looked at once each time the page opens ----------
@@ -203,6 +209,8 @@
       clearTimeout(alarmTimer);
       off.then((f) => f());
       offReminders.then((f) => f());
+      // A delete still waiting on its Undo goes through: its toast outlives the page otherwise.
+      for (const w of [...waiting]) void w.commit();
     };
   });
 
@@ -358,18 +366,60 @@
     await api.memoryLock(f.id, !f.locked);
     loadMemory();
   }
-  async function forget(id: number) {
-    await api.memoryDelete(id);
-    loadMemory();
+  /** Deleting a fact takes it off the list and offers Undo; it is deleted for real when the Undo
+   *  runs out, the page is left or the window closes (lib/undo.ts). */
+  function forget(f: Fact) {
+    if (hiddenFacts.has(f.id)) return;
+    const w: Waiting = undoable("Fact deleted", {
+      hide: () => {
+        hiddenFacts.add(f.id);
+        facts = facts.filter((x) => x.id !== f.id);
+        if (editing === f.id) editing = null;
+      },
+      restore: () => {
+        waiting.delete(w);
+        hiddenFacts.delete(f.id);
+        void loadMemory();
+      },
+      commit: async () => {
+        waiting.delete(w);
+        await api.memoryDelete(f.id);
+        hiddenFacts.delete(f.id);
+      },
+    });
+    waiting.add(w);
   }
-  /** A one-off goes at once (with a toast); a whole series asks first. */
+  /** A one-off, or one already done or missed, leaves the list with an Undo; a whole series asks
+   *  first. */
   let deletingSeries = $state<Reminder | null>(null);
   let confirmSeries = $state(false);
   function askCancel(r: Reminder) {
     if (r.repeat && !r.done) {
       deletingSeries = r;
       confirmSeries = true;
-    } else cancelReminder(r);
+    } else removeReminder(r);
+  }
+  function removeReminder(r: Reminder) {
+    if (hiddenReminders.has(r.id)) return;
+    // One about to go off is deleted at once: held for its Undo, it would still ring.
+    if (!r.done && new Date(r.due).getTime() - Date.now() < UNDO_MS + 2000) return void cancelReminder(r);
+    const w: Waiting = undoable(r.done ? "Removed from list" : `${kindName(r)} deleted`, {
+      hide: () => {
+        hiddenReminders.add(r.id);
+        reminders = reminders.filter((x) => x.id !== r.id);
+      },
+      restore: () => {
+        waiting.delete(w);
+        hiddenReminders.delete(r.id);
+        void loadMemory();
+      },
+      commit: async () => {
+        waiting.delete(w);
+        await api.reminderCancel(r.id);
+        hiddenReminders.delete(r.id);
+      },
+    });
+    waiting.add(w);
   }
   async function cancelReminder(r: Reminder) {
     await api.reminderCancel(r.id);
@@ -599,7 +649,7 @@
           <span class="chev" aria-hidden="true"><Icon name="chevron" size={13} /></span>
         </button>
         {#if mapOpen}
-          <div id="assistant-map" class="how-body" transition:slide={drawer()}>
+          <div id="assistant-map" class="how-body" transition:drawer>
             <AssistantMap keys={s.askHotkey.keys} />
           </div>
         {/if}
@@ -648,7 +698,7 @@
             <div>
               <div class="row-label">Coding agents</div>
               <div class="row-help">
-                Say "Have Gemini fix the failing test in Vellum" to start that agent in your project. Name any agent below, or add "in T3 Code" or "in the app" to pick where it opens; otherwise your default below is used.
+                Say "Have Gemini fix the failing test in Vellum" to start that agent in your project. Name any agent below, or add "in T3 Code" or "in the desktop app" to pick where it opens; otherwise your default below is used.
               </div>
             </div>
             <Segmented
@@ -975,7 +1025,7 @@
                   <button class="btn sm quiet icon lock" class:on={f.locked} onclick={() => lock(f)} title={f.locked ? "Unlock fact" : "Lock fact so it never fades or changes automatically"} aria-label="Lock fact" aria-pressed={f.locked}>
                     <Icon name="lock" size={14} />
                   </button>
-                  <button class="btn sm quiet icon del" onclick={() => forget(f.id)} title="Delete fact" aria-label="Delete fact"><Icon name="trash" size={14} /></button>
+                  <button class="btn sm quiet icon del" onclick={() => forget(f)} title="Delete fact" data-tip-desc="Remove this fact from memory. You can undo this for 6 seconds." aria-label="Delete fact"><Icon name="trash" size={14} /></button>
                 </span>
                 </span>
               {/if}
@@ -1145,9 +1195,9 @@
 
 <style>
   /* ---------- the top bar ---------- */
-  /* Under 1040px the view switch needs the room; the Ask keys are on the page's lede and the
-     rail's tooltip, so they step out. */
-  @media (max-width: 1040px) {
+  /* Under 1200px (the default window is 1120) the view switch needs the room; the Ask keys are
+     on the page's lede and the rail's tooltip, so they step out. */
+  @media (max-width: 1199px) {
     .tb-keys {
       display: none;
     }

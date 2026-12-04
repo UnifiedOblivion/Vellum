@@ -2,6 +2,38 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.3.0
+
+Built-in IMAP/SMTP mail connectors, new default speech and cleanup models, a design and motion pass, and reliability fixes across dictation, insertion, the pill, and the assistant.
+
+### What's new
+
+- **Built-in mail connectors (`Connectors`):** Connect Gmail (using a Google app password), Proton Mail (through Proton Mail Bridge on this PC), Hostinger Mail, or any custom IMAP/SMTP server. The assistant can list, search, read, send, and reply to email, opening each connection only for that request and closing it right away. Sending and replying always ask for confirmation first and refuse bodies longer than the 4,000-character preview so you always approve the exact text being sent. Mail passwords are encrypted with Windows DPAPI in `%APPDATA%\Vellum\connectors` and never written to `settings.json` or logs.
+- **Undo for memory facts and reminders:** Deleting a memory fact or a one-off, done, or missed reminder in **Assistant** now removes it immediately with a 6-second **Undo** toast (`Ctrl+Z`). Reminders due within seconds still cancel right away, and repeating series still ask first.
+- **Save note on the live answer card:** Finished answers on the floating pill's Ask card now include a **Save note** button alongside **Copy** and **Insert**, saving directly to **Notes** and switching to **Saved**.
+- **Clickable Recent rows on Home:** Selecting any entry under **Recent** on **Home** now opens that entry directly in **History**, with Edit and Answer glyphs matching History.
+
+### What changed
+
+- **New default models:** Speech recognition now defaults to **Mistral Voxtral Mini Transcribe 3** with **NVIDIA Nemotron 3.5 Transcribe** as the backup model. Standard and Polished cleanup now defaults to **GLM 5.3 Flash**, and **Settings › Models** compares seven measured cleanup models (re-measured 4 Dec 2026) with wait time, estimated cost per 1,000 cleanups, shortening percentage, and points kept.
+- **Design and motion pass:** Selected rows in **Settings**, **Styles**, and **Notes** now share a single sliding selection plate; **Styles**, **Connectors**, and **Dictionary** sub-views ease in; added and removed list rows open and close smoothly; streamed assistant answers fade in as text arrives and settle to plain text; toasts glide to their new places; and the command palette fades at scrollable edges. Under Reduced motion, list and transition animations stay off.
+- **Plainer error messages and clearer labels:** Network errors now say "Couldn't reach OpenRouter" instead of raw request errors (details still go to the log); History's **Spoken** readout labels counts as **words said** or **words asked** (counting what you spoke rather than the assistant's reply); **Shortcuts › During dictation** reflects your actual saved chords; and **Settings › Appearance** recolors the pill preview's ring, lead, and dots together.
+- **Tighter default-width layouts:** Top bar controls clip cleanly at the divider so they never overlap window controls, **History** gives the list slightly more width around the default window size so style names fit, and **Connectors** keeps the filter field readable at narrower widths.
+
+### What was fixed
+
+- **Overlapping dictations:** Starting a new dictation while the previous one is still processing no longer overwrites its handle — older runs finish inserting without taking over the pill, and pressing `Esc` cancels all active runs.
+- **Password managers and password fields:** Screen capture and circle-to-point for the assistant now refuse when a password manager is in front, and smart leading-space detection skips password fields.
+- **Locked clipboard and administrator apps:** When another app holds the clipboard open (such as RDP, Excel, or a clipboard manager), Vellum skips restoring it so your dictation is never wiped; when the foreground app runs as administrator and Vellum does not, Vellum detects the elevation, leaves the text on the clipboard, and prompts you to press `Ctrl+V`. Typing `\r\n` no longer inserts double line breaks.
+- **Long recordings and chunk uploads:** A failed chunk during a long recording now retries once, cancels sibling chunk uploads on unrecoverable failure or `Esc`, and skips full-file re-upload for recordings longer than 24 seconds. WAV encoding and writing also moved off the async thread.
+- **Pill idle power, mixed-DPI placement, and `Esc` handling:** The pill's pointer watcher now sleeps when hidden or unreachable instead of polling, sizes and aligns itself for the target monitor's scale on mixed-DPI setups, and receives `Esc` directly from the keyboard hook while its menu is open without passing `Esc` through to the app behind.
+- **Audio capture and ink overlay:** Audio capture now reuses a single mono buffer per stream instead of allocating on every callback; the ink overlay drops stale show requests after a quick release or cancel; and 1 px screen captures no longer scale to a 0 px bitmap.
+- **Assistant turns and typed Ask history:** Typed Ask turns and Confirm/Cancel turns now save to **History** and the pill's **Answers** list like spoken ones; an assistant turn replaced by `Esc` or a follow-up no longer overwrites the newer turn's streaming, history, or memory.
+- **Dictionary hints with non-Whisper speech models:** Dictionary vocabulary hints are now sent as a speech prompt only to Whisper models, preventing non-Whisper models from writing dictionary terms into transcripts.
+- **Model catalog startup retry:** OpenRouter's model catalog now retries with backoff if loading fails at startup, and default cleanup models carry built-in low-thinking settings before the catalog loads.
+- **Settings, notes, and Undo consistency:** Settings saves serialize safely across windows and run off the UI thread alongside History clearing; pending edits in **Notes** and the welcome tour flush before closing or restarting for an update; History entries waiting on Undo stay hidden across Home figures, the pill's Recent list, and the Answers panel; and **Retry** is hidden on Edit entries whose original selection is no longer present.
+- **Unplugged microphones, tray, Dictionary, and tooltips:** A disconnected saved microphone keeps its name as `<name> (disconnected)` instead of showing as Windows default; the tray tooltip reflects your saved dictation shortcut and waits briefly for focus before **Paste last dictation**; **Dictionary › Add to your words** scrolls the workspace cleanly and keeps updated capitalization when re-adding an existing word; and reactive tooltips update or clear cleanly when their title changes.
+
 ## v0.2.0
 
 A redesigned Horizon interface, a local command palette, a split History inspector, and safer Undo across the app.

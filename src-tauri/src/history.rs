@@ -135,6 +135,17 @@ fn like(query: &str) -> String {
     format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 
+/// A WHERE clause's tail that leaves out these entries: the ones whose delete is waiting on its
+/// Undo (`pending.rs`), which the screen no longer shows. Ids are numbers, so they can go into the
+/// statement as they are.
+fn left_out(except: &[i64]) -> String {
+    if except.is_empty() {
+        String::new()
+    } else {
+        format!(" AND id NOT IN ({})", except.iter().map(i64::to_string).collect::<Vec<_>>().join(","))
+    }
+}
+
 impl History {
     pub fn open(path: &std::path::Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
@@ -197,8 +208,7 @@ impl History {
     /// How many entries a search finds, by kind. `except` are entries left out of the count:
     /// the ones whose delete is waiting on its Undo (`pending.rs`), which the list no longer shows.
     pub fn counts(&self, query: &str, except: &[i64]) -> Counts {
-        // Ids are numbers, so they can go into the statement as they are.
-        let left_out = if except.is_empty() { String::new() } else { format!(" AND id NOT IN ({})", except.iter().map(i64::to_string).collect::<Vec<_>>().join(",")) };
+        let left_out = left_out(except);
         let c = self.conn.lock();
         c.query_row(
             &format!(
@@ -223,10 +233,12 @@ impl History {
 
     /// The latest successful entries of one kind, newest first: assistant answers (`asks`), or
     /// everything else (dictations and Edit results), for the pill's Recent list and its Answers.
-    pub fn recent(&self, asks: bool, limit: i64) -> Vec<Entry> {
+    /// `except` are left out, as in `counts`.
+    pub fn recent(&self, asks: bool, limit: i64, except: &[i64]) -> Vec<Entry> {
+        let left_out = left_out(except);
         let c = self.conn.lock();
         let kind = if asks { "mode = 'ask'" } else { "mode != 'ask'" };
-        let Ok(mut st) = c.prepare(&format!("SELECT {COLS} FROM entries WHERE {kind} AND status='ok' AND TRIM(text) != '' ORDER BY id DESC LIMIT ?1")) else {
+        let Ok(mut st) = c.prepare(&format!("SELECT {COLS} FROM entries WHERE {kind} AND status='ok' AND TRIM(text) != ''{left_out} ORDER BY id DESC LIMIT ?1")) else {
             return vec![];
         };
         st.query_map(params![limit], row_to_entry).map(|it| it.filter_map(Result::ok).collect()).unwrap_or_default()
@@ -268,10 +280,12 @@ impl History {
         paths
     }
 
-    pub fn stats(&self) -> Stats {
+    /// Home's figures. `except` are left out of every one, as in `counts`.
+    pub fn stats(&self, except: &[i64]) -> Stats {
+        let left_out = left_out(except);
         let c = self.conn.lock();
         let mut s = Stats::default();
-        let ok = "status='ok' AND mode='dictate'";
+        let ok = format!("status='ok' AND mode='dictate'{left_out}");
         let _ = c.query_row(
             &format!("SELECT COALESCE(SUM(words),0), COUNT(*), COALESCE(SUM(duration_ms),0), COALESCE(SUM(cost),0) FROM entries WHERE {ok}"),
             [],
@@ -301,7 +315,7 @@ impl History {
             .and_then(|mut st| st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).map(|it| it.filter_map(Result::ok).collect()))
             .unwrap_or_default();
         let mut lat: Vec<i64> = c
-            .prepare("SELECT total_ms FROM entries WHERE status='ok' AND total_ms > 0 ORDER BY id DESC LIMIT 200")
+            .prepare(&format!("SELECT total_ms FROM entries WHERE status='ok' AND total_ms > 0{left_out} ORDER BY id DESC LIMIT 200"))
             .and_then(|mut st| st.query_map([], |r| r.get(0)).map(|it| it.filter_map(Result::ok).collect()))
             .unwrap_or_default();
         lat.sort_unstable();
@@ -483,7 +497,7 @@ mod tests {
         assert_eq!(h.list("", "", 10, 0).len(), 1);
         assert_eq!(h.list("world", "", 10, 0).len(), 1);
         assert_eq!(h.list("nope", "", 10, 0).len(), 0);
-        let s = h.stats();
+        let s = h.stats(&[]);
         assert_eq!(s.total_words, 2);
         assert_eq!(s.streak_days, 1);
         assert_eq!(s.median_latency_ms, 500);
@@ -575,9 +589,35 @@ mod tests {
         put("dictate", "failed one", "error");
         put("ask", "second answer", "ok");
         let texts = |v: Vec<Entry>| v.into_iter().map(|e| e.text).collect::<Vec<_>>();
-        assert_eq!(texts(h.recent(false, 10)), ["an edit", "first dictation"]);
-        assert_eq!(texts(h.recent(true, 10)), ["second answer", "an answer"]);
-        assert_eq!(texts(h.recent(true, 1)), ["second answer"]);
+        assert_eq!(texts(h.recent(false, 10, &[])), ["an edit", "first dictation"]);
+        assert_eq!(texts(h.recent(true, 10, &[])), ["second answer", "an answer"]);
+        assert_eq!(texts(h.recent(true, 1, &[])), ["second answer"]);
+    }
+
+    #[test]
+    fn recent_and_stats_leave_out_entries_whose_delete_is_waiting() {
+        let h = History::memory();
+        let put = |mode: &str, text: &str, words: i64, total_ms: i64| {
+            h.insert(&Entry { mode: mode.into(), text: text.into(), words, duration_ms: 1000, total_ms, status: "ok".into(), ..Default::default() })
+        };
+        let a = put("dictate", "first dictation", 2, 400);
+        let b = put("dictate", "second dictation", 3, 900);
+        let q = put("ask", "an answer", 2, 0);
+        let texts = |v: Vec<Entry>| v.into_iter().map(|e| e.text).collect::<Vec<_>>();
+        // The pill's Recent and Answers drop the waiting row; the limit counts what is left.
+        assert_eq!(texts(h.recent(false, 1, &[b])), ["first dictation"]);
+        assert_eq!(texts(h.recent(true, 10, &[q])), Vec::<String>::new());
+        assert_eq!(texts(h.recent(false, 10, &[q])), ["second dictation", "first dictation"]);
+        // Home's figures lose its words, its day and its wait.
+        let s = h.stats(&[b]);
+        assert_eq!((s.total_words, s.total_dictations, s.words_today), (2, 1, 2));
+        assert_eq!(s.median_latency_ms, 400);
+        assert_eq!(s.fortnight[0].1, 2);
+        let s = h.stats(&[a, b]);
+        assert_eq!((s.total_words, s.total_dictations, s.streak_days), (0, 0, 0));
+        assert!(s.daily.is_empty() && s.day_hours.is_empty() && s.apps.is_empty());
+        // An id that is not there changes nothing.
+        assert_eq!(h.stats(&[9999]).total_words, h.stats(&[]).total_words);
     }
 
     #[test]
@@ -603,7 +643,7 @@ mod tests {
         put("Word", "WINWORD.EXE", 40, "ask"); // questions aren't dictation
         let old = put("Word", "WINWORD.EXE", 50, "dictate");
         h.conn.lock().execute("UPDATE entries SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now','-120 days') WHERE id = ?1", [old]).unwrap();
-        let s = h.stats();
+        let s = h.stats(&[]);
         assert_eq!(s.hours.len(), 24);
         assert_eq!(s.hours.iter().sum::<i64>(), 10);
         let now = chrono::Local::now().format("%H").to_string().parse::<usize>().unwrap();

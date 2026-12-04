@@ -117,6 +117,10 @@ fn read_char_before(a: &windows::Win32::UI::Accessibility::IUIAutomation) -> win
     use windows::Win32::UI::Accessibility::*;
     unsafe {
         let el = a.GetFocusedElement()?;
+        // Password fields are never read, not even the one character before the caret.
+        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+            return Ok(None);
+        }
         let Ok(tp) = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) else { return Ok(None) };
         let sel = tp.GetSelection()?;
         if sel.Length()? < 1 {
@@ -182,7 +186,8 @@ pub fn capture_bgra(x: i32, y: i32, w: i32, h: i32, max_w: i32) -> Option<(i32, 
         }
         let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
         let scale = (max_w as f32 / w as f32).min(1.0);
-        let (ow, oh) = (((w as f32) * scale) as i32, ((h as f32) * scale) as i32);
+        // Scaled down, a 1 px side would round to 0, and a 0 px bitmap fails the capture.
+        let (ow, oh) = ((((w as f32) * scale) as i32).max(1), (((h as f32) * scale) as i32).max(1));
         let screen = GetDC(HWND::default());
         let mem = CreateCompatibleDC(screen);
         let bmp = CreateCompatibleBitmap(screen, ow, oh);

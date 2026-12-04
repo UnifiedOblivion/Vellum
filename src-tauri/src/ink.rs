@@ -110,7 +110,7 @@ pub fn begin(app: &AppHandle, started: Instant) {
     *SESSION.lock() = Some(Session { gen, started, display, marks: vec![] });
     *LAST_USE.lock() = Some(Instant::now());
     let app2 = app.clone();
-    tauri::async_runtime::spawn(async move { show_window(&app2, display) });
+    tauri::async_runtime::spawn(async move { show_window(&app2, gen, display) });
     let app3 = app.clone();
     let _ = std::thread::Builder::new().name("vellum-ink".into()).spawn(move || poll(app3, gen, display));
 }
@@ -227,7 +227,18 @@ fn place_window(app: &AppHandle, (x, y, w, h): (i32, i32, i32, i32)) -> Option<t
     Some(win)
 }
 
-fn show_window(app: &AppHandle, display: (i32, i32, i32, i32)) {
+/// Show the layer for session `gen`. A very quick release or cancel can end the session before
+/// this runs (or while the window is first built); showing then would put up a layer nobody
+/// draws on, so a stale show is dropped.
+fn show_window(app: &AppHandle, gen: u64, display: (i32, i32, i32, i32)) {
+    let current = || GEN.load(Ordering::Acquire) == gen;
+    if !current() {
+        return;
+    }
+    // The first build starts a renderer and takes a moment: look again once it is there.
+    if app.get_webview_window("ink").is_none() && (build_window(app).is_none() || !current()) {
+        return;
+    }
     if place_window(app, display).is_some() {
         emit(app, json!({ "kind": "begin" }));
     }

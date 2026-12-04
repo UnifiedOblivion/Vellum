@@ -16,7 +16,7 @@ use crate::settings::{self, InsertMethod, MicWarm, Settings};
 use crate::sounds;
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -28,6 +28,19 @@ const DOUBLE_TAP_WINDOW_MS: u128 = 450;
 const WARM_AFTER_USE: Duration = Duration::from_secs(300);
 /// The Mic setting changed: the idle loop looks again at once instead of at its next wake.
 static MIC_SETTING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// The newest recording's number. A recording still processing when a newer one starts keeps
+/// inserting its text, but no longer drives the pill: its "done", error or idle would close the
+/// newer one's listening pill.
+static LATEST_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// `emit_overlay` for the processing of recording `session`; skipped once a newer one started.
+fn emit_for(app: &AppHandle, session: u64, s: OverlayState) {
+    if LATEST_SESSION.load(Ordering::SeqCst) == session {
+        emit_overlay(app, s);
+    } else {
+        log::info!("overlay {} from an earlier recording skipped: a newer one is under way", s.phase);
+    }
+}
 
 pub fn mic_setting_changed() {
     MIC_SETTING.notify_one();
@@ -69,6 +82,12 @@ pub const TICK: Duration = Duration::from_micros(46_875);
 const CHUNK_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 12;
 const QUIET_TICKS: u32 = 8;
 const QUIET_LEVEL: f32 = 0.012;
+/// A chunked recording whose chunk or tail still failed after its own retry is sent again whole
+/// only up to this much speech: two chunks' worth (24 s, about 770 KB of WAV), close to what the
+/// chunks themselves sent. Longer ones fail with their audio saved for Retry in History, instead
+/// of sending up to the longest limit (20 minutes, about 38 MB) in one request that likely fails
+/// the same way.
+const WHOLE_CLIP_FALLBACK_SAMPLES: usize = CHUNK_MIN_SAMPLES * 2;
 
 pub struct AppState {
     pub settings: RwLock<Settings>,
@@ -144,6 +163,8 @@ fn recordings_dir() -> std::path::PathBuf {
 type ChunkTask = JoinHandle<Result<Transcript, OrError>>;
 
 struct Recording {
+    /// This recording's number (LATEST_SESSION).
+    session: u64,
     mode: Action,
     down_at: Instant,
     started: Instant,
@@ -216,6 +237,8 @@ impl Recording {
 pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver<HotkeyEvent>) {
     let mut rec: Option<Recording> = None;
     let mut task: Option<JoinHandle<()>> = None;
+    // Earlier recordings still processing when a newer one started: Esc cancels them too.
+    let mut older: Vec<JoinHandle<()>> = vec![];
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_used = Instant::now();
@@ -297,6 +320,7 @@ pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver
                 if let Some(t) = task.take() {
                     t.abort();
                 }
+                older.drain(..).for_each(|t| t.abort());
                 hotkey::set_busy(false);
                 emit_overlay(&app, OverlayState { phase: "cancelled", message: "Canceled".into(), ..Default::default() });
             }
@@ -343,6 +367,12 @@ pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver
                 None => {
                     // Any shortcut cuts the assistant off mid-sentence: the user wants to talk.
                     crate::assistant::interrupt();
+                    // The last recording may still be processing. It keeps going (its text still
+                    // lands), but its handle moves aside so this one's can't overwrite it.
+                    older.retain(|t| !t.is_finished());
+                    if let Some(t) = task.take() {
+                        older.push(t);
+                    }
                     if let Some(r) = start_recording(&app, &state, action, at).await {
                         mic_open = true;
                         rec = Some(r);
@@ -450,6 +480,7 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
             let capturing = at.elapsed();
             let hands_free = action == Action::HandsFree;
             let r = Recording {
+                session: LATEST_SESSION.fetch_add(1, Ordering::SeqCst) + 1,
                 mode: if hands_free { Action::Dictate } else { action },
                 down_at: at,
                 started: Instant::now(),
@@ -488,7 +519,8 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 known.extend(crate::vocab::terms().iter().map(|t| t.to_string()));
                 r.screen = crate::screen::start(&r.ctx, known);
             }
-            if action == Action::Ask && s.circle_to_point {
+            // Circles capture the screen: never over a password manager (screen::NEVER).
+            if action == Action::Ask && s.circle_to_point && !crate::screen::is_blocked(&r.ctx.process) {
                 crate::ink::begin(app, r.started);
             }
             Some(r)
@@ -511,14 +543,12 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
     }
 }
 
-/// When keys stayed held so long that pasting was unsafe, the text was left on the clipboard.
-fn report_unpasted(app: &AppHandle, o: &insert::PasteOutcome) {
+/// When pasting was unsafe (keys stayed held) or would be dropped (an app running as
+/// administrator), the text was left on the clipboard; the outcome's note says which.
+pub(crate) fn report_unpasted(app: &AppHandle, o: &insert::PasteOutcome) {
     log::info!("inserted by {}", o.method);
     if o.method == "clipboard" {
-        emit_overlay(
-            app,
-            OverlayState { phase: "error", message: "Keys were still held, so Vellum could not paste. The text is on your clipboard.".into(), ..Default::default() },
-        );
+        emit_overlay(app, OverlayState { phase: "error", message: o.note.into(), ..Default::default() });
     }
 }
 
@@ -589,7 +619,7 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
                 };
                 let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
                 log::info!("chunk {n} sent ({dur} ms of speech)");
-                transcribe_wav(&s2, &key, &wav, dur).await
+                transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await
             }));
             r.chunk_start = cut;
         }
@@ -641,13 +671,14 @@ async fn finish(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, key_at
     }
     let app = app.clone();
     let state = state.clone();
+    let session = r.session;
     tokio::spawn(async move {
         let Some(recording) = recording else {
             let message = match device_err {
                 Some(e) => format!("Microphone stopped: {e}"),
                 None => "Recording failed. Try again or check your microphone.".into(),
             };
-            emit_overlay(&app, OverlayState { phase: "error", message, action: "openAudio", ..Default::default() });
+            emit_for(&app, session, OverlayState { phase: "error", message, action: "openAudio", ..Default::default() });
             return;
         };
         if let Some(e) = device_err {
@@ -657,7 +688,7 @@ async fn finish(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, key_at
             if state.settings().sounds {
                 sounds::error();
             }
-            emit_overlay(&app, OverlayState { phase: "error", message: msg.0, action: msg.1, ..Default::default() });
+            emit_for(&app, session, OverlayState { phase: "error", message: msg.0, action: msg.1, ..Default::default() });
         }
     })
 }
@@ -684,6 +715,26 @@ async fn transcribe_wav(s: &Settings, key: &str, wav: &[u8], duration_ms: u64) -
     let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
     let opts = SttOptions { language: &s.language, keyterms: &keyterms, zdr: s.zero_data_retention };
     or::transcribe_hedged(key, &s.stt_model, &s.stt_fallback_model, wav, &opts, hedge_after(duration_ms)).await
+}
+
+/// `transcribe_wav` for one piece of a chunked recording, sent again once when the failure is one
+/// a retry might fix (each try already falls back to the second model). A retry of the piece is
+/// far cheaper than sending the whole recording again.
+async fn transcribe_retrying(s: &Settings, key: &str, wav: &[u8], duration_ms: u64, what: &str) -> Result<Transcript, OrError> {
+    match transcribe_wav(s, key, wav, duration_ms).await {
+        Err(e) if e.retryable() => {
+            log::warn!("{what} failed ({e}); sending it once more");
+            transcribe_wav(s, key, wav, duration_ms).await
+        }
+        r => r,
+    }
+}
+
+/// After a chunked recording's chunk or tail failed its retry: whether to send the whole
+/// recording in one request. Only a short one, and only for a failure another request might fix
+/// (a key or credit problem fails the same way).
+fn whole_clip_fallback(speech_samples: usize, e: &OrError) -> bool {
+    e.retryable() && speech_samples <= WHOLE_CLIP_FALLBACK_SAMPLES
 }
 
 /// Local rules, then (when enabled) the LLM pass with a timeout that falls back to the local text;
@@ -793,49 +844,102 @@ pub(crate) fn command_request(s: &Settings, instruction: &str, selection: Option
     (vec![ChatMessage::system(sys), ChatMessage::user(user)], opts)
 }
 
-/// Join finished chunk transcripts with the tail. Any failed chunk means "redo the whole clip".
-async fn collect_chunks(chunks: Vec<ChunkTask>) -> Option<(String, f64)> {
-    let mut parts = Vec::with_capacity(chunks.len());
-    let mut cost = 0.0;
-    for c in chunks {
-        match c.await {
-            Ok(Ok(t)) => {
-                cost += t.cost.unwrap_or(0.0);
-                parts.push(t.text);
-            }
-            _ => return None,
-        }
+/// A recording's chunk requests, stopped when dropped: once one has failed for good, or when the
+/// recording is canceled while they run, the rest would only keep uploading and spending.
+struct Chunks(Vec<ChunkTask>);
+
+impl Drop for Chunks {
+    fn drop(&mut self) {
+        // Aborting a finished task does nothing.
+        self.0.iter().for_each(|c| c.abort());
     }
-    Some((parts.into_iter().filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" "), cost))
+}
+
+/// The chunk transcripts joined in order, and what they cost. Waits on all of them at once, so
+/// the first failure (after that chunk's own retry) ends the wait and stops the others.
+async fn collect_chunks(chunks: Vec<ChunkTask>) -> Result<(String, f64), OrError> {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::Poll;
+    let mut chunks = Chunks(chunks);
+    let mut done: Vec<Option<Transcript>> = chunks.0.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut pending = false;
+        for (c, slot) in chunks.0.iter_mut().zip(done.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match Pin::new(c).poll(cx) {
+                Poll::Ready(Ok(Ok(t))) => *slot = Some(t),
+                Poll::Ready(Ok(Err(e))) => return Poll::Ready(Err(e)),
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(OrError::Network(format!("chunk task failed: {e}")))),
+                Poll::Pending => pending = true,
+            }
+        }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    })
+    .await?;
+    let cost = done.iter().flatten().map(|t| t.cost.unwrap_or(0.0)).sum();
+    let text = done.into_iter().flatten().map(|t| t.text).filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" ");
+    Ok((text, cost))
+}
+
+/// Where `part`, a slice `trim_silence` returned, sits in `whole`, so the samples can move to
+/// another thread and the slice be taken again there.
+fn speech_range(whole: &[i16], part: &[i16]) -> std::ops::Range<usize> {
+    let start = (part.as_ptr() as usize).saturating_sub(whole.as_ptr() as usize) / std::mem::size_of::<i16>();
+    let start = start.min(whole.len());
+    start..(start + part.len()).min(whole.len())
 }
 
 async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut recording: audio::Recording, released: Instant) -> Result<(), Fail> {
     // Through to the history write, whatever the overlay shows meanwhile.
     let _working = Working::begin();
     let s = state.settings();
+    let session = r.session;
+    // Held in the guard from here, so every way out of this task, Esc's abort included, stops the
+    // chunk requests still running.
+    let mut chunks = Chunks(std::mem::take(&mut r.chunks));
     // The un-normalised take isn't needed again: free it now rather than after the request.
     let samples = audio::normalize(&std::mem::take(&mut recording.samples));
     let Some(speech) = audio::trim_silence(&samples, audio::TARGET_RATE) else {
-        r.chunks.into_iter().for_each(|c| c.abort());
+        drop(chunks);
         let silent = recording.peak < 0.002;
         let msg = if silent { "Microphone is silent. Check Settings › Microphone." } else { "No speech detected. Try speaking again." };
-        emit_overlay(app, OverlayState { phase: "error", message: msg.into(), action: if silent { "openAudio" } else { "" }, ..Default::default() });
+        emit_for(app, session, OverlayState { phase: "error", message: msg.into(), action: if silent { "openAudio" } else { "" }, ..Default::default() });
         return Ok(());
     };
     let speech_ms = speech.len() as u64 * 1000 / audio::TARGET_RATE as u64;
-    if speech_ms < 250 && r.chunks.is_empty() {
-        emit_overlay(app, OverlayState { phase: "idle", ..Default::default() });
+    if speech_ms < 250 && chunks.0.is_empty() {
+        emit_for(app, session, OverlayState { phase: "idle", ..Default::default() });
         return Ok(());
     }
-    let wav = audio::encode_wav(speech, audio::TARGET_RATE);
+    let speech_samples = speech.len();
+    let speech_at = speech_range(&samples, speech);
     let wav_path = recordings_dir().join(format!("{}.wav", chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")));
-    // A recording that couldn't be written (disk full, no access) has no audio to retry from.
-    let saved = match std::fs::write(&wav_path, &wav) {
-        Ok(()) => true,
-        Err(e) => {
-            log::error!("could not save the recording to {}: {e}", wav_path.display());
-            false
-        }
+    // Encoding and writing a long recording (up to tens of MB) runs on a blocking thread, not on
+    // this async one. It is still awaited here, so the audio is on disk before any request.
+    let path = wav_path.clone();
+    let written = tokio::task::spawn_blocking(move || {
+        let wav = audio::encode_wav(&samples[speech_at], audio::TARGET_RATE);
+        // A recording that couldn't be written (disk full, no access) has no audio to retry from.
+        let saved = match std::fs::write(&path, &wav) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("could not save the recording to {}: {e}", path.display());
+                false
+            }
+        };
+        (samples, wav, saved)
+    })
+    .await;
+    let Ok((samples, wav, saved)) = written else {
+        drop(chunks);
+        return Err(Fail("Couldn't save the recording. Try again.".into(), ""));
     };
 
     let mut entry = Entry {
@@ -877,7 +981,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
     };
 
     // Transcribe: earlier chunks are (mostly) done already; only the tail is new work.
-    let stt: Result<Transcript, OrError> = if r.chunks.is_empty() {
+    let stt: Result<Transcript, OrError> = if chunks.0.is_empty() {
         transcribe_wav(&s, &key, &wav, speech_ms).await
     } else {
         let tail_samples = &samples[r.chunk_start.min(samples.len())..];
@@ -885,13 +989,14 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
         let t0 = Instant::now();
         let tail_fut = async {
             match &tail {
-                Some(w) => transcribe_wav(&s, &key, w, (w.len() as u64 / 32).max(1)).await.map(Some),
+                Some(w) => transcribe_retrying(&s, &key, w, (w.len() as u64 / 32).max(1), "the last chunk").await.map(Some),
                 None => Ok(None),
             }
         };
-        let (chunks, tail_res) = tokio::join!(collect_chunks(r.chunks), tail_fut);
-        match (chunks, tail_res) {
-            (Some((head, cost)), Ok(tail_t)) => {
+        // The first failure ends both: the remaining chunk requests are stopped and the tail's
+        // request is dropped with its future.
+        match tokio::try_join!(collect_chunks(std::mem::take(&mut chunks.0)), tail_fut) {
+            Ok(((head, cost), tail_t)) => {
                 let tail_text = tail_t.as_ref().map(|t| t.text.clone()).unwrap_or_default();
                 Ok(Transcript {
                     text: format!("{head} {tail_text}").trim().to_string(),
@@ -900,9 +1005,13 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
                     cost: Some(cost + tail_t.and_then(|t| t.cost).unwrap_or(0.0)),
                 })
             }
-            _ => {
-                log::warn!("a chunk failed; transcribing the whole recording");
+            Err(e) if whole_clip_fallback(speech_samples, &e) => {
+                log::warn!("a chunk failed ({e}); the recording is short, so transcribing it whole");
                 transcribe_wav(&s, &key, &wav, speech_ms).await
+            }
+            Err(e) => {
+                log::warn!("a chunk failed ({e}); not sending {speech_ms} ms of speech again in one request");
+                Err(e)
             }
         }
     };
@@ -919,7 +1028,8 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             }
             let mut f: Fail = e.into();
             if f.1 == "openHistory" {
-                if saved && s.history_enabled {
+                // An Ask or Edit is saved but can't be retried (retry_refusal), so it isn't offered.
+                if saved && s.history_enabled && retry_refusal(mode_name(r.mode)).is_none() {
                     f.0 = format!("{} — audio is saved. Retry from History.", f.0);
                 } else {
                     // Nothing in History to retry from.
@@ -935,7 +1045,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
     entry.cost = transcript.cost.unwrap_or(0.0);
 
     if transcript.text.trim().is_empty() {
-        emit_overlay(app, OverlayState { phase: "error", message: "No speech detected".into(), ..Default::default() });
+        emit_for(app, session, OverlayState { phase: "error", message: "No speech detected".into(), ..Default::default() });
         let _ = std::fs::remove_file(&wav_path);
         return Ok(());
     }
@@ -987,6 +1097,12 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
                 duration_ms: recording.duration_ms as u64,
             };
             let t = crate::assistant::turn(app, state, &key, input).await.map_err(model_failed)?;
+            if t.replaced {
+                // A newer Ask owns the card, History's next entry and Copy/Insert; this one's
+                // partial answer goes nowhere.
+                let _ = std::fs::remove_file(&wav_path);
+                return Ok(());
+            }
             entry.cost += t.cost;
             (t.text, t.llm_ms, "Assistant".into())
         }
@@ -1016,7 +1132,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
     }
 
     if final_text.trim().is_empty() {
-        emit_overlay(app, OverlayState { phase: "error", message: "Nothing to insert. Try dictating again.".into(), ..Default::default() });
+        emit_for(app, session, OverlayState { phase: "error", message: "Nothing to insert. Try dictating again.".into(), ..Default::default() });
         let _ = std::fs::remove_file(&wav_path);
         return Ok(());
     }
@@ -1058,7 +1174,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
         }
         log::info!("inserted by {}", o.method);
     }
-    emit_overlay(app, OverlayState { phase: "done", mode: mode_name(r.mode), text: final_text, app: r.ctx.app_name.clone(), ms: entry.total_ms as u64, ..Default::default() });
+    emit_for(app, session, OverlayState { phase: "done", mode: mode_name(r.mode), text: final_text, app: r.ctx.app_name.clone(), ms: entry.total_ms as u64, ..Default::default() });
     Ok(())
 }
 
@@ -1069,13 +1185,23 @@ fn finalize_audio(s: &Settings, entry: &mut Entry, path: &std::path::Path) {
     }
 }
 
+/// Retry re-runs transcription and dictation cleanup only, so it refuses the entries where that
+/// would save the wrong thing. On a question to the assistant it would put the cleaned question
+/// where the answer belongs (and into Answers as if it were one). On an Edit (mode "command") it
+/// would save the cleaned instruction as the edited text, and the selection it applied to is gone.
+fn retry_refusal(mode: &str) -> Option<&'static str> {
+    match mode {
+        "ask" => Some("Retry works on dictations. Ask the assistant again to get a new answer."),
+        "command" => Some("Retry works on dictations. This was an edit, and its selection is gone: select the text again and redo the edit."),
+        _ => None,
+    }
+}
+
 /// Re-run a saved recording (History -> Retry). Returns the updated entry; does not insert.
 pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
     let mut e = state.history.get(id).ok_or("History entry not found")?;
-    // Retry re-runs transcription and cleanup only: on a question to the assistant it would put the
-    // cleaned question where the answer belongs (and into Answers as if it were one).
-    if e.mode == "ask" {
-        return Err("Retry works on dictations. Ask the assistant again to get a new answer.".into());
+    if let Some(why) = retry_refusal(&e.mode) {
+        return Err(why.into());
     }
     if e.audio_path.is_empty() {
         return Err("No saved audio is available to retry this entry.".into());
@@ -1106,28 +1232,70 @@ pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
 }
 
 /// Place the overlay at the bottom (or top) centre of the monitor that holds `hwnd`.
+///
+/// Windows rescales the overlay when it lands on a monitor with another scale (it keeps its
+/// logical size). Placed with the size it had on the old monitor, it sat too high, or under the
+/// taskbar, once rescaled. So its size and margin come from the target monitor's scale, and after
+/// a move between scales it is lined up once more with the size and place it actually got.
 pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let Some(w) = app.get_webview_window("overlay") else { return };
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut dpi_y) = (0u32, 0u32);
     let ok = unsafe {
         let mon = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY);
+        if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_err() {
+            dpi = 0;
+        }
         GetMonitorInfoW(mon, &mut mi).as_bool()
     };
     if !ok {
         return;
     }
     let wa = mi.rcWork;
+    let work = (wa.left, wa.top, wa.right, wa.bottom);
     let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(480, 240));
-    let x = wa.left + ((wa.right - wa.left) - size.width as i32) / 2;
-    let margin = 4;
-    let y = match s.overlay_position {
-        settings::OverlayPosition::BottomCenter => wa.bottom - size.height as i32 - margin,
-        settings::OverlayPosition::TopCenter => wa.top + margin,
-    };
+    let from = w.scale_factor().unwrap_or(1.0);
+    // An unknown monitor DPI keeps the window's own scale: placed as before this change.
+    let to = if dpi == 0 { from } else { f64::from(dpi) / 96.0 };
+    let (x, y) = overlay_origin(work, size_at_scale((size.width, size.height), from, to), to, &s.overlay_position);
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    if (from - to).abs() > 1e-6 {
+        // Windows rescaled the window during the move, by its own rounding and to a place of its
+        // own choosing. Both reads queue behind the move on the UI thread, so they see the result.
+        if let (Ok(got), Ok(at)) = (w.outer_size(), w.outer_position()) {
+            let (x2, y2) = overlay_origin(work, (got.width, got.height), to, &s.overlay_position);
+            if (x2, y2) != (at.x, at.y) {
+                log::info!("overlay moved to a {to}x monitor landed at {},{}; lining it up at {x2},{y2}", at.x, at.y);
+                let _ = w.set_position(tauri::PhysicalPosition::new(x2, y2));
+            }
+        }
+    }
     crate::show_no_activate(&w);
+}
+
+/// The window's physical size once on a monitor at scale `to`: the same logical size, rounded as
+/// Tauri rounds it.
+fn size_at_scale((w, h): (u32, u32), from: f64, to: f64) -> (u32, u32) {
+    if from <= 0.0 || to <= 0.0 || (from - to).abs() <= 1e-6 {
+        return (w, h);
+    }
+    let at = |v: u32| (f64::from(v) / from * to).round() as u32;
+    (at(w), at(h))
+}
+
+/// The overlay's top-left corner: centred in the work area (left, top, right, bottom, physical
+/// pixels), a 4 px logical margin from the chosen edge at the monitor's `scale`.
+fn overlay_origin((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, at: &settings::OverlayPosition) -> (i32, i32) {
+    let margin = (4.0 * scale.max(1.0)).round() as i32;
+    let x = left + ((right - left) - w as i32) / 2;
+    let y = match at {
+        settings::OverlayPosition::BottomCenter => bottom - h as i32 - margin,
+        settings::OverlayPosition::TopCenter => top + margin,
+    };
+    (x, y)
 }
 
 #[cfg(test)]
@@ -1140,5 +1308,121 @@ mod tests {
     fn level_tick_sits_on_the_windows_timer_grid() {
         assert_eq!(TICK.as_micros() % 15_625, 0);
         assert_eq!(TICK.as_micros() * QUIET_TICKS as u128, 375_000);
+    }
+
+    /// Only a short chunked recording is sent again whole after a chunk failed, and only for a
+    /// failure another request might fix.
+    #[test]
+    fn whole_clip_fallback_only_for_short_recordings_and_fixable_failures() {
+        let timeout = OrError::Timeout;
+        assert!(whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &timeout));
+        assert!(whole_clip_fallback(WHOLE_CLIP_FALLBACK_SAMPLES, &timeout));
+        assert!(whole_clip_fallback(WHOLE_CLIP_FALLBACK_SAMPLES, &OrError::Api(502, "bad gateway".into())));
+        assert!(!whole_clip_fallback(WHOLE_CLIP_FALLBACK_SAMPLES + 1, &timeout));
+        // Ten minutes of speech: never one 19 MB request.
+        assert!(!whole_clip_fallback(audio::TARGET_RATE as usize * 600, &OrError::Network("reset".into())));
+        // A key or credit problem fails the same way whatever is sent.
+        assert!(!whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::NoCredits));
+        assert!(!whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::Unauthorized));
+        // A recording with chunks is longer than one chunk, so the short case can occur at all.
+        assert!(WHOLE_CLIP_FALLBACK_SAMPLES > CHUNK_MIN_SAMPLES);
+    }
+
+    fn chunk(r: Result<Transcript, OrError>, after: Duration) -> ChunkTask {
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            r
+        })
+    }
+
+    /// An aborted task ends the next time the runtime gets to it.
+    async fn ended(h: &tokio::task::AbortHandle) -> bool {
+        for _ in 0..200 {
+            if h.is_finished() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        false
+    }
+
+    fn said(text: &str, cost: f64) -> Result<Transcript, OrError> {
+        Ok(Transcript { text: text.into(), model: String::new(), ms: 0, cost: Some(cost) })
+    }
+
+    #[tokio::test]
+    async fn chunks_join_in_order_whatever_order_they_finish() {
+        let chunks = vec![chunk(said("one", 0.1), Duration::from_millis(30)), chunk(said("  ", 0.0), Duration::ZERO), chunk(said("three", 0.2), Duration::from_millis(5))];
+        let (text, cost) = collect_chunks(chunks).await.unwrap();
+        assert_eq!(text, "one three");
+        assert!((cost - 0.3).abs() < 1e-9);
+    }
+
+    /// The first failure ends the wait at once and stops the chunk requests still running.
+    #[tokio::test]
+    async fn a_failed_chunk_stops_the_others() {
+        let slow = chunk(said("late", 0.0), Duration::from_secs(30));
+        let slow_abort = slow.abort_handle();
+        let chunks = vec![slow, chunk(Err(OrError::Timeout), Duration::from_millis(5))];
+        let t0 = Instant::now();
+        let r = tokio::time::timeout(Duration::from_secs(5), collect_chunks(chunks)).await.expect("waited on the slow chunk");
+        assert!(matches!(r, Err(OrError::Timeout)));
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert!(ended(&slow_abort).await, "the slow chunk was left running");
+    }
+
+    /// Canceling the recording while its chunks are awaited stops them too.
+    #[tokio::test]
+    async fn dropping_the_wait_stops_the_chunks() {
+        let slow = chunk(said("late", 0.0), Duration::from_secs(30));
+        let slow_abort = slow.abort_handle();
+        let wait = tokio::spawn(collect_chunks(vec![slow]));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        wait.abort();
+        let _ = wait.await;
+        assert!(ended(&slow_abort).await, "the chunk outlived its recording");
+    }
+
+    #[test]
+    fn speech_range_finds_the_trimmed_slice() {
+        let whole: Vec<i16> = (0..100).collect();
+        assert_eq!(speech_range(&whole, &whole[20..70]), 20..70);
+        assert_eq!(speech_range(&whole, &whole[..]), 0..100);
+        assert_eq!(speech_range(&whole, &whole[100..]), 100..100);
+    }
+
+    /// Retry would save a cleaned-up instruction as an Edit's result, or a cleaned question as an
+    /// answer: both are refused, and dictations (failed ones included) are not.
+    #[test]
+    fn retry_refuses_edits_and_answers() {
+        assert!(retry_refusal("command").is_some_and(|m| m.contains("edit")));
+        assert!(retry_refusal("ask").is_some());
+        assert!(retry_refusal("dictate").is_none());
+    }
+
+    #[test]
+    fn overlay_size_follows_the_target_monitors_scale() {
+        assert_eq!(size_at_scale((520, 440), 1.0, 1.0), (520, 440));
+        assert_eq!(size_at_scale((520, 440), 1.0, 1.5), (780, 660));
+        assert_eq!(size_at_scale((780, 660), 1.5, 1.0), (520, 440));
+        assert_eq!(size_at_scale((650, 550), 1.25, 1.75), (910, 770));
+        // A bad scale leaves the size alone rather than dividing by zero.
+        assert_eq!(size_at_scale((520, 440), 0.0, 1.5), (520, 440));
+    }
+
+    /// From a 100% monitor to a 150% one whose taskbar is 72 px: placed with the old 440 px
+    /// height, the rescaled 660 px window ran 220 px below the work area, under the taskbar.
+    #[test]
+    fn overlay_sits_inside_the_target_work_area() {
+        use settings::OverlayPosition::{BottomCenter, TopCenter};
+        let work = (1920, 0, 1920 + 2560, 1440 - 72);
+        let size = size_at_scale((520, 440), 1.0, 1.5);
+        let (x, y) = overlay_origin(work, size, 1.5, &BottomCenter);
+        assert_eq!(x, 1920 + (2560 - 780) / 2);
+        assert_eq!(y + size.1 as i32, work.3 - 6);
+        assert_eq!(overlay_origin(work, size, 1.5, &TopCenter), (x, 6));
+        // At 100% the placement is what it always was: 4 px from the edge.
+        let primary = (0, 0, 1920, 1032);
+        assert_eq!(overlay_origin(primary, (520, 440), 1.0, &BottomCenter), (700, 1032 - 440 - 4));
     }
 }

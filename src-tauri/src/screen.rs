@@ -35,10 +35,17 @@ pub(crate) const NEVER: &[&str] = &[
     "nordpass.exe", "roboform.exe", "proton pass.exe", "vellum.exe",
 ];
 
+/// Whether `process` (an exe name, as `AppContext::process` holds it) is a password manager or
+/// Vellum itself: never read, captured or sent, by any feature.
+pub fn is_blocked(process: &str) -> bool {
+    let p = process.to_ascii_lowercase();
+    NEVER.contains(&p.as_str())
+}
+
 /// Start reading the window `ctx` points at; the receiver yields once the read is done.
 /// `known`: terms Vellum already spells (dictionary, built-in vocabulary), left out of the list.
 pub fn start(ctx: &AppContext, known: Vec<String>) -> Option<oneshot::Receiver<ScreenContext>> {
-    if ctx.hwnd == 0 || NEVER.contains(&ctx.process.as_str()) {
+    if ctx.hwnd == 0 || is_blocked(&ctx.process) {
         return None;
     }
     if BUSY.swap(true, Ordering::AcqRel) {

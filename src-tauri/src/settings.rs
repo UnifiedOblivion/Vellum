@@ -4,14 +4,19 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const DEFAULT_STT_MODEL: &str = "nvidia/nemotron-3.5-transcribe";
-pub const DEFAULT_STT_FALLBACK: &str = "qwen/qwen3-asr-1.7b";
-/// Picked by the model test (src/model_bench.rs, 2026-11-26): fastest of 13 models on real
-/// dictations (median 446–487 ms vs 707 ms for Gemini 3.1 Flash-Lite) and the most faithful,
-/// with thinking switched fully off.
-pub const DEFAULT_CLEANUP_MODEL: &str = "deepseek/deepseek-v4.1-flash";
-/// Edit, Ask and the assistant: the same model won here too (tool choice 8/8 at ~300 ms median,
-/// reads screenshots). It accepts images, which screen questions need.
+/// Picked by the speech test (src/stt_bench.rs, 2026-12-04): fewest word errors of six models on
+/// 60 public English clips (8.4% vs 10.3% for Nemotron 3.5 Transcribe, the only gap outside the
+/// noise), median wait 674 ms.
+pub const DEFAULT_STT_MODEL: &str = "mistralai/voxtral-mini-transcribe-3-0";
+/// The previous default: almost as accurate and faster in the tail (p90 782 ms), so it makes a
+/// good hedge when the primary is slow.
+pub const DEFAULT_STT_FALLBACK: &str = "nvidia/nemotron-3.5-transcribe";
+/// Picked by the model test (src/model_bench.rs, 2026-12-04): judged best by all three blind
+/// reviewers on 55 real dictations against DeepSeek V4.1 Flash, the previous default, at the same
+/// median wait (683 ms vs 696 ms), with thinking at its lowest setting.
+pub const DEFAULT_CLEANUP_MODEL: &str = "z-ai/glm-5.3-flash";
+/// Edit, Ask and the assistant: DeepSeek V4.1 Flash won the 2026-11-26 test (tool choice 8/8 at
+/// ~300 ms median, reads screenshots). It accepts images, which screen questions need.
 pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -316,6 +321,8 @@ pub struct Settings {
     pub alarm_volume: f32,
     /// MCP servers the assistant can use (Notion, Linear, a local server, ...).
     pub connectors: Vec<Connector>,
+    /// Email accounts the assistant can read and send from (IMAP/SMTP; passwords live in DPAPI, never here).
+    pub mail_accounts: Vec<MailAccount>,
     /// Coding agent for start_coding_task when the user doesn't name one: an id from
     /// coding_agents.rs ("claude", "chatgpt", "gemini"…) or a T3 Code driver. "codex" from older
     /// builds reads as "chatgpt".
@@ -354,6 +361,56 @@ impl Default for CalendarSettings {
             alert_minutes: 10,
             google_client_id: String::new(),
             microsoft_client_id: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MailSecurity {
+    #[default]
+    Tls,
+    Starttls,
+}
+
+/// Non-secret configuration for one built-in IMAP/SMTP mail account. Passwords are stored only
+/// via Windows DPAPI (never in settings.json).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MailAccount {
+    /// Short unique slug (e.g. "gmail", "proton", "hostinger", "gmail-2").
+    pub id: String,
+    pub name: String,
+    /// Preset id: "gmail", "proton", "hostinger", or "custom".
+    pub preset: String,
+    /// Full email address used as From and default login username.
+    pub email: String,
+    /// Optional login username when it differs from `email`.
+    pub username: String,
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_security: MailSecurity,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: MailSecurity,
+    pub enabled: bool,
+}
+
+impl Default for MailAccount {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            preset: "custom".into(),
+            email: String::new(),
+            username: String::new(),
+            imap_host: String::new(),
+            imap_port: 993,
+            imap_security: MailSecurity::Tls,
+            smtp_host: String::new(),
+            smtp_port: 465,
+            smtp_security: MailSecurity::Tls,
+            enabled: true,
         }
     }
 }
@@ -463,6 +520,7 @@ impl Default for Settings {
             assistant_auto_memory: true,
             alarm_volume: 0.8,
             connectors: vec![],
+            mail_accounts: vec![],
             coding_agent: "claude".into(),
             coding_open_in: "terminal".into(),
             calendar: CalendarSettings::default(),
@@ -603,8 +661,13 @@ impl Settings {
     }
 }
 
-/// Atomic write: temp file then rename, so a crash never leaves a half-written file.
+/// Saves from the main window and the pill can arrive at once, and they share the temp file.
+static SAVE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// Atomic write: temp file then rename, so a crash never leaves a half-written file. One save
+/// at a time, so two writers never interleave in the temp file or rename it from under each other.
 pub fn save(s: &Settings) -> anyhow::Result<()> {
+    let _one_at_a_time = SAVE_LOCK.lock();
     let tmp = data_dir().join("settings.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
     std::fs::rename(&tmp, settings_path())?;
