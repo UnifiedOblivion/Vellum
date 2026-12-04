@@ -106,18 +106,14 @@ fn pick_next(has_active: bool, update_ready: bool, models_ready: bool) -> Option
 }
 
 fn mark_models_seen_silently(app: &AppHandle, state: &Arc<AppState>) {
-    let updated = {
-        let mut w = state.settings.write();
-        if w.default_models_seen >= settings::DEFAULT_MODELS_REVISION {
-            return;
-        }
-        w.default_models_seen = settings::DEFAULT_MODELS_REVISION;
-        w.clone()
-    };
+    if state.settings().default_models_seen >= settings::DEFAULT_MODELS_REVISION {
+        return;
+    }
     let h = app.clone();
     let st = state.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::save_settings_inner(&h, &st, updated).await {
+        let mark = |s: &mut Settings| s.default_models_seen = s.default_models_seen.max(settings::DEFAULT_MODELS_REVISION);
+        if let Err(e) = crate::edit_settings(&h, &st, mark).await {
             log::warn!("prompt: could not persist default_models_seen quietly: {e}");
         }
     });
@@ -257,7 +253,8 @@ fn ensure_waiter(app: &AppHandle) {
 }
 
 /// Re-checks live state at the exact moment the gate opens and promotes at most one queued prompt
-/// into `active`. Clears `waiter_running` once a prompt is activated or nothing remains.
+/// into `active`. Clears `waiter_running` once a prompt is activated; when nothing is promoted,
+/// the waiter loop clears it as it exits.
 fn try_materialize_next(app: &AppHandle, state: &Arc<AppState>) -> Option<Prompt> {
     let declined = update::declined_version();
     let just_updated = update::just_updated_on_launch();
@@ -270,10 +267,9 @@ fn try_materialize_next(app: &AppHandle, state: &Arc<AppState>) -> Option<Prompt
         loop {
             let next = pick_next(g.active.is_some(), g.update_queued, g.models_queued);
             match next {
-                None => {
-                    g.waiter_running = false;
-                    break None;
-                }
+                // The waiter loop decides whether to stop, under its own lock, so a prompt queued
+                // in between never starts a second waiter.
+                None => break None,
                 Some(NextKind::Update) => {
                     g.update_queued = false;
                     let eligible = avail.as_ref().filter(|a| {
@@ -364,12 +360,12 @@ pub fn update_prompt_close(app: AppHandle) {
 /// saves through the normal `save_settings` path, and returns the saved `Settings`.
 #[tauri::command]
 pub async fn models_prompt_reply(app: AppHandle, state: State<'_, Arc<AppState>>, accept: bool) -> Result<Settings, String> {
-    let mut next = state.settings();
-    settings::apply_default_models_reply(&mut next, accept);
-    let res = crate::save_settings_inner(&app, state.inner(), next.clone()).await;
+    let res = crate::edit_settings(&app, state.inner(), |s| {
+        settings::apply_default_models_reply(s, accept);
+    })
+    .await;
     finish_active(&app);
-    res?;
-    Ok(next)
+    res
 }
 
 #[cfg(test)]

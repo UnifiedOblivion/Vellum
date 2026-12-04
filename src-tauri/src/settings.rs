@@ -642,7 +642,10 @@ pub fn differing_model_slots(s: &Settings) -> Vec<ModelDiff> {
         }
     };
     check(ModelSlot::Speech, &s.stt_model, DEFAULT_STT_MODEL);
-    check(ModelSlot::SpeechBackup, &s.stt_fallback_model, DEFAULT_STT_FALLBACK);
+    // "No backup" is a choice made in Settings, not an old default: leave it alone.
+    if !s.stt_fallback_model.trim().is_empty() {
+        check(ModelSlot::SpeechBackup, &s.stt_fallback_model, DEFAULT_STT_FALLBACK);
+    }
     check(ModelSlot::Cleanup, &s.cleanup_model, DEFAULT_CLEANUP_MODEL);
     check(ModelSlot::Ask, &s.ask_model, DEFAULT_ASK_MODEL);
     if s.assistant_platform == PLATFORM_ELEVENLABS {
@@ -988,6 +991,16 @@ mod tests {
         s.tidy_with(|| false);
         assert_eq!(s.default_models_seen, 0);
         assert_eq!(check_default_models(&s), DefaultModelsDecision::MarkSeenSilently);
+    }
+
+    #[test]
+    fn a_speech_backup_turned_off_is_not_offered_back() {
+        let mut s = Settings { default_models_seen: 0, stt_fallback_model: String::new(), ..Settings::default() };
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::MarkSeenSilently);
+        s.stt_model = "openai/whisper-1".into();
+        assert_eq!(differing_model_slots(&s).iter().map(|d| d.slot).collect::<Vec<_>>(), vec![ModelSlot::Speech]);
+        apply_default_models_reply(&mut s, true);
+        assert_eq!(s.stt_fallback_model, "");
     }
 
     #[test]

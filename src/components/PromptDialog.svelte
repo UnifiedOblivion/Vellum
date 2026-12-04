@@ -109,6 +109,22 @@
     e.preventDefault();
     void decline();
   }}
+  onclose={() => {
+    // shut() sets open to false before this event arrives. Otherwise the browser closed the dialog
+    // itself (a second Esc can't be cancelled): keep it up while working, else treat it as No.
+    if (!open) return;
+    if (locked) {
+      dlg.showModal();
+      noBtn?.focus();
+      return;
+    }
+    void Promise.resolve(onno()).finally(() => {
+      closing = false;
+      running = false;
+      open = false;
+      onclosed?.();
+    });
+  }}
   onclick={(e) => {
     if (e.target === dlg) void decline();
   }}

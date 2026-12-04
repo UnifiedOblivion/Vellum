@@ -128,11 +128,17 @@ pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,ms
 /// Set when the main window is being created for a background prompt so its first paint shows
 /// with `SW_SHOWNOACTIVATE` instead of stealing focus from the user's current app.
 static MAIN_SHOW_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the main window is on screen but Tauri still records it as hidden, after
+/// `show_window_no_activate`. Tauri re-hides a window it thinks is hidden on its next state change
+/// (Minimize, Maximize), so the first time the window gains focus it is shown through Tauri as well;
+/// by then it is already the foreground window, so nothing is taken from another app.
+static MAIN_UNTRACKED_SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Show or surface the main window without taking focus from the user's current app.
 fn show_window_no_activate(w: &WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::*;
     memory::main_showing(w);
+    MAIN_UNTRACKED_SHOW.store(true, Ordering::Release);
     if let Some(hwnd) = hwnd_of(w) {
         unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -161,13 +167,18 @@ fn build_main_window(app: &AppHandle, url: String, focused: bool) {
         .build();
     match built {
         Ok(w) => set_taskbar_icon(&w),
-        Err(e) => log::error!("main window: {e}"),
+        Err(e) => {
+            log::error!("main window: {e}");
+            // No window means no Destroyed event: free a prompt that was waiting on this one.
+            prompt::main_window_closed(app);
+        }
     }
 }
 
 pub fn open_main(app: &AppHandle, section: Option<&str>) {
     MAIN_SHOW_SILENT.store(false, Ordering::Release);
     if let Some(w) = app.get_webview_window("main") {
+        MAIN_UNTRACKED_SHOW.store(false, Ordering::Release);
         memory::main_showing(&w);
         let _ = w.unminimize();
         let _ = w.show();
@@ -269,6 +280,29 @@ async fn save_settings(app: AppHandle, state: S<'_>, settings: Settings) -> Resu
 /// prompt), so disk writes, side effects, and change events stay identical.
 pub(crate) async fn save_settings_inner(app: &AppHandle, state: &Arc<AppState>, settings: Settings) -> Result<(), String> {
     let _turn = SAVE_TURN.lock().await;
+    save_settings_locked(app, state, settings).await
+}
+
+/// A change made in Rust (the default-models prompt): applied to the settings as they stand once
+/// this save's turn comes, so a save queued just before it is built on, not overwritten. The main
+/// window gets the changed fields as a patch, so its next whole-object save doesn't undo them.
+pub(crate) async fn edit_settings(app: &AppHandle, state: &Arc<AppState>, edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let _turn = SAVE_TURN.lock().await;
+    let before = serde_json::to_value(state.settings()).map_err(|e| e.to_string())?;
+    let mut next = state.settings();
+    edit(&mut next);
+    save_settings_locked(app, state, next.clone()).await?;
+    let after = serde_json::to_value(&next).map_err(|e| e.to_string())?;
+    if let (serde_json::Value::Object(b), serde_json::Value::Object(a)) = (before, after) {
+        let patch: serde_json::Map<String, serde_json::Value> = a.into_iter().filter(|(k, v)| b.get(k) != Some(v)).collect();
+        if !patch.is_empty() {
+            let _ = app.emit_to("main", "vellum://settings-patch", serde_json::Value::Object(patch));
+        }
+    }
+    Ok(next)
+}
+
+async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: Settings) -> Result<(), String> {
     let prev = state.settings();
     let onboarded_now = !prev.onboarded && settings.onboarded;
     let login = (prev.launch_at_login != settings.launch_at_login && sandbox::system()).then_some(settings.launch_at_login);
@@ -1206,6 +1240,12 @@ pub fn run() {
             }
             match event {
                 tauri::WindowEvent::Resized(_) => memory::main_resized(window.app_handle()),
+                // See MAIN_UNTRACKED_SHOW: the window is in front now, so Tauri can record it shown.
+                tauri::WindowEvent::Focused(true) => {
+                    if MAIN_UNTRACKED_SHOW.swap(false, Ordering::AcqRel) {
+                        let _ = window.show();
+                    }
+                }
                 // The window is gone, however it was closed (its × button, Alt+F4, the taskbar),
                 // and the page's own timers went with it.
                 tauri::WindowEvent::Destroyed => {
