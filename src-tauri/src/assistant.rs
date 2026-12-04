@@ -35,6 +35,8 @@ pub struct Assistant {
     reminders_changed: tokio::sync::Notify,
     /// The window the user was in when they asked, for look_at_screen.
     hwnd: Mutex<isize>,
+    /// That window's exe, so look_at_screen can refuse a password manager.
+    process: Mutex<String>,
     /// Counts turns, so a confirmation can be tied to the user speaking again.
     turn_no: AtomicU64,
     /// Actions that asked the user for a yes: canonical call -> the turn that asked.
@@ -58,6 +60,7 @@ pub fn init(recall: Recall) {
         cancel: AtomicU64::new(0),
         reminders_changed: tokio::sync::Notify::new(),
         hwnd: Mutex::new(0),
+        process: Mutex::new(String::new()),
         turn_no: AtomicU64::new(0),
         asked: Mutex::new(Default::default()),
         last_exchange: Mutex::new(None),
@@ -214,10 +217,19 @@ fn drop_images(messages: &mut [Value]) {
     }
 }
 
+/// Whether a turn still owns the card and the conversation: no newer turn has started and the
+/// card has not been closed since it began (research's `on_card` asks the same).
+fn owns_card(turn: u64, turn_now: u64, closed: u64, closed_now: u64) -> bool {
+    turn_now == turn && closed_now == closed
+}
+
 pub struct TurnResult {
     pub text: String,
     pub llm_ms: u64,
     pub cost: f64,
+    /// A newer turn started before this one finished. Its answer is partial and the card shows
+    /// the newer one, so callers neither save it nor hand it to Copy and Insert.
+    pub replaced: bool,
 }
 
 pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: TurnInput) -> Result<TurnResult, OrError> {
@@ -229,7 +241,10 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
     let live = || a.cancel.load(Ordering::Acquire) == my;
     let t0 = Instant::now();
     *a.hwnd.lock() = input.ctx.hwnd;
+    *a.process.lock() = input.ctx.process.clone();
+    let closed = CARDS_CLOSED.load(Ordering::Acquire);
     let turn_no = a.turn_no.fetch_add(1, Ordering::AcqRel) + 1;
+    let newest = || owns_card(turn_no, a.turn_no.load(Ordering::Acquire), closed, CARDS_CLOSED.load(Ordering::Acquire));
 
     let (mut messages, new_thread) = {
         let mut c = a.convo.lock();
@@ -370,7 +385,8 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
                     || call.name == "delete_note"
                     || call.name == "operate_app"
                     || crate::mcp::is_mcp(&call.name)
-                    || crate::calendar::is_calendar(&call.name))
+                    || crate::calendar::is_calendar(&call.name)
+                    || crate::mail::is_mail(&call.name))
                 && out.content.starts_with("needs_confirmation");
             if asking {
                 a.asked.lock().insert(gate, turn_no);
@@ -429,32 +445,53 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
             u.say(rest);
         }
     }
-    if !sources.is_empty() {
-        emit(app, Event::Sources { items: sources.clone() });
-    }
+    // A turn stopped (Esc, the card's Stop, a follow-up) and already replaced by a newer one, or
+    // whose card was closed, leaves the conversation alone and says nothing more: its Done or
+    // Error would end the newer turn's streaming on the same card, and its messages would
+    // overwrite the newer turn's. Stopped with nothing newer, it ends as before: its exchange is
+    // kept for a follow-up, and its Done takes the card out of "thinking" (the Stop button
+    // relies on that). Decided, and sent, under the conversation's lock, which a newer turn takes
+    // right after counting itself and before its Start: either it is counted first and this turn
+    // is silent, or it starts from this exchange and its Start follows this Done. (An emit from
+    // here only posts to the UI thread's queue, so holding the lock over it never waits on it.)
     {
         let mut c = a.convo.lock();
-        // The next turn swaps this turn's images out before sending anyway; doing it now keeps
-        // several MB of screenshots from waiting in memory until then.
-        let mut messages = messages;
-        drop_images(&mut messages);
-        c.messages = trim(messages);
-        c.last = Some(Instant::now());
-    }
-    match result {
-        Ok(()) => emit(app, Event::Done { ms: t0.elapsed().as_millis() as u64 }),
-        Err(ref e) => emit(app, Event::Error { message: e.to_string() }),
+        if newest() {
+            // The next turn swaps this turn's images out before sending anyway; doing it now keeps
+            // several MB of screenshots from waiting in memory until then.
+            let mut messages = messages;
+            drop_images(&mut messages);
+            c.messages = trim(messages);
+            c.last = Some(Instant::now());
+            if !sources.is_empty() {
+                emit(app, Event::Sources { items: sources.clone() });
+            }
+            match result {
+                Ok(()) => emit(app, Event::Done { ms: t0.elapsed().as_millis() as u64 }),
+                Err(ref e) => emit(app, Event::Error { message: e.to_string() }),
+            }
+        } else {
+            log::info!("assistant: turn {turn_no} was replaced before it finished; its exchange is dropped");
+        }
     }
     if let Some(u) = utter {
         u.finish().await;
     }
-    // The minute for a follow-up starts when it stops talking.
-    a.convo.lock().last = Some(Instant::now());
+    // The minute for a follow-up starts when it stops talking; a newer turn keeps its own.
+    {
+        let mut c = a.convo.lock();
+        if newest() {
+            c.last = Some(Instant::now());
+        }
+    }
     result?;
     log::info!("assistant: first token {first_ms} ms, turn {} ms", t0.elapsed().as_millis());
     let answer = answer.trim().to_string();
-    learn_from(app, key, &s, &input.question, &answer, memory_tool_used);
-    Ok(TurnResult { text: answer, llm_ms: first_ms, cost })
+    let replaced = a.turn_no.load(Ordering::Acquire) != turn_no;
+    if !replaced {
+        learn_from(app, key, &s, &input.question, &answer, memory_tool_used);
+    }
+    Ok(TurnResult { text: answer, llm_ms: first_ms, cost, replaced })
 }
 
 /// Hand a finished exchange to the memory curator in the background (curator.rs). The previous
@@ -558,6 +595,7 @@ pub(crate) fn system_prompt(s: &Settings, ctx: &AppContext, recall: &Recall) -> 
         );
     }
     p.push_str(&crate::calendar::prompt(s));
+    p.push_str(&crate::mail::prompt(s));
     if !ctx.app_name.is_empty() {
         p.push_str(&format!("The user is in {} (window \"{}\").\n", ctx.app_name, ctx.title));
     }
@@ -654,6 +692,7 @@ pub(crate) fn tool_schemas(s: &Settings) -> Vec<Value> {
     }
     v.push(crate::agents::schema(&s.coding_agent, &s.coding_open_in));
     v.extend(crate::calendar::schemas(s));
+    v.extend(crate::mail::schemas(s));
     v.push(crate::winsettings::schema());
     v.push(crate::operate::schema());
     v.extend(crate::mcp::schemas());
@@ -694,6 +733,7 @@ fn running_label(name: &str, args: &Value) -> String {
         "look_at_screen" => "Checking screen…".into(),
         "start_coding_task" => crate::agents::label(args),
         n if crate::calendar::is_calendar(n) => crate::calendar::label(n).unwrap_or("Calendar…").to_string(),
+        n if crate::mail::is_mail(n) => crate::mail::label(n, args).unwrap_or("Mail…").to_string(),
         "windows_setting" => {
             let what = match arg("setting").replace('_', " ") {
                 w if w.is_empty() => "a setting".to_string(),
@@ -844,6 +884,9 @@ async fn run_tool(
             Some(q) => ok(format!("stopped the research on \"{q}\"; nothing was saved"), "Research stopped".into()),
             None => fail("no research is running"),
         },
+        "look_at_screen" if crate::screen::is_blocked(&a.process.lock()) => {
+            fail("the window in front is a password manager, which Vellum never captures")
+        }
         "look_at_screen" => {
             let hwnd = *a.hwnd.lock();
             match tokio::task::spawn_blocking(move || context::screenshot_window(hwnd, 1600)).await.ok().flatten() {
@@ -856,6 +899,7 @@ async fn run_tool(
         }
         "start_coding_task" => crate::agents::run(args, &s.coding_agent, &s.coding_open_in).await,
         n if crate::calendar::is_calendar(n) => crate::calendar::run(app, s, n, args).await,
+        n if crate::mail::is_mail(n) => crate::mail::run(app, s, n, args).await,
         "windows_setting" => crate::winsettings::run(args).await,
         "operate_app" => {
             let user_hwnd = *a.hwnd.lock();
@@ -1102,6 +1146,17 @@ async fn research_ready(app: &AppHandle, state: &Arc<AppState>, question: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_owns_the_card_until_a_newer_turn_or_a_close() {
+        // Nothing since it began (stopped by Esc or the card's Stop, or not): it still ends the card.
+        assert!(owns_card(7, 7, 2, 2));
+        // A follow-up started: the stopped turn neither reports nor saves.
+        assert!(!owns_card(7, 8, 2, 2));
+        // The card was closed (Dismiss, Snooze): the conversation it ended stays ended.
+        assert!(!owns_card(7, 7, 2, 3));
+        assert!(!owns_card(7, 8, 2, 3));
+    }
 
     #[test]
     fn trim_keeps_system_and_starts_at_a_user_turn() {

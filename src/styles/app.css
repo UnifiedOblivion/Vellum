@@ -815,6 +815,32 @@ p .keys,
   transform: scale(0.97);
 }
 
+/* ---------- the travelling selection plate (lib/plate.ts) ----------
+   A second rail's chosen-row fill, one element that slides to the row you choose, as the main
+   rail's does. It fades in where it first lands; moving between rows it slides on the rail's
+   curve (transform) while its size eases to the new row's. */
+.sel-plate {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  border-radius: var(--plate-r, var(--r-md));
+  background: var(--rail-row-selected);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-std);
+}
+.sel-plate.on {
+  opacity: 1;
+}
+.sel-plate.glide {
+  transition:
+    opacity var(--dur-fast) var(--ease-std),
+    transform 200ms var(--ease-snap),
+    width 200ms var(--ease-out),
+    height 200ms var(--ease-out);
+}
+
 /* Windows high contrast: let the system colours draw every edge and selection. */
 @media (forced-colors: active) {
   .rows,
@@ -852,6 +878,10 @@ p .keys,
   }
   .lit-well svg [stroke="none"] {
     fill: CanvasText;
+  }
+  /* The system draws the chosen row (an outline or Highlight on the row itself). */
+  .sel-plate {
+    display: none;
   }
 }
 

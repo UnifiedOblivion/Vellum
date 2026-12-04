@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { flip } from "svelte/animate";
+  import { cubicOut } from "svelte/easing";
+  import { isCalm } from "../lib/motion";
   import { toasts, dismissToast, runToast, undoableToast } from "../lib/toast.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "../lib/icons";
@@ -22,6 +25,8 @@
 
 <div class="toaster" role="status" aria-live="polite">
   {#each toasts as t (t.id)}
+    <!-- When a toast arrives or leaves, the others glide to their new places instead of jumping. -->
+    <div class="slot" animate:flip={{ duration: isCalm() ? 0 : 220, easing: cubicOut }}>
     {#if t.action}
       <!-- A toast with an action is a group: its line, then the one button. -->
       <div class="toast {t.kind} acts" class:leaving={t.leaving} style:--life="{t.ms}ms">
@@ -37,6 +42,7 @@
         <span class="life" aria-hidden="true"></span>
       </button>
     {/if}
+    </div>
   {/each}
 </div>
 
@@ -52,6 +58,11 @@
     gap: 8px;
     z-index: 50;
     pointer-events: none;
+  }
+  .slot {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 100%;
   }
   /* A compact obsidian card: a bare drawn glyph, the line, and a hairline of its lifetime. */
   .toast {

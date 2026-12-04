@@ -58,7 +58,7 @@
     <aside class="proof" aria-label="Preview">
       <div class="proof-head">
         <span class="proof-title">Preview</span>
-        <span class="proof-note">Sample preview; live AI cleanup may vary slightly.</span>
+        <span class="proof-note">Sample preview. Live cleanup may vary.</span>
         <span class="proof-view">
           <Segmented
             label="Preview sample"

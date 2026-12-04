@@ -113,6 +113,7 @@ export interface Settings {
   /** Loudness of the alarm sound, 0–1. */
   alarmVolume: number;
   connectors: Connector[];
+  mailAccounts: MailAccount[];
   /** The coding agent used when the user names none: a CodingAgent id ("claude", "chatgpt",
    *  "gemini"…). An old "codex" is read as "chatgpt" by the backend. */
   codingAgent: string;
@@ -214,6 +215,31 @@ export interface ConnectorStatus {
   id: string;
   state: "off" | "connecting" | "ready" | "signin" | "error";
   message: string;
+  tools: { name: string; title: string; readOnly: boolean }[];
+}
+
+export type MailSecurity = "tls" | "starttls";
+
+export interface MailAccount {
+  id: string;
+  name: string;
+  preset: "gmail" | "proton" | "hostinger" | "custom";
+  email: string;
+  username: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+  enabled: boolean;
+}
+
+export interface MailStatus {
+  id: string;
+  state: "off" | "connecting" | "ready" | "signin" | "error";
+  message: string;
+  hasPassword: boolean;
   tools: { name: string; title: string; readOnly: boolean }[];
 }
 
@@ -518,6 +544,10 @@ export const api = {
   connectorSetToken: (id: string, token: string) => invoke<ConnectorStatus>("connector_set_token", { id, token }),
   connectorSignOut: (id: string) => invoke<void>("connector_sign_out", { id }),
   connectorReconnect: (id: string) => invoke<ConnectorStatus>("connector_reconnect", { id }),
+  mailStatuses: () => invoke<MailStatus[]>("mail_statuses"),
+  mailSavePassword: (id: string, password: string) => invoke<MailStatus>("mail_save_password", { id, password }),
+  mailTest: (id: string) => invoke<MailStatus>("mail_test", { id }),
+  mailSignOut: (id: string) => invoke<MailStatus>("mail_sign_out", { id }),
   codingProjects: () => invoke<string[]>("coding_projects"),
   /** The coding agents on this PC and where each can run (detected, cached for half a minute). */
   codingAgents: () => invoke<CodingAgent[]>("coding_agents_list"),

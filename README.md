@@ -73,7 +73,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | --- | --- |
 | **No clipped first words** | The mic keeps a 400 ms pre-roll, so the start of a sentence is never lost. |
 | **Long dictations** | After 12 seconds, finished stretches are transcribed while you keep talking. Up to 20 minutes a recording. |
-| **A backup transcriber** | A second speech model steps in when the first is slow or fails. Auto-detect or 17 languages. |
+| **A backup transcriber** | Defaults to Mistral Voxtral Mini Transcribe 3 with NVIDIA Nemotron 3.5 Transcribe stepping in when the first is slow or fails. Auto-detect or 17 languages. |
 | **Names spelled right** | Reads the names and identifiers in the window you're dictating into, on your PC, and uses them. It never inserts a term you didn't say. |
 | **Clean pasting** | Your clipboard comes back afterwards and dictations stay out of Clipboard History. A typing mode skips the clipboard altogether. |
 | **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd>, and say what to change: shorter, friendlier, in Spanish, as a list. With nothing selected, it writes at the cursor. |
@@ -92,6 +92,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows, apps, files, weather, and power. |
 | **Works other apps** | Clicks through other apps' controls with each step highlighted (<kbd>Esc</kbd> stops), and hands coding tasks to agents you have installed, such as Claude Code, Codex, Gemini, Cursor, and OpenCode. |
 | **Remembers and reminds** | Timers, reminders, and alarms; a Google, Microsoft, or on-PC calendar (under **Connectors › Calendar**); Markdown notes; and a memory you can read and edit. Save any answer as a note with one click. |
+| **Reads and sends email** | Built-in IMAP/SMTP mail connectors under **Connectors** for Gmail (app password), Proton Mail (through Proton Mail Bridge), Hostinger Mail, and any custom IMAP/SMTP server. Lists, searches, reads, sends, and replies — sending and replying always ask first. |
 | **Connects to your tools** | 23 ready-made MCP connectors (Notion, Linear, GitHub, Jira, Figma, Stripe, and more), plus any remote or local MCP server. |
 | **Asks before acting** | Anything that sends, posts, deletes, pays, notifies guests, or shuts down waits for your yes. The check lives in the app's core, so the model can't talk its way past it. |
 
@@ -115,12 +116,12 @@ Vellum refuses a combination another action already uses, or one that would get 
 | Feature | What it does |
 | --- | --- |
 | **Command palette** | Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere in Vellum to jump to any page, setting, action, dictation, or note. Searches only this PC. |
-| **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), inline cleanup changes, three detail views (Changes, Final text, and Original), a dotted stage timing rail, cost, **Save as note** on answers, **Retry** from saved audio, and 6-second **Undo** on delete. |
-| **Answers** | The last 20 assistant replies, one click from the pill, with one-click **Save note** to keep any answer in Notes. |
-| **Home** | A live test box with a proof bar (timing, changes, and **See changes**), four 14-day dot-spark metrics, a 70-day activity horizon, and an hour-of-day grid. |
+| **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), inline cleanup changes, three detail views (Changes, Final text, and Original), a dotted stage timing rail, cost, **Save as note** on answers, **Retry** from saved audio for failed dictations, and 6-second **Undo** on delete. |
+| **Answers** | The last 20 assistant replies, one click from the pill, with one-click **Save note** on both the live answer card and the reader. |
+| **Home** | A live test box with a proof bar (timing, changes, and **See changes**), clickable Recent rows that open in History, four 14-day dot-spark metrics, a 70-day activity horizon, and an hour-of-day grid. |
 | **Dictionary & snippets** | 216 built-in spellings of tech and AI terms, your own words with fixes for misheard ones, and spoken shortcuts that expand into text. |
-| **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Redline / Clean proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models**. |
-| **Settings & undo** | Regrouped sidebar and Settings with **Find a setting**, Calendar under **Connectors**, and 6-second **Undo** toasts (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) in place of delete prompts for local items. |
+| **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Redline / Clean proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models** (defaulting to **GLM 5.3 Flash**, alongside six other measured models). |
+| **Settings & undo** | Regrouped sidebar and Settings with **Find a setting**, Mail and Calendar under **Connectors**, and 6-second **Undo** toasts (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) in place of delete prompts for local items, memory facts, and non-repeating reminders. |
 | **Updates** | Checks GitHub Releases at launch and every 6 hours, verifies the installer's signature, waits until you're not dictating, and keeps your data. |
 | **Accessibility** | Full keyboard navigation, reduced motion, Windows high contrast, and your choice of accent color. |
 
@@ -177,7 +178,7 @@ Vellum has no telemetry, no analytics, and no Vellum backend server.
 | `history.db` | Local SQLite dictation history and usage stats (optional 1, 7, 30, or 90-day retention; can be disabled) |
 | `assistant.db` | Local SQLite database for notes, research reports, reminders, alarms, and memory facts |
 | `calendar.db` | Local SQLite calendar (used when you select **On this PC** under **Connectors › Calendar**) |
-| `connectors/` | OAuth refresh tokens, optional Google client secret, and MCP bearer tokens encrypted with Windows DPAPI (`CryptProtectData`) |
+| `connectors/` | OAuth refresh tokens, optional Google client secret, MCP bearer tokens, and mail passwords encrypted with Windows DPAPI (`CryptProtectData`) |
 | `recordings/` | 16 kHz WAV audio written prior to STT; deleted immediately after insertion unless **Keep audio recordings** is on or a dictation fails |
 | `icons/` | Cached app icons for History entries |
 | `vellum.log` | Operational log rotated at 2 MB to `vellum.old.log`; never logs transcript text |
@@ -185,7 +186,7 @@ Vellum has no telemetry, no analytics, and no Vellum backend server.
 ### Credentials, network, and boundaries
 
 - **Keys:** your OpenRouter key (and an optional ElevenLabs key) live in Windows Credential Manager, never in `settings.json`.
-- **Where data goes:** only from your PC to OpenRouter (speech, cleanup, the assistant), public web pages the assistant reads for research, Open-Meteo for weather, GitHub for updates, and services you connect yourself.
+- **Where data goes:** only from your PC to OpenRouter (speech, cleanup, the assistant), public web pages the assistant reads for research, Open-Meteo for weather, GitHub for updates, and mail, calendar, or MCP services you connect yourself.
 - **Your controls:** **Settings › Privacy** can limit OpenRouter to providers that keep no data, stop the assistant's screenshots (dictation never sends one), turn off on-screen terms, and turn off or expire history. Password fields and password managers are always skipped.
 
 ## Build from source
@@ -225,7 +226,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.2.0 -m "Horizon UI, command palette, and history inspector" && git push origin v0.2.0
+git tag -a v0.3.0 -m "Built-in mail connectors, new default models, and reliability fixes" && git push origin v0.3.0
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.
@@ -248,8 +249,8 @@ Vellum/
 │   └── pages/                # Home, History, Dictionary, Styles, Assistant, Notes, Connectors, Shortcuts, Settings, Tour
 ├── src-tauri/src/            # Native Rust core (hotkey, audio, pipeline, openrouter, cleanup, vocab,
 │                             # insert, screen, ink, assistant, tools, winsettings, operate, research,
-│                             # coding_agents, mcp, calendar, speech, history, pending, recall, pill,
-│                             # memory, sandbox, update, secrets)
+│                             # coding_agents, mcp, mail, calendar, speech, history, pending, recall,
+│                             # pill, memory, sandbox, update, secrets)
 ├── DESIGN.md                 # Obsidian Press / Horizon design system
 └── PRODUCT.md                # Product scope and principles
 ```

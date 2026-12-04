@@ -2,8 +2,7 @@
   import { store } from "../lib/store.svelte";
   import { api, uid, type BuiltinGroup, type BuiltinTerm } from "../lib/api";
   import { onMount } from "svelte";
-  import { slide } from "svelte/transition";
-  import { cubicOut } from "svelte/easing";
+  import { drawer, row } from "../lib/drawer";
   import { isCalm } from "../lib/motion";
   import Segmented from "../components/Segmented.svelte";
   import Icon from "../components/Icon.svelte";
@@ -70,8 +69,10 @@
   function addMissing() {
     term = check.trim();
     check = "";
-    termInput?.focus();
-    window.scrollTo({ top: 0, behavior: isCalm() ? "auto" : "smooth" });
+    // The page scrolls inside the window's workspace (#page), not the window itself. Focus
+    // without its own jump, so the scroll up stays smooth.
+    termInput?.focus({ preventScroll: true });
+    document.getElementById("page")?.scrollTo({ top: 0, behavior: isCalm() ? "auto" : "smooth" });
   }
 
   const s = $derived(store.settings!);
@@ -89,12 +90,16 @@
     const t = term.trim();
     if (!t) return;
     const soundsLike = heard.split(",").map((x) => x.trim()).filter(Boolean);
+    const had = !!known;
     store.update((st) => {
       const existing = st.dictionary.find((d) => d.term.toLowerCase() === t.toLowerCase());
-      if (existing) existing.soundsLike = [...new Set([...existing.soundsLike, ...soundsLike])];
-      else st.dictionary.unshift({ id: uid(), term: t, soundsLike });
+      if (existing) {
+        // The spelling just typed is the one wanted, capitals and all.
+        existing.term = t;
+        existing.soundsLike = [...new Set([...existing.soundsLike, ...soundsLike])];
+      } else st.dictionary.unshift({ id: uid(), term: t, soundsLike });
     });
-    toast(`Added “${t}” to Dictionary`);
+    toast(had ? `Updated “${t}” in Dictionary` : `Added “${t}” to Dictionary`);
     term = "";
     heard = "";
   }
@@ -106,7 +111,6 @@
     trigger = "";
     expansion = "";
   }
-  const drawer = () => ({ duration: isCalm() ? 0 : 200, easing: cubicOut });
 </script>
 
 <PageActions>
@@ -129,6 +133,7 @@
 <p class="lede page-lede">Add custom spellings and spoken text snippets. Both run on this PC before text is inserted.</p>
 
 {#if tab === "words"}
+<div class="view">
   <!-- The quick-add strip: both fields and the button on one line; as you type, the rule it will
        add reads back along its foot. -->
   <form class="quick" class:armed={!!term.trim()} onsubmit={addWord} aria-label="Add a word">
@@ -144,7 +149,7 @@
       <button class="btn primary" type="submit" disabled={!term.trim()}><Icon name="plus" size={15} />Add word</button>
     </div>
     {#if term.trim()}
-      <div class="seam" transition:slide={drawer()}>
+      <div class="seam" transition:drawer>
         <p class="rule">
           {#if heardList.length}
             <span class="said">{heardList.map((h) => `“${h}”`).join(", ")}</span>
@@ -152,7 +157,8 @@
           {/if}
           <b class="spell">{term.trim()}</b>
           {#if !heardList.length}<span class="aside"><Icon name="check" size={12} />Spelling only</span>{/if}
-          {#if known}<span class="aside">Already listed; what you add here joins it.</span>{/if}
+          {#if known && known.term !== term.trim()}<span class="aside">Already listed as {known.term}; this spelling replaces it.</span>
+          {:else if known}<span class="aside">Already listed; what you add here joins it.</span>{/if}
         </p>
       </div>
     {/if}
@@ -169,7 +175,7 @@
       <h2 class="list-title" id="words-h">Your words<span class="n num">{s.dictionary.length}</span></h2>
       <ul class="folio table" aria-label="Words">
         {#each words as d (d.id)}
-          <li>
+          <li transition:row={{ on: !filter.trim() }}>
             <span class="term">{d.term}</span>
             <span class="heard">
               {#if d.soundsLike.length}
@@ -222,7 +228,7 @@
       </div>
 
       {#if check.trim()}
-        <div class="bt-answer" aria-live="polite" transition:slide={drawer()}>
+        <div class="bt-answer" aria-live="polite" transition:drawer>
           {#if matches.length}
             <ul class="bt-result-list">
               {#each matches.slice(0, MAX_SHOWN) as m (m.term)}
@@ -260,7 +266,7 @@
       {/if}
 
       {#if showBuiltin}
-        <div class="bt-drawer" id="builtin-drawer" transition:slide={drawer()}>
+        <div class="bt-drawer" id="builtin-drawer" transition:drawer>
           <div class="bt-cats-bar" role="tablist" aria-label="Built-in term categories">
             {#each [{ name: "all", label: "All", n: all.length }, ...groups.map((g) => ({ name: g.name, label: g.name, n: g.terms.length }))] as c (c.name)}
               <button class="bt-cat-pill" class:active={activeCat === c.name} type="button" role="tab" aria-selected={activeCat === c.name} onclick={() => (activeCat = c.name)}
@@ -294,7 +300,9 @@
       {/if}
     </section>
   {/if}
+</div>
 {:else}
+<div class="view">
   <form class="quick" class:armed={!!trigger.trim()} onsubmit={addSnippet} aria-label="Add a snippet">
     <div class="fields">
       <label class="f">
@@ -308,7 +316,7 @@
       <button class="btn primary" type="submit" disabled={!trigger.trim() || !expansion.trim()}><Icon name="plus" size={15} />Add snippet</button>
     </div>
     {#if trigger.trim()}
-      <div class="seam" transition:slide={drawer()}>
+      <div class="seam" transition:drawer>
         <p class="rule">
           <span class="said">“{trigger.trim()}”</span>
           <span class="to"><Icon name="arrowRight" size={13} /><span class="sr">inserts</span></span>
@@ -328,7 +336,7 @@
       <h2 class="list-title" id="snippets-h">Your snippets<span class="n num">{s.snippets.length}</span></h2>
       <ul class="folio table snippets" aria-label="Snippets">
         {#each s.snippets as sn (sn.id)}
-          <li>
+          <li transition:row>
             <span class="term">“{sn.trigger}”</span>
             <span class="heard">
               <span class="from right" aria-hidden="true"><Icon name="arrowRight" size={13} /></span>
@@ -346,9 +354,20 @@
       </ul>
     </section>
   {/if}
+</div>
 {/if}
 
 <style>
+  /* Words and Snippets arrive the way a page does: a 140ms fade and a 3px rise, once. */
+  .view {
+    animation: view-in 140ms var(--ease-out) backwards;
+  }
+  @keyframes view-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
   /* ---------- the top bar's filter ---------- */
   .tb-filter {
     flex: 0 1 200px;

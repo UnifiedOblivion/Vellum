@@ -2,7 +2,7 @@
 //!
 //! The overlay window stays click-through so it never blocks the app underneath. This module
 //! watches the pointer (GetCursorPos about 30 times a second, a few microseconds each, never
-//! waiting on the UI thread) and lets
+//! waiting on the UI thread, and not at all while nothing the pointer could reach is drawn) and lets
 //! clicks through only while the pointer is over the pill's hot area or its open menu, or while a
 //! card (an answer or an error) is up. The overlay reports those areas in CSS pixels whenever its
 //! layout changes (`pill_zones`).
@@ -46,10 +46,22 @@ impl Zones {
             || self.aside.is_some_and(|a| a.contains(x, y))
             || (menu_open && self.menu.is_some_and(|m| m.contains(x, y)))
     }
+
+    fn any(&self) -> bool {
+        self.hot.is_some() || self.aside.is_some() || self.menu.is_some()
+    }
 }
 
 fn should_take_clicks(card: bool, hover: bool, menu: bool) -> bool {
     card || hover || menu
+}
+
+/// Whether the pointer watcher has anything to look at. With no zone reported, no menu open and
+/// the hover already cleared, a check can only find "not hovered" again, so the watcher sleeps
+/// until `wake` instead of every 33 ms. Hover is decided from the zones alone, and every change to
+/// them (`set_zones`, `set_menu`) wakes it, so a pill that becomes reachable is seen at once.
+fn should_watch(zones: bool, menu: bool, hover: bool) -> bool {
+    zones || menu || hover
 }
 
 fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, esc: bool) -> bool {
@@ -77,13 +89,24 @@ pub fn send(ev: HotkeyEvent) {
     }
 }
 
-/// The pointer watcher, so a change here is looked at now instead of after the current nap.
+/// The pointer watcher, so a change here is looked at now instead of after the current nap (or,
+/// with nothing to watch, at all: it sleeps until woken).
 static WATCHER: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+/// Esc went down while the menu was open (hotkey.rs, which swallows it so the app behind never
+/// sees it); the watcher closes the menu.
+static ESC: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
     if let Some(t) = WATCHER.lock().as_ref() {
         t.unpark();
     }
+}
+
+/// Esc for the open menu, from the keyboard hook. Only a flag and an unpark, so the hook returns
+/// at once; the menu closes on the watcher thread.
+pub fn esc() {
+    ESC.store(true, Ordering::Release);
+    wake();
 }
 
 pub fn set_mode(app: &AppHandle, mode: IdlePill) {
@@ -109,8 +132,18 @@ pub fn set_zones(hot: Option<Rect>, aside: Option<Rect>, menu: Option<Rect>) {
     wake();
 }
 
+/// Whether the pill's menu or Answers panel is open. The keyboard hook reads it on Esc, which it
+/// swallows only while the menu is open.
+pub fn menu_open() -> bool {
+    MENU.load(Ordering::Relaxed)
+}
+
 pub fn set_menu(app: &AppHandle, open: bool) {
     if MENU.swap(open, Ordering::Relaxed) != open {
+        if open {
+            // An Esc meant for an earlier menu must not close this one.
+            ESC.store(false, Ordering::Release);
+        }
         let _ = app.emit_to("overlay", "vellum://pill-menu", open);
         if open {
             crate::memory::overlay_active(app);
@@ -144,9 +177,7 @@ fn apply(app: &AppHandle) {
 
 /// Watch the pointer for as long as Vellum runs.
 pub fn start(app: AppHandle) {
-    if let Ok(h) = std::thread::Builder::new().name("pill-pointer".into()).spawn(move || watch(app)) {
-        *WATCHER.lock() = Some(h.thread().clone());
-    }
+    let _ = std::thread::Builder::new().name("pill-pointer".into()).spawn(move || watch(app));
 }
 
 /// The pointer check rate. It stays this fast everywhere: a pen or touch tap lands on the pill
@@ -158,14 +189,26 @@ fn watch(app: AppHandle) {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindow};
+    // Registered from inside the thread, before its first look at the zones: a change made
+    // before this is seen by that look, and one made after it wakes the thread, so the first
+    // zones the overlay reports can never be missed while it sleeps.
+    *WATCHER.lock() = Some(std::thread::current());
     let mut was_down = false;
     // The overlay lives all day: its handle is looked up once (Tauri's lookup and scale factor
     // each wait on the UI thread), and the scale comes straight from the window's DPI.
     let mut overlay: Option<HWND> = None;
     loop {
-        let idle_never = *MODE.lock() == IdlePill::Never && !MENU.load(Ordering::Relaxed);
-        let nap = if idle_never && !HOVER.load(Ordering::Relaxed) { 120 } else { NEAR };
-        std::thread::park_timeout(Duration::from_millis(nap));
+        let menu_open = MENU.load(Ordering::Relaxed);
+        let hover = HOVER.load(Ordering::Relaxed);
+        if should_watch(ZONES.lock().any(), menu_open, hover) {
+            let idle_never = *MODE.lock() == IdlePill::Never && !menu_open;
+            let nap = if idle_never && !hover { 120 } else { NEAR };
+            std::thread::park_timeout(Duration::from_millis(nap));
+        } else {
+            // Hidden, hidden for the hour, or a live state with nothing to click: nothing can be
+            // hovered, so sleep until set_zones or set_menu changes that.
+            std::thread::park();
+        }
         // Read after the nap: a wake from set_menu must see the menu it just opened.
         let menu_open = MENU.load(Ordering::Relaxed);
         let hwnd = match overlay {
@@ -190,10 +233,15 @@ fn watch(app: AppHandle) {
             let _ = app.emit_to("overlay", "vellum://pill-hover", hover);
             apply(&app);
         }
+        // Taken every time, so an Esc that arrives as the menu closes is not left for the next one.
+        let esc_pressed = ESC.swap(false, Ordering::AcqRel);
         if menu_open {
             // A click anywhere else, or Esc, closes the menu; it never takes focus to hear either.
+            // Esc comes from the keyboard hook, which sees every press however short and keeps it
+            // from the app behind. Without the hook (a sandbox build, or a hook that failed to
+            // install) the key is polled as before.
             let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
-            let esc = unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 };
+            let esc = esc_pressed || (!crate::hotkey::hooked() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 });
             if should_close_menu(menu_open, down, was_down, hover, esc) {
                 set_menu(&app, false);
             }
@@ -239,6 +287,20 @@ mod tests {
         assert!(should_close_menu(true, false, false, true, true));
         // Never closes when already closed.
         assert!(!should_close_menu(false, true, false, false, true));
+    }
+
+    #[test]
+    fn watcher_sleeps_only_with_nothing_to_hover() {
+        // Hidden or snoozed at rest: no zone, no menu, hover already cleared.
+        assert!(!should_watch(false, false, false));
+        // Any zone (the resting pill, the reveal strip, a notice) keeps it looking.
+        assert!(should_watch(true, false, false));
+        // An open menu needs the outside-click check even before its zone arrives.
+        assert!(should_watch(false, true, false));
+        // A hover left over when the zones went away is cleared before it sleeps.
+        assert!(should_watch(false, false, true));
+        assert!(!Zones::default().any());
+        assert!(Zones { aside: Some(Rect::default()), ..Default::default() }.any());
     }
 
     #[test]

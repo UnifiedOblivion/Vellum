@@ -146,6 +146,9 @@ fn find_device(name: &Option<String>) -> Option<cpal::Device> {
     host.default_input_device()
 }
 
+/// Warm but not recording, a buffer still has two jobs: the pre-roll ring (the first syllable
+/// spoken as the shortcut goes down) and the level, whose peak the first tick of a recording
+/// reads. Both reuse memory they already hold, so neither allocates once the ring is full.
 fn push_samples(shared: &Shared, mono: &[f32]) {
     if mono.is_empty() {
         return;
@@ -168,6 +171,14 @@ fn push_samples(shared: &Shared, mono: &[f32]) {
     }
 }
 
+/// Mix one device buffer down to mono into `out`, which each stream's callback keeps and reuses:
+/// once it has grown to the device's buffer size, the callback (about 100 a second, warm or
+/// recording) allocates nothing.
+fn downmix<T: Copy>(data: &[T], channels: usize, to_f32: impl Fn(T) -> f32, out: &mut Vec<f32>) {
+    out.clear();
+    out.extend(data.chunks(channels).map(|f| f.iter().map(|&s| to_f32(s)).sum::<f32>() / channels as f32));
+}
+
 fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stream, String> {
     let cfg = device.default_input_config().map_err(|e| e.to_string())?;
     let channels = cfg.channels() as usize;
@@ -178,11 +189,13 @@ fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stre
         *err_shared.error.lock() = Some(e.to_string());
     };
     let stream_cfg: cpal::StreamConfig = cfg.clone().into();
+    // Room for a typical device buffer (10 ms of 48 kHz) from the start; a larger one grows it once.
+    let mut mono: Vec<f32> = Vec::with_capacity(1024);
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
             &stream_cfg,
             move |data: &[f32], _| {
-                let mono: Vec<f32> = data.chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32).collect();
+                downmix(data, channels, |s| s, &mut mono);
                 push_samples(&shared, &mono);
             },
             err_fn,
@@ -191,10 +204,7 @@ fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stre
         cpal::SampleFormat::I16 => device.build_input_stream(
             &stream_cfg,
             move |data: &[i16], _| {
-                let mono: Vec<f32> = data
-                    .chunks(channels)
-                    .map(|f| f.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / channels as f32)
-                    .collect();
+                downmix(data, channels, |s| s as f32 / 32768.0, &mut mono);
                 push_samples(&shared, &mono);
             },
             err_fn,
@@ -203,10 +213,7 @@ fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stre
         cpal::SampleFormat::U16 => device.build_input_stream(
             &stream_cfg,
             move |data: &[u16], _| {
-                let mono: Vec<f32> = data
-                    .chunks(channels)
-                    .map(|f| f.iter().map(|&s| (s as f32 - 32768.0) / 32768.0).sum::<f32>() / channels as f32)
-                    .collect();
+                downmix(data, channels, |s| (s as f32 - 32768.0) / 32768.0, &mut mono);
                 push_samples(&shared, &mono);
             },
             err_fn,
@@ -414,6 +421,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn downmix_averages_channels_into_the_same_buffer() {
+        let mut out = Vec::with_capacity(4);
+        downmix(&[0.5f32, -0.5, 1.0, 0.0], 2, |s| s, &mut out);
+        assert_eq!(out, vec![0.0, 0.5]);
+        let (ptr, cap) = (out.as_ptr(), out.capacity());
+        // The next buffer lands in the same memory, with nothing left over from the last one.
+        downmix(&[16384i16, 16384, -32768, -32768], 2, |s| s as f32 / 32768.0, &mut out);
+        assert_eq!(out, vec![0.5, -1.0]);
+        assert_eq!((out.as_ptr(), out.capacity()), (ptr, cap));
+        downmix(&[32768u16], 1, |s| (s as f32 - 32768.0) / 32768.0, &mut out);
+        assert_eq!(out, vec![0.0]);
     }
 
     #[test]

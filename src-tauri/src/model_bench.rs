@@ -60,7 +60,14 @@ fn dictations() -> Vec<(String, String, String)> {
     let Ok(mut q) = db.prepare("SELECT raw, app, process FROM entries WHERE mode = 'dictate' AND status = 'ok' AND trim(raw) <> '' ORDER BY id") else {
         return vec![];
     };
-    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    let all: Vec<(String, String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default();
+    // BENCH_SAMPLE_LIMIT=n keeps n dictations spread evenly over the history, for a cheap speed
+    // screen of many models before the full run.
+    match num("BENCH_SAMPLE_LIMIT", 0) {
+        0 => all,
+        n if n >= all.len() => all,
+        n => (0..n).map(|i| all[i * all.len() / n].clone()).collect(),
+    }
 }
 
 /// The models under test: the lists above, or a comma-separated override in an env var

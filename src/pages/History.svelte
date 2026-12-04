@@ -426,6 +426,9 @@
   const modeLabel: Record<string, string> = { dictate: "Dictation", command: "Edit", ask: "Answer" };
   const modeIcon: Record<string, IconName> = { command: "quill", ask: "spark" };
   const short = (model: string) => model.split("/").pop() ?? model;
+  /** Only a dictation can be run again from its recording: an edit worked on a selection that is
+   *  gone by now, and an answer has its own way back (ask again). */
+  const canRetry = (e: Entry) => !!e.audioPath && e.mode !== "ask" && e.mode !== "command";
   const money = (c: number) => `$${c < 0.01 ? c.toFixed(4) : c.toFixed(3)}`;
   const fullTime = (iso: string) => `${new Date(iso).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${clockTime(new Date(iso))}`;
 
@@ -630,7 +633,7 @@
                         <span class="e-end num">
                           {#if l.removed.length}<span class="tally-k t-cut" title="Removed"><Icon name="minus" size={11} /><b>{removedWords(l)}</b></span>{/if}
                           {#if l.changed.length}<span class="tally-k t-chg" title="Rewritten"><Icon name="swap" size={11} /><b>{l.changed.length}</b></span>{/if}
-                          <span class="facts">{e.words} {e.words === 1 ? "word" : "words"}{#if e.totalMs}<span class="sep" aria-hidden="true">·</span>{secs(e.totalMs)}{/if}</span>
+                          <span class="facts">{e.words} {e.words === 1 ? "word" : "words"}{#if e.totalMs}<span class="dur"><span class="sep" aria-hidden="true">·</span>{secs(e.totalMs)}</span>{/if}</span>
                         </span>
                       {/if}
                     </div>
@@ -643,7 +646,7 @@
                         <p class="preview">{e.text}</p>
                       {/if}
                     </div>
-                    {#if e.status === "failed" && e.audioPath && e.mode !== "ask"}
+                    {#if e.status === "failed" && canRetry(e)}
                       <button class="btn xs primary row-act" disabled={busy.has(e.id)} onclick={() => retry(e)} title="Retry transcription" data-tip-desc="Re-run transcription using the saved audio recording.">
                         {#if busy.has(e.id)}<Loader />Transcribing…{:else}<Icon name="retry" size={13} />Retry{/if}
                       </button>
@@ -681,7 +684,7 @@
             <div class="insp-body">
               {#if e.status === "failed"}
                 <p class="fail-line"><Icon name="alert" size={14} />Not transcribed</p>
-                <p class="err big">{e.error || "Transcription failed."} {#if e.audioPath && e.mode !== "ask"}The recording is saved on this PC, so you can retry without speaking again.{/if}</p>
+                <p class="err big">{e.error || "Transcription failed."} {#if canRetry(e)}The recording is saved on this PC, so you can retry without speaking again.{/if}</p>
               {:else if e.mode === "dictate" && l.shown}
                 <div class="insp-bar">
                   <Segmented
@@ -753,6 +756,9 @@
               {/if}
 
               {#if e.status === "ok"}
+                <!-- What you said: the transcript's words, not the entry's (for an answer or an
+                     edit those are the result's, which isn't what was spoken). -->
+                {@const said = e.raw ? wordsIn(e.raw) : e.words}
                 <!-- Where the time went, as one rail of dots in three steps of pearl: heard dim,
                      cleanup brighter, the paste white. Each stretch is as long as its share. -->
                 <div class="pipe" aria-label="Timing">
@@ -776,7 +782,7 @@
                       {/if}
                     </div>
                     {#if e.totalMs}<div class="st-paste"><dt>Total</dt><dd>{secs(e.totalMs)}<small>after release</small></dd></div>{/if}
-                    <div><dt>Spoken</dt><dd>{e.durationMs ? secs(e.durationMs) : "—"}<small>{e.words} {e.words === 1 ? "word" : "words"}{#if e.cost > 0}{" · "}{money(e.cost)}{/if}</small></dd></div>
+                    <div><dt>Spoken</dt><dd>{e.durationMs ? secs(e.durationMs) : "—"}<small>{said} {said === 1 ? "word" : "words"} {e.mode === "ask" ? "asked" : "said"}{#if e.cost > 0}{" · "}{money(e.cost)}{/if}</small></dd></div>
                   </dl>
                 </div>
               {/if}
@@ -785,7 +791,7 @@
 
             <footer class="insp-foot">
               <span class="foot-hint">{#if e.status === "ok"}<kbd class="key">Enter</kbd>copies{/if}<kbd class="key">Del</kbd>{e.status === "failed" ? "dismisses" : "deletes"}</span>
-              {#if e.audioPath && e.mode !== "ask"}
+              {#if canRetry(e)}
                 <button class="btn sm" class:primary={e.status === "failed"} disabled={busy.has(e.id)} onclick={() => retry(e)} title="Retry transcription" data-tip-desc="Re-run transcription using the saved audio recording.">
                   {#if busy.has(e.id)}<Loader />Transcribing…{:else}<Icon name="retry" size={14} />Retry{/if}
                 </button>
@@ -1020,15 +1026,24 @@
   .e.on {
     background: var(--rail-row-selected);
   }
+  /* Inset from the pane's rounded edge, and drawn in as the row is chosen: it grows from its middle
+     as it fades in (160ms), the way the rail's sliver lands. Calm shows it at once. */
   .e.on::before {
     content: "";
     position: absolute;
-    left: 0;
+    left: 4px;
     top: 11px;
     width: 2px;
     height: 14px;
-    border-radius: 0 2px 2px 0;
+    border-radius: var(--r-soft-sm);
     background: var(--primary-bg);
+    animation: sliver-in 160ms var(--ease-out) backwards;
+  }
+  @keyframes sliver-in {
+    from {
+      opacity: 0;
+      transform: scaleY(0.3);
+    }
   }
   .e.failed {
     background: linear-gradient(90deg, rgb(var(--danger-rgb) / 0.07), transparent 70%);
@@ -1498,6 +1513,23 @@
     color: var(--text-inv);
   }
 
+  /* At the default window and below, a row's time steps out (the inspector's Total has it), so
+     the style name keeps its room ("Code & terminals", not "Cod…"). */
+  @container hist (max-width: 960px) {
+    .e-end .dur {
+      display: none;
+    }
+    .e-who > :global(*:not(:first-child))::before {
+      margin: 0 6px;
+    }
+  }
+  /* Around the default window the list takes a little more of the split (the inspector wraps; a
+     meta line can't). Narrower, the inspector keeps its share so its own head still fits. */
+  @container hist (min-width: 761px) and (max-width: 960px) {
+    .split {
+      grid-template-columns: minmax(0, 1.26fr) minmax(0, 1fr);
+    }
+  }
   /* ---------- a narrow window: tighter gutters, and the timing in two columns ---------- */
   @container hist (max-width: 860px) {
     .split {

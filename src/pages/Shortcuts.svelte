@@ -23,6 +23,24 @@
   const bindings = $derived<Binding[]>(ACTIONS.map((id) => ({ id, label: ACTION_LABEL[id], keys: s[id].keys, tone: TONE[id] })));
   const allDefault = $derived(ACTIONS.every((a) => sameChord(s[a].keys, DEFAULTS[a])));
   const held = $derived(capture.held.length ? capture.held : capture.problem ? capture.chord : []);
+  /** While Dictate is held, adding keys grows it into another shortcut and the recording carries
+   *  on in that mode with what you have said (hotkey.rs, pipeline.rs: the chord "grows"). Built
+   *  from your own bindings, so a rebound shortcut reads right: only a shortcut that is Dictate
+   *  plus more keys can be reached this way. */
+  const GROWS: { id: ActionId; what: string }[] = [
+    { id: "commandHotkey", what: "Switch to Edit mode, keeping what you have said." },
+    { id: "askHotkey", what: "Switch to Ask, keeping what you have said." },
+    { id: "handsFreeHotkey", what: "Keep dictating hands-free, so you can let go of the keys." },
+  ];
+  const grows = $derived(
+    GROWS.map((g) => {
+      const base = s.dictateHotkey.keys;
+      const keys = s[g.id].keys;
+      const extra = keys.filter((k) => !base.includes(k));
+      return { ...g, extra: base.every((k) => keys.includes(k)) && extra.length ? extra : null };
+    }).filter((g) => g.extra),
+  );
+  const dictateChord = $derived(s.dictateHotkey.keys.join("+"));
 
   function resetAll() {
     if (capture.action) capture.cancel();
@@ -80,10 +98,12 @@
 <h2 class="group-title">During dictation</h2>
 <div class="rows cheats">
   <div class="cheat"><span class="trigger"><Keys keys={["Esc"]} size="sm" /></span><span>Cancel recording. Nothing is inserted or sent.</span></div>
-  <div class="cheat"><span class="trigger">Add <Keys keys={["Alt"]} size="sm" tone="edit" /></span><span>Switch an active dictation into Edit mode while keeping what you have said.</span></div>
+  {#each grows as g (g.id)}
+    <div class="cheat"><span class="trigger">Add <Keys keys={g.extra ?? []} size="sm" tone={TONE[g.id]} /></span><span>{g.what}</span></div>
+  {/each}
   <div class="cheat"><span class="trigger">Release</span><span>Finish recording and insert text where your cursor was when you started.</span></div>
   <div class="cheat"><span class="trigger">Quick tap</span><span>Ignored, so an accidental keypress does not send a blank recording.</span></div>
-  <div class="cheat"><span class="trigger">Combined with another key</span><span>Holding Ctrl+Win and pressing D (or another key) cancels quietly so Windows shortcuts still work.</span></div>
+  <div class="cheat"><span class="trigger">Combined with another key</span><span>Holding {dictateChord} and pressing D (or another key) cancels quietly so Windows shortcuts still work.</span></div>
 </div>
 
 <style>

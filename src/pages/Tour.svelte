@@ -77,6 +77,13 @@
   const next = () => (last ? done() : goto(step + 1));
   const back = () => goto(step - 1);
 
+  /** As the main window's own close: what was set in the last moment is saved first, not
+   *  dropped with its debounce timer. */
+  async function closeToTray() {
+    await store.flush();
+    await win.close();
+  }
+
   function done() {
     if (capture.action) capture.cancel();
     onfinish();
@@ -319,7 +326,7 @@
         {/each}
       </nav>
       <span class="readout" aria-hidden="true" data-tauri-drag-region
-        ><b>{cur.short}</b><i class="num">of {two(STEPS.length)}</i></span
+        ><i class="num">{two(step + 1)} / {two(STEPS.length)}</i><span class="sep">·</span><b>{cur.short}</b></span
       >
     </div>
     <div class="right">
@@ -330,7 +337,7 @@
       <div class="wctl">
         <button aria-label="Minimize" title="Minimize" onclick={() => win.minimize()}>{@html icons.min}</button>
         <button aria-label="Maximize" title="Maximize" onclick={() => win.toggleMaximize()}>{@html icons.max}</button>
-        <button aria-label="Close to tray" title="Close to tray" class="close" onclick={() => win.close()}>{@html icons.close}</button>
+        <button aria-label="Close to tray" title="Close to tray" class="close" onclick={closeToTray}>{@html icons.close}</button>
       </div>
     </div>
   </header>
@@ -806,11 +813,12 @@
   .pill:focus-visible {
     outline-offset: 0;
   }
+  /* "01 / 07 · Welcome": where you are as a count in mono, then the step's name. */
   .readout {
     display: inline-flex;
     align-items: baseline;
     gap: 7px;
-    min-width: 128px;
+    min-width: 150px;
     white-space: nowrap;
   }
   .readout b {
@@ -821,6 +829,10 @@
     font: 500 11px / 1 var(--face-mono);
     font-style: normal;
     color: var(--text-3);
+  }
+  .readout .sep {
+    color: var(--text-4);
+    font: 500 var(--t-xs) / 1 var(--face-ui);
   }
   .right {
     display: flex;
@@ -2240,7 +2252,8 @@
     .readout {
       min-width: 0;
     }
-    .readout b {
+    .readout b,
+    .readout .sep {
       display: none;
     }
   }

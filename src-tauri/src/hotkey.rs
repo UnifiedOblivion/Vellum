@@ -83,6 +83,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     mask_used: false,
 });
 
+/// The hook is installed, so pill.rs hears Esc from it instead of polling the key.
+static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static ALLOW_INJECTED: once_cell::sync::Lazy<bool> =
     once_cell::sync::Lazy::new(|| std::env::var("VELLUM_ALLOW_INJECTED").map(|v| v == "1").unwrap_or(false));
 
@@ -155,6 +158,16 @@ pub fn set_alert(shown: bool) {
 
 pub fn alert_shown() -> bool {
     STATE.lock().alert
+}
+
+pub fn hooked() -> bool {
+    HOOKED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// What Esc going down does: cancel the work or alert under way, close the pill's menu, or both
+/// (a menu left open under an alert closes with it). Swallowed whenever it does either.
+fn esc_targets(busy: bool, alert: bool, menu: bool) -> (bool, bool) {
+    (busy || alert, menu)
 }
 
 /// True while one of Vellum's chords is held down. Confirms the chord's modifiers with the
@@ -326,11 +339,24 @@ fn on_key(vk: u32, down: bool) -> bool {
         return swallow;
     }
 
-    if down && name == "Esc" && (st.busy || st.alert) {
-        if let Some(tx) = &st.tx {
-            let _ = tx.send(HotkeyEvent::Cancel);
+    if down && name == "Esc" {
+        // The menu flag is read from pill.rs itself, not copied here: a copy set in a second step
+        // could end up open while the menu is closed, and then swallow Esc in every app.
+        let (cancel, close_menu) = esc_targets(st.busy, st.alert, crate::pill::menu_open());
+        if cancel {
+            if let Some(tx) = &st.tx {
+                let _ = tx.send(HotkeyEvent::Cancel);
+            }
         }
-        return true;
+        if close_menu {
+            // pill.rs takes its own locks; never call into it holding this one.
+            drop(st);
+            crate::pill::esc();
+            return true;
+        }
+        if cancel {
+            return true;
+        }
     }
 
     if down {
@@ -434,6 +460,7 @@ pub fn start(tx: UnboundedSender<HotkeyEvent>) {
                 }
             };
             log::info!("keyboard hook installed");
+            HOOKED.store(true, std::sync::atomic::Ordering::Release);
             // Windows silently drops a low-level hook that ever answers too slowly (e.g. while the
             // PC is under heavy load), so reinstall it every two minutes while no chord is held.
             let _ = SetTimer(None, 0, 120_000, None);
@@ -467,5 +494,15 @@ mod tests {
         assert_eq!(key_name(0x5B).as_deref(), Some("Win"));
         assert_eq!(key_name(0x41).as_deref(), Some("A"));
         assert_eq!(key_name(0x78).as_deref(), Some("F9"));
+    }
+
+    #[test]
+    fn esc_reaches_the_app_only_when_vellum_has_nothing_for_it() {
+        assert_eq!(esc_targets(false, false, false), (false, false));
+        assert_eq!(esc_targets(true, false, false), (true, false));
+        assert_eq!(esc_targets(false, true, false), (true, false));
+        // The open menu takes it alone, and closes along with an alert or a cancel.
+        assert_eq!(esc_targets(false, false, true), (false, true));
+        assert_eq!(esc_targets(false, true, true), (true, true));
     }
 }

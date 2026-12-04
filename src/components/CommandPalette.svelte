@@ -529,6 +529,52 @@
     overscroll-behavior: contain;
     padding: 6px 8px 8px;
   }
+  /* More above or below: the list's edge fades out, so a row cut by the edge reads as "there's
+     more" rather than as a broken row. Driven by the list's own scroll position (a scroll
+     timeline: no listener, nothing at rest). A list that fits has no timeline, so no fade. */
+  @property --fade-top {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+  }
+  @property --fade-end {
+    syntax: "<length>";
+    inherits: false;
+    initial-value: 0px;
+  }
+  @supports (animation-timeline: scroll()) {
+    .list {
+      -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-end)), transparent);
+      mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-end)), transparent);
+      animation:
+        list-top linear both,
+        list-end linear both;
+      animation-timeline: scroll(self), scroll(self);
+      animation-range:
+        0 24px,
+        calc(100% - 24px) 100%;
+    }
+    @keyframes list-top {
+      from {
+        --fade-top: 0px;
+      }
+      to {
+        --fade-top: 18px;
+      }
+    }
+    @keyframes list-end {
+      from {
+        --fade-end: 32px;
+      }
+      to {
+        --fade-end: 0px;
+      }
+    }
+    /* Arrow keys bring the current row clear of the fades. */
+    .list .opt {
+      scroll-margin: 20px 0 34px;
+    }
+  }
   .group-head {
     padding: 8px 10px 5px;
     color: var(--text-3);

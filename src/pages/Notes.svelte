@@ -11,6 +11,8 @@
   import DotField from "../components/DotField.svelte";
   import { toast } from "../lib/toast.svelte";
   import { undoable, type Waiting } from "../lib/undo";
+  import { plate } from "../lib/plate";
+  import { row } from "../lib/drawer";
 
   /** A note to open, e.g. a research report from the overlay's Open report; `at` tells repeats apart. */
   let { open = null }: { open?: { id: number; at: number } | null } = $props();
@@ -130,10 +132,23 @@
     saveTimer = window.setTimeout(flush, 600);
   }
 
+  /** The save under way, if any: a second flush (closing the window mid-save) waits for it. */
+  let saving: Promise<boolean> | null = null;
+
   /** Saves what's typed; false when the save failed, so the draft is kept and nothing moves on. */
-  async function flush(): Promise<boolean> {
+  function flush(): Promise<boolean> {
     clearTimeout(saveTimer);
-    if (!current || !dirty) return true;
+    if (!current || !dirty) return saving ?? Promise.resolve(true);
+    const run = save();
+    const tracked = run.finally(() => {
+      if (saving === tracked) saving = null;
+    });
+    saving = tracked;
+    return tracked;
+  }
+
+  async function save(): Promise<boolean> {
+    if (!current) return true;
     dirty = false;
     const id = current.id;
     const n = await api.noteSave(id, title, body);
@@ -309,6 +324,9 @@
       if (document.hidden) flush();
     };
     document.addEventListener("visibilitychange", hide);
+    // Closing the window (or restarting into an update) saves what was typed in the last moment,
+    // rather than dropping it with the autosave's timer.
+    const unhold = store.hold(flush);
     refresh().then(() => {
       // The rows' arrival has played (8 staggered rises, about 650 ms); later rows just appear.
       window.setTimeout(() => (arriving = false), 700);
@@ -335,6 +353,7 @@
     });
     return () => {
       gone = true;
+      unhold();
       document.removeEventListener("visibilitychange", hide);
       off.then((f) => f());
       clearTimeout(searchTimer);
@@ -374,7 +393,7 @@
     <div class="empty-studio">
       <span class="well-ico lg" aria-hidden="true"><Icon name="note" size={18} /></span>
       <h2>No notes yet</h2>
-      <p>Notes created by the assistant or written here. Stored on this PC.</p>
+      <p>Notes created by the assistant or written here. Stored only on this PC.</p>
       <p class="how">Hold <Keys keys={s.askHotkey.keys} tone="ask" /> and say "take a note" followed by what to save. Vellum stores it here, appends when you name a note, and reads it back when you ask.</p>
       <ul class="sayings" aria-label="Example voice commands">
         {#each examples as ex}
@@ -416,9 +435,9 @@
         />
         {#if query}<button class="clear" type="button" onclick={clearSearch} aria-label="Clear search"><Icon name="x" size={13} /></button>{/if}
       </label>
-      <ul class="list">
+      <ul class="list" use:plate={{ selector: ".item.on", key: `${current?.id}|${hits.map((h) => h.id).join()}` }}>
         {#each hits as h, i (h.id)}
-          <li>
+          <li transition:row={{ on: !query }}>
             <button class="item" class:rise={arriving} style:--i={i} class:on={current?.id === h.id} aria-current={current?.id === h.id ? "true" : undefined} onclick={() => select(h.id)}>
               <span class="item-title">
                 {#if h.pinned}<span class="pinned" title="Pinned"><Icon name="pin" size={12} /></span>{/if}
@@ -435,7 +454,7 @@
           <li class="none">No notes match “{query.trim()}”.</li>
         {/each}
       </ul>
-      <p class="kept"><Icon name="lock" size={12} />Stored on this PC</p>
+      <p class="kept"><Icon name="lock" size={12} />Stored only on this PC</p>
     </aside>
 
     <section class="pane" aria-label="Note">
@@ -707,9 +726,16 @@
   .item:focus-visible {
     outline-offset: -2px;
   }
-  /* The open note takes the rail's flat selected light: no plate, no rim. */
-  .item.on {
-    background: var(--rail-row-selected);
+  /* The open note takes the rail's flat selected light, no rim: a fill behind the row that slides
+     from note to note (lib/plate.ts). */
+  .item.on,
+  .item.on:hover {
+    background: transparent;
+  }
+  @media (forced-colors: active) {
+    .item.on {
+      outline: 1px solid Highlight;
+    }
   }
   .item-title {
     display: flex;
@@ -765,7 +791,8 @@
     margin: 0;
     padding: 10px 20px 12px;
     border-top: 1px solid var(--border-subtle);
-    color: var(--text-4);
+    /* text-3, not text-4: a privacy promise has to be readable (AA on the list's #080809). */
+    color: var(--text-3);
     font: 500 var(--t-2xs) / 1.2 var(--face-ui);
   }
 

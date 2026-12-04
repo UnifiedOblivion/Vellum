@@ -21,16 +21,28 @@ class Store {
 
   /** The save under way, if any. */
   private inflight: Promise<void> | null = null;
+  /** Pages' own saves held on a timer (a note's autosave), run by every flush. */
+  private holds = new Set<() => Promise<unknown>>();
+
+  /** A page that saves on a timer of its own registers its save here, so closing the window,
+   *  the restart into an update and minimising save it too. Returns the way to unregister. */
+  hold(save: () => Promise<unknown>): () => void {
+    this.holds.add(save);
+    return () => void this.holds.delete(save);
+  }
 
   /** A save waiting on its debounce goes now (the window is being minimised, where timers slow).
-   *  Resolves once nothing is left unsaved: also waits for a save already under way. */
+   *  Resolves once nothing is left unsaved: also waits for a save already under way, and for
+   *  the pages' own held saves. */
   async flush(): Promise<void> {
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
       void this.save();
     }
+    const held = Promise.all([...this.holds].map((f) => f().catch(() => {})));
     while (this.inflight) await this.inflight;
+    await held;
   }
 
   persist() {

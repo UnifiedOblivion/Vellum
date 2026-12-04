@@ -1,4 +1,92 @@
-import type { Connector } from "./api";
+import type { Connector, MailAccount, MailSecurity } from "./api";
+
+export interface MailPreset {
+  id: MailAccount["preset"];
+  name: string;
+  blurb: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: MailSecurity;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: MailSecurity;
+  emailPlaceholder: string;
+  passwordLabel: string;
+  passwordHint: string;
+  help: string;
+  helpUrl?: string;
+  helpLink?: string;
+}
+
+// Built-in IMAP/SMTP presets verified against official provider documentation (2026-12-04).
+export const mailPresets: MailPreset[] = [
+  {
+    id: "gmail",
+    name: "Gmail",
+    blurb: "Read, search, and send Gmail with a Google app password.",
+    imapHost: "imap.gmail.com",
+    imapPort: 993,
+    imapSecurity: "tls",
+    smtpHost: "smtp.gmail.com",
+    smtpPort: 465,
+    smtpSecurity: "tls",
+    emailPlaceholder: "you@gmail.com",
+    passwordLabel: "App password",
+    passwordHint: "16-character Google app password",
+    help: "Requires 2-Step Verification on your Google Account. Generate a 16-character app password and paste it here (spaces are ignored).",
+    helpUrl: "https://myaccount.google.com/apppasswords",
+    helpLink: "Create app password",
+  },
+  {
+    id: "proton",
+    name: "Proton Mail",
+    blurb: "Connect through Proton Mail Bridge running on this PC.",
+    imapHost: "127.0.0.1",
+    imapPort: 1143,
+    imapSecurity: "starttls",
+    smtpHost: "127.0.0.1",
+    smtpPort: 1025,
+    smtpSecurity: "starttls",
+    emailPlaceholder: "you@proton.me",
+    passwordLabel: "Bridge password",
+    passwordHint: "Password from Proton Mail Bridge",
+    help: "Requires a paid Proton plan with Proton Mail Bridge running on this PC. Use the password from Bridge's Mailbox details, not your Proton account password.",
+    helpUrl: "https://proton.me/mail/bridge",
+    helpLink: "Proton Mail Bridge",
+  },
+  {
+    id: "hostinger",
+    name: "Hostinger Mail",
+    blurb: "Connect a Hostinger mailbox over IMAP and SMTP.",
+    imapHost: "imap.hostinger.com",
+    imapPort: 993,
+    imapSecurity: "tls",
+    smtpHost: "smtp.hostinger.com",
+    smtpPort: 465,
+    smtpSecurity: "tls",
+    emailPlaceholder: "you@yourdomain.com",
+    passwordLabel: "Mailbox password",
+    passwordHint: "Hostinger mailbox password",
+    help: "Sign in with your full Hostinger email address and mailbox password.",
+  },
+  {
+    id: "custom",
+    name: "Other (IMAP/SMTP)",
+    blurb: "Any mailbox with standard IMAP and SMTP servers.",
+    imapHost: "",
+    imapPort: 993,
+    imapSecurity: "tls",
+    smtpHost: "",
+    smtpPort: 465,
+    smtpSecurity: "tls",
+    emailPlaceholder: "you@example.com",
+    passwordLabel: "Password",
+    passwordHint: "Mailbox or app password",
+    help: "Enter your provider's IMAP and SMTP server details. TLS uses implicit SSL/TLS (993/465); STARTTLS upgrades a plain connection (143/587).",
+  },
+];
+
+export const mailPreset = (id: MailAccount["preset"]) => mailPresets.find((p) => p.id === id) ?? mailPresets[3];
 
 export interface GalleryItem {
   id: string;

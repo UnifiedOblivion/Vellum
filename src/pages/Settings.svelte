@@ -26,6 +26,7 @@
   import { relTime } from "../lib/store.svelte";
   import { updates } from "../lib/update.svelte";
   import { renderMarkdown } from "../lib/markdown";
+  import { plate } from "../lib/plate";
 
   let {
     section = null,
@@ -58,6 +59,8 @@
   let modelsErr = $state("");
   let modelsLoading = $state(true);
   let devices = $state<string[]>([]);
+  /** Until the list is in, a saved microphone not in it is only unknown, not unplugged. */
+  let devicesLoaded = $state(false);
   let app = $state<AppInfo | null>(null);
   let measuring = $state(false);
   let confirmRemove = $state(false);
@@ -183,6 +186,7 @@
     fromEnv = ks.fromEnv;
     if (masked) credit.refresh();
     devices = await api.listDevices();
+    devicesLoaded = true;
     app = await api.appInfo();
   });
 
@@ -298,7 +302,7 @@
       <input class="input sm" type="search" placeholder="Find a setting" spellcheck="false" autocomplete="off" bind:value={query} bind:this={findEl} onkeydown={findKey} aria-label="Find a setting" aria-controls="set-body" />
     </label>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <nav class="sub-nav" aria-label="Settings sections" bind:this={navEl} onkeydown={navKey}>
+    <nav class="sub-nav" aria-label="Settings sections" bind:this={navEl} onkeydown={navKey} use:plate={{ selector: ".sub-row.on", key: `${active}|${!!query.trim()}` }}>
       {#each sections as x, i (x.id)}
         {#if x.group && x.group !== sections[i - 1]?.group}<span class="sub-head">{x.group}</span>{/if}
         <button
@@ -443,7 +447,7 @@
             <div class="row">
               <div>
                 <div class="row-label">Speech recognition</div>
-                <div class="row-help">Default: NVIDIA Nemotron 3.5 Transcribe, an open-weights model on OpenRouter for English and 40 languages.</div>
+                <div class="row-help">Default: Mistral Voxtral Mini Transcribe 3, the most accurate of six models in Vellum's own test, with NVIDIA Nemotron 3.5 Transcribe as the backup.</div>
               </div>
               <div class="row-control">
                 {#if modelsLoading}<Loader label="Loading models" />{/if}
@@ -488,7 +492,7 @@
                 </div>
                 <div class="row-control"><input class="input ctl mono" bind:value={s.cleanupModel} onchange={save} spellcheck="false" aria-label="Cleanup model" /></div>
               </div>
-              <!-- Six models measured on Vellum's own cleanup: pick one, or type any other ID above. -->
+              <!-- Seven models measured on Vellum's own cleanup: pick one, or type any other ID above. -->
               <div class="models" role="group" aria-label="Measured cleanup models">
                 <div class="m-head" aria-hidden="true"><span>Measured {MEASURED_ON}</span><span>Wait</span><span>Per 1,000</span><span>Shorter</span><span>Points kept</span></div>
                 {#each CLEANUP_MODELS as m (m.id)}
@@ -541,6 +545,8 @@
                 >
                   <option value="">Windows default</option>
                   {#each devices as d}<option value={d}>{d}</option>{/each}
+                  <!-- The saved microphone keeps its name while it's unplugged, rather than reading as the default. -->
+                  {#if s.inputDevice && !devices.includes(s.inputDevice)}<option value={s.inputDevice}>{s.inputDevice}{devicesLoaded ? " (disconnected)" : ""}</option>{/if}
                 </select>
               </div>
             </div>
@@ -887,6 +893,7 @@
     max-width: none;
   }
   .sub-nav {
+    --plate-r: 7px;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -1116,8 +1123,11 @@
   .sub-row:active {
     background: var(--rail-row-active);
   }
-  .sub-row.on {
-    background: var(--rail-row-selected);
+  /* The chosen row's fill is the plate behind it (lib/plate.ts), which slides between rows. */
+  .sub-row.on,
+  .sub-row.on:hover,
+  .sub-row.on:active {
+    background: transparent;
     color: #fff;
     font-weight: 550;
   }
@@ -1459,8 +1469,10 @@
       0 0 0 1px rgb(var(--live-rgb) / 0.65),
       0 0 0 4px rgb(var(--live-rgb) / 0.12),
       inset 0 1px 0 rgb(255 255 255 / 0.08);
-    transition: box-shadow 200ms var(--ease-std);
+    transition: box-shadow 180ms var(--ease-std);
   }
+  /* A new swatch recolours the whole copy together, over the same 180ms: the ring, the lead disc
+     and the dots. */
   .pp-lead {
     width: 24px;
     height: 24px;
@@ -1470,18 +1482,44 @@
     color: var(--live-pale);
     background: #131317;
     box-shadow: inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.35);
+    transition:
+      color 180ms var(--ease-std),
+      box-shadow 180ms var(--ease-std);
   }
-  /* The overlay's voice at five rows: a pearl middle row, the main colour outwards. */
+  /* The overlay's voice at five rows: a pearl middle row, the main colour outwards. The coloured
+     rows are fills seen through a mask of dots (a fill can ease to a new colour; a gradient
+     cannot), so they recolour with the ring instead of snapping. */
   .pp-voice {
+    position: relative;
     flex: none;
     width: 62px;
     height: 20px;
-    background:
-      radial-gradient(circle at 1px 2px, #f4f4f6 0 1px, transparent 1.4px) 0 8px / 4px 4px repeat-x,
-      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 4px / 4px 4px repeat-x,
-      radial-gradient(circle at 1px 2px, var(--live-2) 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x,
-      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 0 / 4px 4px repeat-x,
-      radial-gradient(circle at 1px 2px, var(--live) 0 1px, transparent 1.4px) 0 16px / 4px 4px repeat-x;
+    background: radial-gradient(circle at 1px 2px, #f4f4f6 0 1px, transparent 1.4px) 0 8px / 4px 4px repeat-x;
+  }
+  .pp-voice::before,
+  .pp-voice::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transition: background-color 180ms var(--ease-std);
+  }
+  .pp-voice::before {
+    background-color: var(--live-2);
+    -webkit-mask:
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 4px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x;
+    mask:
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 4px / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 12px / 4px 4px repeat-x;
+  }
+  .pp-voice::after {
+    background-color: var(--live);
+    -webkit-mask:
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 0 / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 16px / 4px 4px repeat-x;
+    mask:
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 0 / 4px 4px repeat-x,
+      radial-gradient(circle at 1px 2px, #000 0 1px, transparent 1.4px) 0 16px / 4px 4px repeat-x;
   }
   .pp-word {
     color: var(--text);
@@ -1625,6 +1663,10 @@
     .pp-voice {
       forced-color-adjust: none;
       background: radial-gradient(circle at 1px 2px, CanvasText 0 1px, transparent 1.4px) 0 0 / 4px 4px;
+    }
+    .pp-voice::before,
+    .pp-voice::after {
+      display: none;
     }
     .sub-row.on {
       outline: 1px solid Highlight;

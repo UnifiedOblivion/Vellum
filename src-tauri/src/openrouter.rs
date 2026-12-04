@@ -35,7 +35,8 @@ pub enum OrError {
     NoCredits,
     #[error("Request timed out. Check your connection and try again.")]
     Timeout,
-    #[error("Network error: {0}")]
+    /// The detail (reqwest's message, with the request URL) goes to the log, not the pill.
+    #[error("Couldn't reach OpenRouter. Check your connection and try again.")]
     Network(String),
     #[error("OpenRouter error {0}: {1}")]
     Api(u16, String),
@@ -53,6 +54,7 @@ impl From<reqwest::Error> for OrError {
         if e.is_timeout() {
             OrError::Timeout
         } else {
+            log::warn!("OpenRouter request failed: {e}");
             OrError::Network(e.to_string())
         }
     }
@@ -112,7 +114,7 @@ pub async fn transcribe(key: &str, model: &str, wav: &[u8], opts: &SttOptions<'_
     if opts.language != "auto" && !opts.language.is_empty() {
         body["language"] = json!(opts.language);
     }
-    if !opts.keyterms.is_empty() {
+    if !opts.keyterms.is_empty() && takes_vocabulary_prompt(model) {
         // Providers that honour `prompt` (Groq/Together Whisper) get the vocabulary as context.
         let terms: Vec<&String> = opts.keyterms.iter().take(100).collect();
         body["prompt"] = json!(terms.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
@@ -128,6 +130,14 @@ pub async fn transcribe(key: &str, model: &str, wav: &[u8], opts: &SttOptions<'_
         ms: t0.elapsed().as_millis() as u64,
         cost: v["usage"]["cost"].as_f64(),
     })
+}
+
+/// Whether a speech model reads `prompt` as context to spell words by. Whisper does; speech-LLMs
+/// such as Nemotron 3.5 Transcribe read it as part of the conversation and write the terms into
+/// the transcript, or answer them (38 of 60 clips in docs/research/model-test/
+/// stt-dictionary-2026-12-04.json), so they get no prompt.
+fn takes_vocabulary_prompt(model: &str) -> bool {
+    model.to_ascii_lowercase().contains("whisper")
 }
 
 /// Transcribe with a hedge: if the primary model has not answered by `hedge_after`,
@@ -488,14 +498,38 @@ fn least_reasoning(r: &Value) -> Option<Value> {
 
 /// Load each model's reasoning options once, so cleanup can ask for the least thinking a
 /// model allows (thinking adds latency and does not help transcript cleanup).
-pub async fn load_reasoning_catalog() {
-    let Ok(resp) = CLIENT.get(format!("{BASE}/models")).timeout(Duration::from_secs(15)).send().await else { return };
+pub async fn load_reasoning_catalog() -> bool {
+    let Ok(resp) = CLIENT.get(format!("{BASE}/models")).timeout(Duration::from_secs(15)).send().await else { return false };
     if !resp.status().is_success() {
-        return;
+        return false;
     }
-    let Ok(body) = resp.bytes().await else { return };
-    let Some(map) = reasoning_map(&body) else { return };
+    let Ok(body) = resp.bytes().await else { return false };
+    let Some(map) = reasoning_map(&body) else { return false };
     *REASONING.write().await = Some(map);
+    true
+}
+
+/// Load the catalog at startup and, when that fails (Vellum often starts with Windows before the
+/// network is up), keep retrying with a growing pause until it loads. The task only sleeps in
+/// between, and ends once the catalog is in.
+pub async fn keep_reasoning_catalog() {
+    let mut pause = Duration::from_secs(5);
+    while !load_reasoning_catalog().await {
+        log::info!("model catalog not loaded; retrying in {} s", pause.as_secs());
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(300));
+    }
+}
+
+/// The least-thinking request for the default models, used until the catalog has loaded, so the
+/// first dictations after an offline start don't run at the model's default (GLM 5.3 Flash
+/// defaults to maximum thinking). Values as the catalog gave them on 2026-12-04.
+fn built_in_reasoning(model: &str) -> Option<Value> {
+    match model {
+        "z-ai/glm-5.3-flash" => Some(json!({ "effort": "low", "exclude": true })),
+        "deepseek/deepseek-v4.1-flash" => Some(json!({ "effort": "none", "exclude": true })),
+        _ => None,
+    }
 }
 
 /// Each model's least-thinking request from the `/models` catalog. Only `id` and `reasoning` are
@@ -534,7 +568,10 @@ fn reasoning_map(body: &[u8]) -> Option<std::collections::HashMap<String, Value>
 }
 
 async fn least_thinking(model: &str) -> Option<Value> {
-    REASONING.read().await.as_ref()?.get(model).cloned()
+    match REASONING.read().await.as_ref() {
+        Some(map) => map.get(model).cloned(),
+        None => built_in_reasoning(model),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -817,6 +854,25 @@ pub fn is_english_voice(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_in_reasoning_matches_the_catalog() {
+        // The catalog entries for the two defaults as OpenRouter listed them on 2026-12-04.
+        let glm = json!({ "mandatory": true, "default_enabled": true, "supported_efforts": ["max", "high", "low"], "default_effort": "max" });
+        let deepseek = json!({ "mandatory": false, "default_enabled": true, "supported_efforts": ["max", "high", "low", "none"], "default_effort": "high" });
+        assert_eq!(built_in_reasoning("z-ai/glm-5.3-flash"), least_reasoning(&glm));
+        assert_eq!(built_in_reasoning("deepseek/deepseek-v4.1-flash"), least_reasoning(&deepseek));
+        assert_eq!(built_in_reasoning(crate::settings::DEFAULT_CLEANUP_MODEL), least_reasoning(&glm));
+    }
+
+    #[test]
+    fn only_whisper_gets_the_vocabulary_prompt() {
+        assert!(takes_vocabulary_prompt("openai/whisper-large-v3-turbo"));
+        assert!(takes_vocabulary_prompt("openai/Whisper-1"));
+        assert!(!takes_vocabulary_prompt("nvidia/nemotron-3.5-transcribe"));
+        assert!(!takes_vocabulary_prompt("mistralai/voxtral-mini-transcribe-3-0"));
+        assert!(!takes_vocabulary_prompt("qwen/qwen3-asr-1.7b"));
+    }
 
     #[test]
     fn catalog_skips_odd_entries() {

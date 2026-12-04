@@ -90,9 +90,22 @@
     });
   }
 
+  /** The answer still arriving: the pieces of the last turn's text that came in over the last
+   *  360ms, each fading up where it lands (offsets into its text). They settle into the plain
+   *  text as they age; once none are left nothing runs. None under Reduced motion. */
+  let fresh = $state<{ id: number; from: number; to: number; at: number }[]>([]);
+  let freshId = 0;
+  let freshTimer: number | undefined;
+  function settleFresh() {
+    const cut = performance.now() - 360;
+    fresh = fresh.filter((p) => p.at > cut);
+    freshTimer = fresh.length ? window.setTimeout(settleFresh, 120) : undefined;
+  }
+
   function onAssistant(e: AssistantEvent) {
     if (e.kind === "start") {
       clearTimeout(hideTimer);
+      fresh = [];
       if (e.newThread) turns = [];
       turns.push({ q: e.question, a: "", tools: [], sources: [], reminder: e.reminder, error: "" });
       thinking = !e.reminder;
@@ -102,7 +115,12 @@
     const t = turns.at(-1);
     if (!t) return;
     if (e.kind === "delta") {
+      const from = t.a.length;
       t.a += e.text;
+      if (!isCalm()) {
+        fresh.push({ id: ++freshId, from, to: t.a.length, at: performance.now() });
+        freshTimer ??= window.setTimeout(settleFresh, 120);
+      }
       follow();
     } else if (e.kind === "tool") {
       const at = t.tools.findIndex((x) => x.id === e.id);
@@ -277,6 +295,13 @@
   let sounds = $state(true);
   let device = $state<string | null>(null);
   let devices = $state<string[]>([]);
+  /** Whether `devices` is this opening's own list: until it is, the saved microphone is only
+   *  unknown, not unplugged. */
+  let devicesKnown = $state(false);
+  /** The saved microphone when Windows no longer lists it: it keeps its name and its check,
+   *  marked disconnected, rather than reading as the default. */
+  const unplugged = $derived(devicesKnown && device && !devices.includes(device) ? device : null);
+  const micList = $derived(unplugged ? [null, ...devices, unplugged] : [null, ...devices]);
   let recent = $state<Entry[]>([]);
   let answers = $state<Entry[]>([]);
   let answersLoading = $state(false);
@@ -365,6 +390,7 @@
     clearTimeout(closeTimer);
     menuView = "main";
     surfaceClosing = false;
+    devicesKnown = false;
     surface = "menu";
     await api.pillMenu(true);
     // A dictation took over, or the menu closed, while that was on its way: fetch nothing.
@@ -376,6 +402,7 @@
       historyEnabled = s.value.historyEnabled;
     }
     if (p.status === "fulfilled") paused = p.value;
+    devicesKnown = d.status === "fulfilled";
     if (d.status === "fulfilled") devices = d.value;
     // Dictations and edits only: assistant answers have their own place.
     if (h.status === "fulfilled") recent = h.value.filter((e) => e.text.trim()).slice(0, RECENT);
@@ -460,6 +487,14 @@
   async function saveNote(e: Entry) {
     if (savedNotes.includes(e.id)) return;
     if (await saveAnswer(e)) savedNotes = [...savedNotes, e.id];
+  }
+  /** The live card's answer kept as a note, as the Answers panel keeps one: the question its
+   *  title, the answer its body. The turn it was saved from; a new turn offers it again. */
+  let keptTurn = $state.raw<Turn | null>(null);
+  async function keepTurn() {
+    const t = last;
+    if (!t || keptTurn === t || !t.a.trim()) return;
+    if (await saveAnswer({ raw: t.q, text: t.a })) keptTurn = t;
   }
 
   function hideForHour() {
@@ -624,7 +659,14 @@
                 {/each}
               </ul>
             {/if}
-            {#if t.a}<p class="a">{t.a.trim()}{#if thinking && i === turns.length - 1}<span class="caret" aria-hidden="true"></span>{/if}</p>
+            {#if t.a && i === turns.length - 1 && fresh.length}
+              <!-- Arriving: the settled text, then each new piece fading up where it lands (the
+                   same characters as the plain text below, trimmed the same way). -->
+              {@const lead = t.a.length - t.a.trimStart().length}
+              {@const end = lead + t.a.trim().length}
+              {@const at = (n: number) => Math.min(end, Math.max(lead, n))}
+              <p class="a">{t.a.slice(lead, at(fresh[0].from))}{#each fresh as p (p.id)}<span class="fresh">{t.a.slice(at(p.from), at(p.to))}</span>{/each}{#if thinking}<span class="caret" aria-hidden="true"></span>{/if}</p>
+            {:else if t.a}<p class="a">{t.a.trim()}{#if thinking && i === turns.length - 1}<span class="caret" aria-hidden="true"></span>{/if}</p>
             {:else if thinking && i === turns.length - 1 && !t.tools.length}<p class="a wait"><Loader label="Thinking" /></p>{/if}
             {#if t.error}<p class="err">{t.error}</p>{/if}
             {#if t.sources.length}
@@ -651,6 +693,11 @@
         {:else if !last.reminder}
           <button class="b" class:ok={copied} disabled={thinking || !last.a} onclick={() => act("copy")}>{@html copied ? icons.check : icons.copy}{copied ? "Copied" : "Copy"}</button>
           <button class="b" disabled={thinking || !last.a} onclick={() => act("insert")}>{@html icons.insert}Insert</button>
+          {#if keptTurn === last}
+            <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
+          {:else}
+            <button class="b" type="button" disabled={thinking || !last.a.trim()} title="Save this answer as a note" onclick={keepTurn}>{@html icons.note}Save note</button>
+          {/if}
         {/if}
         <span class="hint">
           {#if alert}<kbd>Esc</kbd> to dismiss{:else}<span class="kbds"
@@ -687,7 +734,7 @@
           <button class="pm-back" type="button" onclick={() => (menuView = "main")}>{@html icons.chevron}<span>Microphone</span></button>
         </div>
         <ul class="pm-mic-list">
-          {#each [null, ...devices] as d (d ?? "")}
+          {#each micList as d (d ?? "")}
             <li>
               <button
                 class="pm-mic-btn"
@@ -703,7 +750,7 @@
               >
                 <span class="pm-mic-check">{#if device === d}{@html icons.check}{/if}</span>
                 <span class="pm-mic-name">{d ?? "Windows default"}</span>
-                {#if d === null}<span class="pm-mic-tag">System</span>{/if}
+                {#if d === null}<span class="pm-mic-tag">System</span>{:else if d === unplugged}<span class="pm-mic-tag">Disconnected</span>{/if}
               </button>
             </li>
           {/each}
@@ -735,7 +782,7 @@
           <button class="pm-row clickable" type="button" role="menuitem" title="Choose input microphone" onclick={() => (menuView = "mic")}>
             <span class="pm-row-ico">{@html icons.mic}</span>
             <span class="pm-row-lbl">Microphone</span>
-            <span class="pm-row-val">{device ?? "Windows default"}</span>
+            <span class="pm-row-val">{device ?? "Windows default"}{device && device === unplugged ? " (disconnected)" : ""}</span>
             <span class="pm-row-chev">{@html icons.chevron}</span>
           </button>
           <div class="pm-row" title="Play a chime when recording starts and stops">
@@ -2159,6 +2206,16 @@
     color: var(--text);
     white-space: pre-wrap;
   }
+  /* The answer arrives as it is spoken: each new piece of text fades up where it lands, then
+     settles into the plain text (no layout moves; opacity only). */
+  .fresh {
+    animation: ink-in 320ms var(--ease-out) backwards;
+  }
+  @keyframes ink-in {
+    from {
+      opacity: 0.14;
+    }
+  }
   .caret {
     display: inline-block;
     width: 2px;
@@ -2414,7 +2471,8 @@
   :global(:root.calm) .spin {
     animation: breathe 1600ms ease-in-out infinite;
   }
-  :global(:root.calm) .caret {
+  :global(:root.calm) .caret,
+  :global(:root.calm) .fresh {
     animation: none;
   }
   :global(:root.calm) .card,

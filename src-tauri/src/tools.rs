@@ -1412,6 +1412,9 @@ async fn type_text(args: &Value) -> ToolOutput {
         let out = crate::insert::insert(&text, true, true);
         match out.method {
             "paste" | "type" => ToolOutput::done(format!("Typed {n} characters at the cursor."), format!("Typed {n} characters")),
+            "clipboard" if out.note == crate::insert::NOTE_ELEVATED => {
+                ToolOutput::fail("The app at the cursor runs as administrator, so Windows blocked Vellum's keystrokes; the text is on the clipboard for the user to paste with Ctrl+V.")
+            }
             "clipboard" => ToolOutput::fail("Keys were still held down, so the text was put on the clipboard instead; the user can paste it."),
             _ => ToolOutput::fail("Could not type the text."),
         }
