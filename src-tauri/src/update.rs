@@ -10,6 +10,8 @@
 //! An unpublished or private repo answers 404: the sidebar stays quiet, and Settings › About says
 //! no release is published yet.
 
+use std::cmp::Ordering as CmpOrdering;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,15 +62,132 @@ struct Marker {
     to: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Declined {
+    version: String,
+}
+
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
 static PENDING: Mutex<Option<Update>> = Mutex::new(None);
 /// The verified installer, kept between download and apply (and for a retry after "wait").
 static DOWNLOADED: Mutex<Option<(Update, Vec<u8>)>> = Mutex::new(None);
 static CHECKING: AtomicBool = AtomicBool::new(false);
 static INSTALLING: AtomicBool = AtomicBool::new(false);
+/// Kept for the whole launch after an update installed (unlike `Status::just_updated`, which is
+/// consumed once by the first window), so the background prompt stays quiet unless a newer version
+/// still appears.
+static JUST_UPDATED_ON_LAUNCH: Mutex<Option<String>> = Mutex::new(None);
+/// Cached declined version from `update-declined.json` so a restart doesn't re-ask.
+static DECLINED: Mutex<Option<String>> = Mutex::new(None);
 
-fn marker_path() -> std::path::PathBuf {
+fn marker_path() -> PathBuf {
     crate::settings::data_dir().join("update-pending.json")
+}
+
+fn declined_path() -> PathBuf {
+    crate::settings::data_dir().join("update-declined.json")
+}
+
+fn read_declined_from(path: &Path) -> Option<String> {
+    let raw = std::fs::read(path).ok()?;
+    let d: Declined = serde_json::from_slice(&raw).ok()?;
+    let v = d.version.trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+fn write_declined_to(path: &Path, version: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(&Declined { version: version.trim().to_string() }).unwrap_or_default();
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Semver-aware version comparison (`0.3.10` > `0.3.9`, `0.3.1` > `0.3.1-rc.1`).
+/// Strips an optional leading `v` and ignores build metadata after `+`.
+pub(crate) fn compare_versions(a: &str, b: &str) -> CmpOrdering {
+    fn split(v: &str) -> (&str, Option<&str>) {
+        let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+        let v = v.split_once('+').map_or(v, |(core, _)| core);
+        match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (v, None),
+        }
+    }
+    let (ac, ap) = split(a);
+    let (bc, bp) = split(b);
+    let a_nums: Vec<u64> = ac.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let b_nums: Vec<u64> = bc.split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let len = a_nums.len().max(b_nums.len());
+    for i in 0..len {
+        let an = a_nums.get(i).copied().unwrap_or(0);
+        let bn = b_nums.get(i).copied().unwrap_or(0);
+        match an.cmp(&bn) {
+            CmpOrdering::Equal => {}
+            ord => return ord,
+        }
+    }
+    match (ap, bp) {
+        (None, None) => CmpOrdering::Equal,
+        (None, Some(_)) => CmpOrdering::Greater,
+        (Some(_), None) => CmpOrdering::Less,
+        (Some(x), Some(y)) => x.cmp(y),
+    }
+}
+
+/// Pure decision for whether the background update popup should ask about `available_version`.
+pub(crate) fn should_prompt_update(
+    available_version: &str,
+    declined: Option<&str>,
+    prompted_this_session: Option<&str>,
+    just_updated: Option<&str>,
+    sandbox_system: bool,
+    busy: bool,
+    installing: bool,
+) -> bool {
+    if !sandbox_system || busy || installing {
+        return false;
+    }
+    if available_version.trim().is_empty() {
+        return false;
+    }
+    if prompted_this_session.is_some_and(|p| p == available_version) {
+        return false;
+    }
+    if declined.is_some_and(|d| compare_versions(available_version, d) != CmpOrdering::Greater) {
+        return false;
+    }
+    if just_updated.is_some_and(|j| compare_versions(available_version, j) != CmpOrdering::Greater) {
+        return false;
+    }
+    true
+}
+
+pub(crate) fn is_installing() -> bool {
+    INSTALLING.load(Ordering::Acquire)
+}
+
+pub(crate) fn current_available() -> Option<Available> {
+    STATUS.lock().as_ref().and_then(|s| s.available.clone())
+}
+
+pub(crate) fn declined_version() -> Option<String> {
+    DECLINED.lock().clone()
+}
+
+pub(crate) fn just_updated_on_launch() -> Option<String> {
+    JUST_UPDATED_ON_LAUNCH.lock().clone()
+}
+
+/// Persists a declined version so restarts do not re-ask until a newer version appears.
+pub(crate) fn decline_version(version: &str) {
+    let v = version.trim();
+    if v.is_empty() {
+        return;
+    }
+    *DECLINED.lock() = Some(v.to_string());
+    if let Err(e) = write_declined_to(&declined_path(), v) {
+        log::warn!("update: could not save declined version {v}: {e}");
+    }
 }
 
 fn now_ms() -> i64 {
@@ -101,6 +220,7 @@ pub fn start(app: &AppHandle) -> bool {
         return false;
     }
     let current = app.package_info().version.to_string();
+    *DECLINED.lock() = read_declined_from(&declined_path());
     let mut updated = false;
     if let Ok(raw) = std::fs::read(marker_path()) {
         let _ = std::fs::remove_file(marker_path());
@@ -108,6 +228,7 @@ pub fn start(app: &AppHandle) -> bool {
             if m.to == current {
                 log::info!("update: now on {current} (was {})", m.from);
                 updated = true;
+                *JUST_UPDATED_ON_LAUNCH.lock() = Some(current.clone());
                 with_status(app, |s| s.just_updated = Some(current.clone()));
             } else {
                 log::warn!("update: {} did not install; still on {current}", m.to);
@@ -227,6 +348,11 @@ async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
     with_status(app, |s| s.checked_ms = Some(now_ms()));
     CHECKING.store(false, Ordering::Release);
     publish(app);
+    match &out {
+        Ok(Some(_)) => crate::prompt::enqueue_update(app),
+        Ok(None) => crate::prompt::clear_update(),
+        Err(_) => {}
+    }
     out
 }
 
@@ -367,5 +493,52 @@ mod tests {
         let m = Marker { from: "0.1.0".into(), to: "0.1.1".into() };
         let back: Marker = serde_json::from_slice(&serde_json::to_vec(&m).unwrap()).unwrap();
         assert_eq!((back.from.as_str(), back.to.as_str()), ("0.1.0", "0.1.1"));
+    }
+
+    #[test]
+    fn compares_versions_numerically_and_handles_prereleases() {
+        assert_eq!(compare_versions("0.3.2", "0.3.1"), CmpOrdering::Greater);
+        assert_eq!(compare_versions("0.3.10", "0.3.9"), CmpOrdering::Greater);
+        assert_eq!(compare_versions("v0.3.1", "0.3.1"), CmpOrdering::Equal);
+        assert_eq!(compare_versions("0.3.1", "0.3.1-rc.1"), CmpOrdering::Greater);
+        assert_eq!(compare_versions("0.3.1-rc.1", "0.3.1"), CmpOrdering::Less);
+    }
+
+    #[test]
+    fn prompts_once_per_version_and_asks_again_for_newer_version() {
+        // Fresh new version, idle/not busy, not sandbox: asks.
+        assert!(should_prompt_update("0.3.1", None, None, None, true, false, false));
+        // Already prompted this session for the same version: does not ask again.
+        assert!(!should_prompt_update("0.3.1", None, Some("0.3.1"), None, true, false, false));
+        // Declined version: does not ask again for same or older version.
+        assert!(!should_prompt_update("0.3.1", Some("0.3.1"), None, None, true, false, false));
+        assert!(!should_prompt_update("0.3.0", Some("0.3.1"), None, None, true, false, false));
+        // Newer version after a declined one: asks again.
+        assert!(should_prompt_update("0.3.2", Some("0.3.1"), None, None, true, false, false));
+        assert!(should_prompt_update("0.3.10", Some("0.3.9"), None, None, true, false, false));
+    }
+
+    #[test]
+    fn respects_sandbox_busy_installing_and_just_updated() {
+        assert!(!should_prompt_update("0.3.1", None, None, None, false, false, false));
+        assert!(!should_prompt_update("0.3.1", None, None, None, true, true, false));
+        assert!(!should_prompt_update("0.3.1", None, None, None, true, false, true));
+        // Launch right after updating to 0.3.1: do not prompt for 0.3.1 (or older),
+        // but do prompt if 0.3.2 (newer still) is published.
+        assert!(!should_prompt_update("0.3.1", None, None, Some("0.3.1"), true, false, false));
+        assert!(!should_prompt_update("0.3.0", None, None, Some("0.3.1"), true, false, false));
+        assert!(should_prompt_update("0.3.2", None, None, Some("0.3.1"), true, false, false));
+    }
+
+    #[test]
+    fn declined_version_file_round_trips_in_temp_dir() {
+        let path = std::env::temp_dir().join(format!("vellum-declined-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(read_declined_from(&path), None);
+        write_declined_to(&path, "0.3.1").unwrap();
+        assert_eq!(read_declined_from(&path).as_deref(), Some("0.3.1"));
+        write_declined_to(&path, "0.3.2").unwrap();
+        assert_eq!(read_declined_from(&path).as_deref(), Some("0.3.2"));
+        let _ = std::fs::remove_file(&path);
     }
 }

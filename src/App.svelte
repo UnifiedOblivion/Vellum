@@ -12,6 +12,7 @@
   import Mark from "./components/Mark.svelte";
   import StatusDock from "./components/StatusDock.svelte";
   import Toaster from "./components/Toaster.svelte";
+  import AppPrompts from "./components/AppPrompts.svelte";
   import CommandPalette from "./components/CommandPalette.svelte";
   import DotField from "./components/DotField.svelte";
   import { applyMotion, isCalm } from "./lib/motion";
@@ -243,7 +244,7 @@
     held = intro;
     brandStill = intro;
     // Show only after first paint, so the window never flashes white.
-    requestAnimationFrame(() => getCurrentWindow().show());
+    requestAnimationFrame(() => void api.mainReady().catch(() => getCurrentWindow().show()));
     if (intro) playIntro();
   });
 
@@ -382,6 +383,7 @@
     </div>
     <CommandPalette bind:open={paletteOpen} {paused} onnavigate={go} onentry={openEntry} onsetting={openSetting} onpause={togglePause} />
   {/if}
+  <AppPrompts paused={intro || touring || !store.settings.onboarded} />
   <Toaster />
 {/if}
 

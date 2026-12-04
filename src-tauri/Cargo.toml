@@ -1,6 +1,6 @@
 [package]
 name = "vellum"
-version = "0.3.0"
+version = "0.3.1"
 description = "Vellum: fast, private-by-default voice dictation for Windows 11"
 edition = "2021"
 rust-version = "1.85"
@@ -90,6 +90,8 @@ features = [
   "Win32_System_Shutdown",
   # Calendar: the Windows time zone name Microsoft Graph takes for all-day events.
   "Win32_System_Time",
+  # Background prompts: GetTickCount paired with GetLastInputInfo to check user idle time.
+  "Win32_System_SystemInformation",
   # The Windows voice, the assistant's fallback without an ElevenLabs key.
   "Foundation",
   "Media_SpeechSynthesis",

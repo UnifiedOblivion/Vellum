@@ -2,6 +2,15 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.3.1
+
+Vellum now asks before updating and offers the new default models to people upgrading. This release also carries everything listed under v0.3.0, which was never published on its own.
+
+### What's new
+
+- **Update prompt:** When a new version is found, Vellum asks **Update now** or **Not now**. It waits until you have been away from the keyboard and mouse for a minute and nothing is being dictated, and if the window is in the tray it opens without taking focus from the app you are in. **Not now** stops the question for that version; the **Update** row in the sidebar and **Settings › About** stay, and a newer version asks again.
+- **New default models prompt:** After upgrading, if your saved models differ from Vellum's current defaults, Vellum lists each one beside its new default and asks **Switch** or **Keep mine**. **Switch** changes only the listed models. A speech backup you turned off stays off. Either answer is remembered until the defaults change again. New installs start on the defaults and are never asked.
+
 ## v0.3.0
 
 Built-in IMAP/SMTP mail connectors, new default speech and cleanup models, a design and motion pass, and reliability fixes across dictation, insertion, the pill, and the assistant.

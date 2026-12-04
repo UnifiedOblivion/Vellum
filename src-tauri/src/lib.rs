@@ -27,6 +27,7 @@ mod operate;
 mod pending;
 mod pill;
 mod pipeline;
+mod prompt;
 mod recall;
 mod research;
 #[cfg(test)]
@@ -124,8 +125,60 @@ fn apply_bindings(s: &Settings) {
 /// (background fetches, component updates, translate, media casting, spare renderers).
 pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess --disable-background-networking --disable-component-update --disable-sync --disable-extensions";
 
+/// Set when the main window is being created for a background prompt so its first paint shows
+/// with `SW_SHOWNOACTIVATE` instead of stealing focus from the user's current app.
+static MAIN_SHOW_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the main window is on screen but Tauri still records it as hidden, after
+/// `show_window_no_activate`. Tauri re-hides a window it thinks is hidden on its next state change
+/// (Minimize, Maximize), so the first time the window gains focus it is shown through Tauri as well;
+/// by then it is already the foreground window, so nothing is taken from another app.
+static MAIN_UNTRACKED_SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Show or surface the main window without taking focus from the user's current app.
+fn show_window_no_activate(w: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    memory::main_showing(w);
+    MAIN_UNTRACKED_SHOW.store(true, Ordering::Release);
+    if let Some(hwnd) = hwnd_of(w) {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            } else {
+                let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+    }
+}
+
+fn build_main_window(app: &AppHandle, url: String, focused: bool) {
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+        .title("Vellum")
+        .inner_size(1120.0, 740.0)
+        .min_inner_size(920.0, 620.0)
+        .decorations(false)
+        .shadow(true)
+        .theme(Some(tauri::Theme::Dark))
+        // Opaque ink ground: a transparent Mica webview dimmed every colour by ~25%.
+        .background_color(tauri::window::Color(11, 11, 15, 255))
+        .additional_browser_args(BROWSER_ARGS)
+        .center()
+        .focused(focused)
+        .visible(false)
+        .build();
+    match built {
+        Ok(w) => set_taskbar_icon(&w),
+        Err(e) => {
+            log::error!("main window: {e}");
+            // No window means no Destroyed event: free a prompt that was waiting on this one.
+            prompt::main_window_closed(app);
+        }
+    }
+}
+
 pub fn open_main(app: &AppHandle, section: Option<&str>) {
+    MAIN_SHOW_SILENT.store(false, Ordering::Release);
     if let Some(w) = app.get_webview_window("main") {
+        MAIN_UNTRACKED_SHOW.store(false, Ordering::Release);
         memory::main_showing(&w);
         let _ = w.unminimize();
         let _ = w.show();
@@ -139,22 +192,32 @@ pub fn open_main(app: &AppHandle, section: Option<&str>) {
         Some(sec) => format!("index.html#{sec}"),
         None => "index.html".to_string(),
     };
-    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
-        .title("Vellum")
-        .inner_size(1120.0, 740.0)
-        .min_inner_size(920.0, 620.0)
-        .decorations(false)
-        .shadow(true)
-        .theme(Some(tauri::Theme::Dark))
-        // Opaque ink ground: a transparent Mica webview dimmed every colour by ~25%.
-        .background_color(tauri::window::Color(11, 11, 15, 255))
-        .additional_browser_args(BROWSER_ARGS)
-        .center()
-        .visible(false)
-        .build();
-    match built {
-        Ok(w) => set_taskbar_icon(&w),
-        Err(e) => log::error!("main window: {e}"),
+    build_main_window(app, url, true);
+}
+
+/// Opens or reveals the main window without taking focus, for background prompts (update available,
+/// new default models). When the window does not exist yet, marks it silent so `main_ready` reveals
+/// it with `SW_SHOWNOACTIVATE` after first paint.
+pub(crate) fn open_main_no_activate(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        show_window_no_activate(&w);
+        return;
+    }
+    MAIN_SHOW_SILENT.store(true, Ordering::Release);
+    build_main_window(app, "index.html".to_string(), false);
+}
+
+/// Called by the main window after first paint so it appears without flashing white — normally with
+/// focus, or with `SW_SHOWNOACTIVATE` when opened silently for a background prompt.
+#[tauri::command]
+fn main_ready(app: AppHandle) {
+    let silent = MAIN_SHOW_SILENT.swap(false, Ordering::AcqRel);
+    if let Some(w) = app.get_webview_window("main") {
+        if silent {
+            show_window_no_activate(&w);
+        } else {
+            let _ = w.show();
+        }
     }
 }
 
@@ -210,8 +273,38 @@ static SAVE_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// a plain command they ran on the UI thread, which also draws the pill.
 #[tauri::command]
 async fn save_settings(app: AppHandle, state: S<'_>, settings: Settings) -> Result<(), String> {
+    save_settings_inner(&app, state.inner(), settings).await
+}
+
+/// Shared settings save path used by both `save_settings` and internal callers (e.g. default-models
+/// prompt), so disk writes, side effects, and change events stay identical.
+pub(crate) async fn save_settings_inner(app: &AppHandle, state: &Arc<AppState>, settings: Settings) -> Result<(), String> {
     let _turn = SAVE_TURN.lock().await;
+    save_settings_locked(app, state, settings).await
+}
+
+/// A change made in Rust (the default-models prompt): applied to the settings as they stand once
+/// this save's turn comes, so a save queued just before it is built on, not overwritten. The main
+/// window gets the changed fields as a patch, so its next whole-object save doesn't undo them.
+pub(crate) async fn edit_settings(app: &AppHandle, state: &Arc<AppState>, edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let _turn = SAVE_TURN.lock().await;
+    let before = serde_json::to_value(state.settings()).map_err(|e| e.to_string())?;
+    let mut next = state.settings();
+    edit(&mut next);
+    save_settings_locked(app, state, next.clone()).await?;
+    let after = serde_json::to_value(&next).map_err(|e| e.to_string())?;
+    if let (serde_json::Value::Object(b), serde_json::Value::Object(a)) = (before, after) {
+        let patch: serde_json::Map<String, serde_json::Value> = a.into_iter().filter(|(k, v)| b.get(k) != Some(v)).collect();
+        if !patch.is_empty() {
+            let _ = app.emit_to("main", "vellum://settings-patch", serde_json::Value::Object(patch));
+        }
+    }
+    Ok(next)
+}
+
+async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: Settings) -> Result<(), String> {
     let prev = state.settings();
+    let onboarded_now = !prev.onboarded && settings.onboarded;
     let login = (prev.launch_at_login != settings.launch_at_login && sandbox::system()).then_some(settings.launch_at_login);
     let (h, to_disk) = (app.clone(), settings.clone());
     tokio::task::spawn_blocking(move || -> Result<(), String> {
@@ -281,7 +374,7 @@ async fn save_settings(app: AppHandle, state: S<'_>, settings: Settings) -> Resu
         // Another calendar or alert time: the alert loop looks again with the new settings.
         calendar::changed();
     }
-    pill::set_mode(&app, idle_pill);
+    pill::set_mode(app, idle_pill);
     // The new settings travel with the event, so the pill and ink layer don't each ask for them
     // back (a dragged slider saves about four times a second).
     let now = state.settings();
@@ -297,6 +390,9 @@ async fn save_settings(app: AppHandle, state: S<'_>, settings: Settings) -> Resu
     let _ = app.emit_to("overlay", "vellum://settings", &now);
     // The ink layer reads the Motion setting again.
     let _ = app.emit_to("ink", "vellum://settings", &now);
+    if onboarded_now {
+        prompt::onboarded_changed(app);
+    }
     Ok(())
 }
 
@@ -622,6 +718,10 @@ static INTRO_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 #[tauri::command]
 fn take_intro() -> bool {
+    // A window opened silently for a background prompt skips the splash intro without consuming it.
+    if MAIN_SHOW_SILENT.load(Ordering::Acquire) {
+        return false;
+    }
     !INTRO_TAKEN.swap(true, Ordering::Relaxed)
 }
 
@@ -1140,11 +1240,18 @@ pub fn run() {
             }
             match event {
                 tauri::WindowEvent::Resized(_) => memory::main_resized(window.app_handle()),
+                // See MAIN_UNTRACKED_SHOW: the window is in front now, so Tauri can record it shown.
+                tauri::WindowEvent::Focused(true) => {
+                    if MAIN_UNTRACKED_SHOW.swap(false, Ordering::AcqRel) {
+                        let _ = window.show();
+                    }
+                }
                 // The window is gone, however it was closed (its × button, Alt+F4, the taskbar),
                 // and the page's own timers went with it.
                 tauri::WindowEvent::Destroyed => {
                     commit_pending(window.app_handle());
-                    memory::main_closed()
+                    memory::main_closed();
+                    prompt::main_window_closed(window.app_handle());
                 }
                 _ => {}
             }
@@ -1178,6 +1285,7 @@ pub fn run() {
             get_paused,
             ink_ready,
             take_intro,
+            main_ready,
             app_info,
             open_data_dir,
             open_url,
@@ -1231,6 +1339,10 @@ pub fn run() {
             update::update_check,
             update::update_download,
             update::update_apply,
+            prompt::active_prompt,
+            prompt::update_prompt_decline,
+            prompt::update_prompt_close,
+            prompt::models_prompt_reply,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1267,6 +1379,7 @@ pub fn run() {
             pipeline::position_overlay(&handle, &settings, 0);
             // After an update the installer may restart Vellum with --background; show it anyway.
             let updated = update::start(&handle);
+            prompt::start(&handle, &state);
             if !background || !settings.onboarded || updated {
                 open_main(&handle, None);
             }

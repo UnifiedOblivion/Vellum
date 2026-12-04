@@ -19,6 +19,11 @@ pub const DEFAULT_CLEANUP_MODEL: &str = "z-ai/glm-5.3-flash";
 /// ~300 ms median, reads screenshots). It accepts images, which screen questions need.
 pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 
+/// Bump this revision whenever any `DEFAULT_*` model constant (`DEFAULT_STT_MODEL`,
+/// `DEFAULT_STT_FALLBACK`, `DEFAULT_CLEANUP_MODEL`, `DEFAULT_ASK_MODEL`, `DEFAULT_TTS_MODEL`,
+/// `DEFAULT_OR_SPEECH_MODEL`) changes so existing users are offered the new defaults once.
+pub const DEFAULT_MODELS_REVISION: u32 = 1;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum CleanupLevel {
@@ -331,6 +336,11 @@ pub struct Settings {
     pub coding_open_in: String,
     /// The calendar the assistant adds to and reads (calendar.rs).
     pub calendar: CalendarSettings,
+    /// The `DEFAULT_MODELS_REVISION` this user has already seen (accepted or declined).
+    /// Missing in older settings files (reads as 0); `Settings::default()` sets it to
+    /// `DEFAULT_MODELS_REVISION` so fresh installs are never asked.
+    #[serde(default)]
+    pub default_models_seen: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -524,6 +534,7 @@ impl Default for Settings {
             coding_agent: "claude".into(),
             coding_open_in: "terminal".into(),
             calendar: CalendarSettings::default(),
+            default_models_seen: DEFAULT_MODELS_REVISION,
         }
     }
 }
@@ -570,6 +581,119 @@ fn default_app_styles() -> Vec<AppStyle> {
             cleanup: email,
         },
     ]
+}
+
+/// A model slot that can be updated when Vellum ships newer recommended defaults.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelSlot {
+    Speech,
+    SpeechBackup,
+    Cleanup,
+    Ask,
+    Voice,
+}
+
+impl ModelSlot {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ModelSlot::Speech => "Speech",
+            ModelSlot::SpeechBackup => "Speech backup",
+            ModelSlot::Cleanup => "Cleanup",
+            ModelSlot::Ask => "Ask",
+            ModelSlot::Voice => "Voice",
+        }
+    }
+}
+
+/// One model slot where the user's saved model differs from Vellum's current default.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDiff {
+    pub slot: ModelSlot,
+    pub label: &'static str,
+    pub current: String,
+    pub recommended: String,
+}
+
+/// What Vellum should do about offering the current `DEFAULT_MODELS_REVISION`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefaultModelsDecision {
+    /// Already seen this revision (fresh install or already answered).
+    UpToDate,
+    /// Revision is older, but every active model slot already matches the current default.
+    /// Quietly mark `default_models_seen = DEFAULT_MODELS_REVISION` without asking.
+    MarkSeenSilently,
+    /// Revision is older and at least one active model slot differs; prompt with these rows.
+    Prompt(Vec<ModelDiff>),
+}
+
+/// Returns the model slots where `s` differs from Vellum's current defaults, in display order.
+pub fn differing_model_slots(s: &Settings) -> Vec<ModelDiff> {
+    let mut diffs = Vec::new();
+    let mut check = |slot: ModelSlot, current: &str, recommended: &str| {
+        if current.trim() != recommended {
+            diffs.push(ModelDiff {
+                slot,
+                label: slot.label(),
+                current: current.trim().to_string(),
+                recommended: recommended.to_string(),
+            });
+        }
+    };
+    check(ModelSlot::Speech, &s.stt_model, DEFAULT_STT_MODEL);
+    // "No backup" is a choice made in Settings, not an old default: leave it alone.
+    if !s.stt_fallback_model.trim().is_empty() {
+        check(ModelSlot::SpeechBackup, &s.stt_fallback_model, DEFAULT_STT_FALLBACK);
+    }
+    check(ModelSlot::Cleanup, &s.cleanup_model, DEFAULT_CLEANUP_MODEL);
+    check(ModelSlot::Ask, &s.ask_model, DEFAULT_ASK_MODEL);
+    if s.assistant_platform == PLATFORM_ELEVENLABS {
+        check(ModelSlot::Voice, &s.assistant_tts_model, DEFAULT_TTS_MODEL);
+    } else {
+        check(ModelSlot::Voice, &s.assistant_or_model, DEFAULT_OR_SPEECH_MODEL);
+    }
+    diffs
+}
+
+/// Decides whether to ask the user about newer default models, quietly mark them seen, or do nothing.
+pub fn check_default_models(s: &Settings) -> DefaultModelsDecision {
+    if s.default_models_seen >= DEFAULT_MODELS_REVISION {
+        return DefaultModelsDecision::UpToDate;
+    }
+    let diffs = differing_model_slots(s);
+    if diffs.is_empty() {
+        DefaultModelsDecision::MarkSeenSilently
+    } else {
+        DefaultModelsDecision::Prompt(diffs)
+    }
+}
+
+/// Applies the user's answer to the new-default-models prompt: when `accept` is true, updates
+/// only the slots that currently differ; in either case marks `default_models_seen` as seen.
+/// Returns true if any model slot was changed.
+pub fn apply_default_models_reply(s: &mut Settings, accept: bool) -> bool {
+    let mut changed = false;
+    if accept {
+        for diff in differing_model_slots(s) {
+            match diff.slot {
+                ModelSlot::Speech => s.stt_model = DEFAULT_STT_MODEL.into(),
+                ModelSlot::SpeechBackup => s.stt_fallback_model = DEFAULT_STT_FALLBACK.into(),
+                ModelSlot::Cleanup => s.cleanup_model = DEFAULT_CLEANUP_MODEL.into(),
+                ModelSlot::Ask => s.ask_model = DEFAULT_ASK_MODEL.into(),
+                ModelSlot::Voice => {
+                    if s.assistant_platform == PLATFORM_ELEVENLABS {
+                        s.assistant_tts_model = DEFAULT_TTS_MODEL.into();
+                    } else {
+                        s.assistant_or_model = DEFAULT_OR_SPEECH_MODEL.into();
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    s.default_models_seen = DEFAULT_MODELS_REVISION;
+    changed
 }
 
 impl Settings {
@@ -788,5 +912,141 @@ mod tests {
         let (c, name) = s.cleanup_for("notepad.exe");
         assert!(c.smart_formatting);
         assert!(name.is_none());
+    }
+
+    #[test]
+    fn old_settings_json_loads_with_default_models_seen_zero() {
+        let old = r#"{
+            "onboarded": true,
+            "sttModel": "openai/gpt-4o-mini-transcribe",
+            "sttFallbackModel": "openai/whisper-1",
+            "cleanupModel": "deepseek/deepseek-v4.1-flash",
+            "askModel": "deepseek/deepseek-v4.1-flash",
+            "assistantPlatform": "openrouter",
+            "assistantOrModel": "speechify/simba-3.5"
+        }"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        s.tidy_with(|| false);
+        assert_eq!(s.default_models_seen, 0);
+        assert!(s.onboarded);
+        assert_eq!(s.stt_model, "openai/gpt-4o-mini-transcribe");
+    }
+
+    #[test]
+    fn fresh_install_is_never_asked_about_default_models() {
+        let s = Settings::default();
+        assert_eq!(s.default_models_seen, DEFAULT_MODELS_REVISION);
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::UpToDate);
+    }
+
+    #[test]
+    fn old_file_with_old_models_asks_and_lists_only_differing_slots() {
+        let old = r#"{
+            "sttModel": "nvidia/nemotron-3.5-transcribe",
+            "sttFallbackModel": "openai/whisper-1",
+            "cleanupModel": "deepseek/deepseek-v4.1-flash",
+            "askModel": "deepseek/deepseek-v4.1-flash",
+            "assistantPlatform": "openrouter",
+            "assistantOrModel": "speechify/simba-3.5"
+        }"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        s.tidy_with(|| false);
+        assert_eq!(
+            check_default_models(&s),
+            DefaultModelsDecision::Prompt(vec![
+                ModelDiff {
+                    slot: ModelSlot::Speech,
+                    label: "Speech",
+                    current: "nvidia/nemotron-3.5-transcribe".into(),
+                    recommended: DEFAULT_STT_MODEL.into(),
+                },
+                ModelDiff {
+                    slot: ModelSlot::SpeechBackup,
+                    label: "Speech backup",
+                    current: "openai/whisper-1".into(),
+                    recommended: DEFAULT_STT_FALLBACK.into(),
+                },
+                ModelDiff {
+                    slot: ModelSlot::Cleanup,
+                    label: "Cleanup",
+                    current: "deepseek/deepseek-v4.1-flash".into(),
+                    recommended: DEFAULT_CLEANUP_MODEL.into(),
+                },
+            ])
+        );
+    }
+
+    #[test]
+    fn old_file_already_on_new_defaults_is_marked_seen_silently() {
+        let json = serde_json::json!({
+            "sttModel": DEFAULT_STT_MODEL,
+            "sttFallbackModel": DEFAULT_STT_FALLBACK,
+            "cleanupModel": DEFAULT_CLEANUP_MODEL,
+            "askModel": DEFAULT_ASK_MODEL,
+            "assistantPlatform": PLATFORM_OPENROUTER,
+            "assistantOrModel": DEFAULT_OR_SPEECH_MODEL,
+        })
+        .to_string();
+        let mut s: Settings = serde_json::from_str(&json).unwrap();
+        s.tidy_with(|| false);
+        assert_eq!(s.default_models_seen, 0);
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::MarkSeenSilently);
+    }
+
+    #[test]
+    fn a_speech_backup_turned_off_is_not_offered_back() {
+        let mut s = Settings { default_models_seen: 0, stt_fallback_model: String::new(), ..Settings::default() };
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::MarkSeenSilently);
+        s.stt_model = "openai/whisper-1".into();
+        assert_eq!(differing_model_slots(&s).iter().map(|d| d.slot).collect::<Vec<_>>(), vec![ModelSlot::Speech]);
+        apply_default_models_reply(&mut s, true);
+        assert_eq!(s.stt_fallback_model, "");
+    }
+
+    #[test]
+    fn accepting_default_models_changes_only_differing_slots() {
+        let mut s = Settings {
+            default_models_seen: 0,
+            stt_model: "openai/whisper-1".into(),
+            stt_fallback_model: DEFAULT_STT_FALLBACK.into(),
+            cleanup_model: "openai/gpt-4.1-mini".into(),
+            ask_model: DEFAULT_ASK_MODEL.into(),
+            assistant_platform: PLATFORM_ELEVENLABS.into(),
+            assistant_tts_model: "eleven_flash_v2_5".into(),
+            assistant_or_model: "openai/gpt-4o-mini-tts".into(),
+            language: "de".into(),
+            ..Settings::default()
+        };
+        let diffs = differing_model_slots(&s);
+        assert_eq!(
+            diffs.iter().map(|d| d.slot).collect::<Vec<_>>(),
+            vec![ModelSlot::Speech, ModelSlot::Cleanup, ModelSlot::Voice]
+        );
+        assert!(apply_default_models_reply(&mut s, true));
+        assert_eq!(s.stt_model, DEFAULT_STT_MODEL);
+        assert_eq!(s.stt_fallback_model, DEFAULT_STT_FALLBACK);
+        assert_eq!(s.cleanup_model, DEFAULT_CLEANUP_MODEL);
+        assert_eq!(s.ask_model, DEFAULT_ASK_MODEL);
+        assert_eq!(s.assistant_tts_model, DEFAULT_TTS_MODEL);
+        // Inactive platform's model and unrelated settings stay untouched.
+        assert_eq!(s.assistant_or_model, "openai/gpt-4o-mini-tts");
+        assert_eq!(s.language, "de");
+        assert_eq!(s.default_models_seen, DEFAULT_MODELS_REVISION);
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::UpToDate);
+    }
+
+    #[test]
+    fn declining_default_models_keeps_user_models_and_marks_revision_seen() {
+        let mut s = Settings {
+            default_models_seen: 0,
+            stt_model: "openai/whisper-1".into(),
+            cleanup_model: "openai/gpt-4.1-mini".into(),
+            ..Settings::default()
+        };
+        assert!(!apply_default_models_reply(&mut s, false));
+        assert_eq!(s.stt_model, "openai/whisper-1");
+        assert_eq!(s.cleanup_model, "openai/gpt-4.1-mini");
+        assert_eq!(s.default_models_seen, DEFAULT_MODELS_REVISION);
+        assert_eq!(check_default_models(&s), DefaultModelsDecision::UpToDate);
     }
 }
