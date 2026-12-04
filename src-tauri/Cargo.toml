@@ -90,6 +90,8 @@ features = [
   "Win32_System_Shutdown",
   # Calendar: the Windows time zone name Microsoft Graph takes for all-day events.
   "Win32_System_Time",
+  # Background prompts: GetTickCount paired with GetLastInputInfo to check user idle time.
+  "Win32_System_SystemInformation",
   # The Windows voice, the assistant's fallback without an ElevenLabs key.
   "Foundation",
   "Media_SpeechSynthesis",

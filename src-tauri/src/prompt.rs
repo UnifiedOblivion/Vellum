@@ -1,0 +1,401 @@
+//! Background prompts shown in the main window once the user is idle.
+//!
+//! Coordinates the two non-urgent yes/no prompts — an available Vellum update and newer default
+//! models — behind one gate:
+//! - never in a sandbox build (`sandbox::system()` false);
+//! - never while dictation, Ask, or an install is running;
+//! - only after at least 60 seconds with no keyboard or mouse input (`GetLastInputInfo`),
+//!   re-testing every 30 seconds while a prompt is waiting and running no timer at all when
+//!   nothing is queued;
+//! - never more than one prompt at a time (a second prompt waits in the queue until the first is
+//!   answered and the gate opens again);
+//! - shows the main window without taking focus (`open_main_no_activate`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::pipeline::AppState;
+use crate::settings::{self, DefaultModelsDecision, ModelDiff, Settings};
+use crate::update;
+
+/// Minimum time without keyboard or mouse input before surfacing a background prompt.
+const IDLE_REQUIRED: Duration = Duration::from_secs(60);
+/// How often the waiter re-tests the gate while a prompt is queued (never runs when idle/empty).
+const RETEST: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Prompt {
+    Update {
+        version: String,
+        current: String,
+        notes: Option<String>,
+    },
+    DefaultModels {
+        diffs: Vec<ModelDiff>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextKind {
+    Update,
+    DefaultModels,
+}
+
+#[derive(Default)]
+struct PromptState {
+    /// Prompt currently presented in the main window (at most one at a time).
+    active: Option<Prompt>,
+    update_queued: bool,
+    models_queued: bool,
+    /// Version already prompted in this process (ask once per new version found).
+    update_prompted: Option<String>,
+    /// Whether the default-models prompt has already been shown in this process.
+    models_prompted: bool,
+    waiter_running: bool,
+}
+
+static STATE: Mutex<PromptState> = Mutex::new(PromptState {
+    active: None,
+    update_queued: false,
+    models_queued: false,
+    update_prompted: None,
+    models_prompted: false,
+    waiter_running: false,
+});
+
+/// Time since the last keyboard or mouse input across the Windows session.
+fn idle_duration() -> Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    unsafe {
+        if !GetLastInputInfo(&mut lii).as_bool() {
+            // If Windows cannot report last input, err on the side of not interrupting.
+            return Duration::ZERO;
+        }
+        Duration::from_millis(u64::from(GetTickCount().wrapping_sub(lii.dwTime)))
+    }
+}
+
+/// Pure gate check: all conditions that must hold before surfacing any background prompt.
+fn gate_open(sandbox_system: bool, onboarded: bool, busy: bool, installing: bool, has_active: bool, idle: Duration) -> bool {
+    sandbox_system && onboarded && !busy && !installing && !has_active && idle >= IDLE_REQUIRED
+}
+
+/// Pure queue selector: never shows two prompts at once; prioritizes an available update over
+/// default models when both are queued.
+fn pick_next(has_active: bool, update_ready: bool, models_ready: bool) -> Option<NextKind> {
+    if has_active {
+        return None;
+    }
+    if update_ready {
+        Some(NextKind::Update)
+    } else if models_ready {
+        Some(NextKind::DefaultModels)
+    } else {
+        None
+    }
+}
+
+fn mark_models_seen_silently(app: &AppHandle, state: &Arc<AppState>) {
+    let updated = {
+        let mut w = state.settings.write();
+        if w.default_models_seen >= settings::DEFAULT_MODELS_REVISION {
+            return;
+        }
+        w.default_models_seen = settings::DEFAULT_MODELS_REVISION;
+        w.clone()
+    };
+    let h = app.clone();
+    let st = state.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::save_settings_inner(&h, &st, updated).await {
+            log::warn!("prompt: could not persist default_models_seen quietly: {e}");
+        }
+    });
+}
+
+/// Called once from setup: checks whether existing settings should be offered the current
+/// `DEFAULT_MODELS_REVISION` (or quietly marked seen if every slot already matches).
+pub fn start(app: &AppHandle, state: &Arc<AppState>) {
+    if !crate::sandbox::system() {
+        return;
+    }
+    match settings::check_default_models(&state.settings()) {
+        DefaultModelsDecision::UpToDate => {}
+        DefaultModelsDecision::MarkSeenSilently => mark_models_seen_silently(app, state),
+        DefaultModelsDecision::Prompt(_) => {
+            STATE.lock().models_queued = true;
+            ensure_waiter(app);
+        }
+    }
+}
+
+/// Called by `update::check` when a newer version is found.
+pub fn enqueue_update(app: &AppHandle) {
+    if !crate::sandbox::system() {
+        return;
+    }
+    let Some(avail) = update::current_available() else { return };
+    let declined = update::declined_version();
+    let just_updated = update::just_updated_on_launch();
+    let should_queue = {
+        let mut g = STATE.lock();
+        let eligible = update::should_prompt_update(
+            &avail.version,
+            declined.as_deref(),
+            g.update_prompted.as_deref(),
+            just_updated.as_deref(),
+            crate::sandbox::system(),
+            false,
+            false,
+        );
+        if eligible {
+            g.update_queued = true;
+        }
+        eligible
+    };
+    if should_queue {
+        ensure_waiter(app);
+    }
+}
+
+/// Called by `update::check` when no update is available anymore.
+pub fn clear_update() {
+    STATE.lock().update_queued = false;
+}
+
+/// Called when the main window is destroyed so a closed dialog does not block a queued second prompt.
+pub fn main_window_closed(app: &AppHandle) {
+    let has_more = {
+        let mut g = STATE.lock();
+        g.active = None;
+        g.update_queued || g.models_queued
+    };
+    if has_more {
+        ensure_waiter(app);
+    }
+}
+
+/// Called when onboarding finishes so any queued prompt can start waiting on the idle gate.
+pub fn onboarded_changed(app: &AppHandle) {
+    let has_more = {
+        let g = STATE.lock();
+        g.active.is_none() && (g.update_queued || g.models_queued)
+    };
+    if has_more {
+        ensure_waiter(app);
+    }
+}
+
+fn ensure_waiter(app: &AppHandle) {
+    if !crate::sandbox::system() {
+        return;
+    }
+    {
+        let mut g = STATE.lock();
+        if g.waiter_running || g.active.is_some() || (!g.update_queued && !g.models_queued) {
+            return;
+        }
+        g.waiter_running = true;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let (has_work, has_active) = {
+                let mut g = STATE.lock();
+                if g.active.is_some() || (!g.update_queued && !g.models_queued) {
+                    g.waiter_running = false;
+                    return;
+                }
+                (true, g.active.is_some())
+            };
+            debug_assert!(has_work);
+
+            let state = app.state::<Arc<AppState>>();
+            let onboarded = state.settings().onboarded;
+            let open = gate_open(
+                crate::sandbox::system(),
+                onboarded,
+                crate::pipeline::busy(),
+                update::is_installing(),
+                has_active,
+                idle_duration(),
+            );
+            if !open {
+                tokio::time::sleep(RETEST).await;
+                continue;
+            }
+
+            if let Some(prompt) = try_materialize_next(&app, state.inner()) {
+                // Show main without taking focus, then deliver the prompt. If the window is newly
+                // created it will also fetch `active_prompt` once mounted.
+                crate::open_main_no_activate(&app);
+                let _ = app.emit_to("main", "vellum://prompt", Some(prompt));
+                return;
+            }
+
+            // Nothing remained eligible after re-evaluation; exit with zero idle overhead.
+            {
+                let mut g = STATE.lock();
+                if g.active.is_some() || (!g.update_queued && !g.models_queued) {
+                    g.waiter_running = false;
+                    return;
+                }
+            }
+            tokio::time::sleep(RETEST).await;
+        }
+    });
+}
+
+/// Re-checks live state at the exact moment the gate opens and promotes at most one queued prompt
+/// into `active`. Clears `waiter_running` once a prompt is activated or nothing remains.
+fn try_materialize_next(app: &AppHandle, state: &Arc<AppState>) -> Option<Prompt> {
+    let declined = update::declined_version();
+    let just_updated = update::just_updated_on_launch();
+    let avail = update::current_available();
+    let current_settings = state.settings();
+
+    let mut silently_mark_models = false;
+    let prompt = {
+        let mut g = STATE.lock();
+        loop {
+            let next = pick_next(g.active.is_some(), g.update_queued, g.models_queued);
+            match next {
+                None => {
+                    g.waiter_running = false;
+                    break None;
+                }
+                Some(NextKind::Update) => {
+                    g.update_queued = false;
+                    let eligible = avail.as_ref().filter(|a| {
+                        update::should_prompt_update(
+                            &a.version,
+                            declined.as_deref(),
+                            g.update_prompted.as_deref(),
+                            just_updated.as_deref(),
+                            crate::sandbox::system(),
+                            crate::pipeline::busy(),
+                            update::is_installing(),
+                        )
+                    });
+                    if let Some(a) = eligible {
+                        g.update_prompted = Some(a.version.clone());
+                        let p = Prompt::Update {
+                            version: a.version.clone(),
+                            current: a.current.clone(),
+                            notes: a.notes.clone(),
+                        };
+                        g.active = Some(p.clone());
+                        g.waiter_running = false;
+                        break Some(p);
+                    }
+                }
+                Some(NextKind::DefaultModels) => {
+                    g.models_queued = false;
+                    if g.models_prompted {
+                        continue;
+                    }
+                    match settings::check_default_models(&current_settings) {
+                        DefaultModelsDecision::UpToDate => continue,
+                        DefaultModelsDecision::MarkSeenSilently => {
+                            silently_mark_models = true;
+                            continue;
+                        }
+                        DefaultModelsDecision::Prompt(diffs) => {
+                            g.models_prompted = true;
+                            let p = Prompt::DefaultModels { diffs };
+                            g.active = Some(p.clone());
+                            g.waiter_running = false;
+                            break Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if silently_mark_models {
+        mark_models_seen_silently(app, state);
+    }
+    prompt
+}
+
+fn finish_active(app: &AppHandle) {
+    let has_more = {
+        let mut g = STATE.lock();
+        g.active = None;
+        g.update_queued || g.models_queued
+    };
+    let _ = app.emit_to("main", "vellum://prompt", Option::<Prompt>::None);
+    if has_more {
+        ensure_waiter(app);
+    }
+}
+
+#[tauri::command]
+pub fn active_prompt() -> Option<Prompt> {
+    STATE.lock().active.clone()
+}
+
+/// User clicked "Not now" or pressed Esc on the update prompt: persist the declined version so a
+/// restart does not ask again until a newer version appears.
+#[tauri::command]
+pub fn update_prompt_decline(app: AppHandle, version: String) {
+    update::decline_version(&version);
+    finish_active(&app);
+}
+
+/// Update dialog closed after an install error (not declined; sidebar Update row stays).
+#[tauri::command]
+pub fn update_prompt_close(app: AppHandle) {
+    finish_active(&app);
+}
+
+/// User answered the new-default-models prompt ("Switch" or "Keep mine"). Applies the pure change,
+/// saves through the normal `save_settings` path, and returns the saved `Settings`.
+#[tauri::command]
+pub async fn models_prompt_reply(app: AppHandle, state: State<'_, Arc<AppState>>, accept: bool) -> Result<Settings, String> {
+    let mut next = state.settings();
+    settings::apply_default_models_reply(&mut next, accept);
+    let res = crate::save_settings_inner(&app, state.inner(), next.clone()).await;
+    finish_active(&app);
+    res?;
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_requires_idle_not_busy_not_installing_onboarded_and_not_sandbox() {
+        let idle_ok = Duration::from_secs(60);
+        let idle_short = Duration::from_secs(59);
+        assert!(gate_open(true, true, false, false, false, idle_ok));
+        assert!(gate_open(true, true, false, false, false, Duration::from_secs(120)));
+        assert!(!gate_open(true, true, false, false, false, idle_short));
+        assert!(!gate_open(false, true, false, false, false, idle_ok));
+        assert!(!gate_open(true, false, false, false, false, idle_ok));
+        assert!(!gate_open(true, true, true, false, false, idle_ok));
+        assert!(!gate_open(true, true, false, true, false, idle_ok));
+        assert!(!gate_open(true, true, false, false, true, idle_ok));
+    }
+
+    #[test]
+    fn queue_never_picks_a_second_prompt_while_one_is_active() {
+        assert_eq!(pick_next(true, true, true), None);
+        assert_eq!(pick_next(false, true, true), Some(NextKind::Update));
+        assert_eq!(pick_next(false, false, true), Some(NextKind::DefaultModels));
+        assert_eq!(pick_next(false, true, false), Some(NextKind::Update));
+        assert_eq!(pick_next(false, false, false), None);
+    }
+}

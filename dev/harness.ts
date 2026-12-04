@@ -116,6 +116,7 @@ const settings = {
   codingAgent: "claude",
   codingOpenIn: "terminal",
   calendar: { provider: "", calendarId: "", calendarName: "", eventMinutes: 60, alertMinutes: 10, googleClientId: "", microsoftClientId: "" },
+  defaultModelsSeen: 1,
 };
 
 const LISTS = new Set(["list_devices", "list_stt_models", "history_list", "memory_list", "reminders_list", "notes_list", "connectors_status", "mail_statuses", "coding_projects", "builtin_terms", "eleven_voices", "speech_models", "calendar_upcoming"]);
@@ -958,6 +959,26 @@ function answer(cmd: string, args: Args): unknown {
         ? { label: "harness", usage: 0.36, limit: 10, limitRemaining: 9.64, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null }
         : { label: "harness", usage: 3.2, limit: null, limitRemaining: null, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null };
     if (cmd === "take_intro") return false;
+    if (cmd === "main_ready") return null;
+    if (cmd === "active_prompt") return null;
+    if (cmd === "update_prompt_decline" || cmd === "update_prompt_close") {
+      void emit("vellum://prompt", null);
+      return null;
+    }
+    if (cmd === "models_prompt_reply") {
+      if (args.accept) {
+        Object.assign(settings, {
+          sttModel: "mistralai/voxtral-mini-transcribe-3-0",
+          sttFallbackModel: "nvidia/nemotron-3.5-transcribe",
+          cleanupModel: "z-ai/glm-5.3-flash",
+          askModel: "deepseek/deepseek-v4.1-flash",
+          assistantOrModel: "speechify/simba-3.5",
+        });
+      }
+      settings.defaultModelsSeen = 1;
+      void emit("vellum://prompt", null);
+      return structuredClone(settings);
+    }
     const p4 = demo ? demoPhase4(cmd, (args ?? {}) as Record<string, unknown>) : undefined;
     if (p4 !== undefined) return p4;
     if (cmd === "get_stats") return demo ? stats : null;

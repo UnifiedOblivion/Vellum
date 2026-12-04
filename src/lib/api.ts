@@ -119,6 +119,8 @@ export interface Settings {
   codingAgent: string;
   codingOpenIn: CodingRoute;
   calendar: CalendarSettings;
+  /** The DEFAULT_MODELS_REVISION already seen (accepted or declined). */
+  defaultModelsSeen: number;
 }
 
 export type CodingRoute = "terminal" | "app" | "t3code";
@@ -454,6 +456,20 @@ export interface UpdateStatus {
   justUpdated: string | null;
 }
 
+export type ModelSlot = "speech" | "speechBackup" | "cleanup" | "ask" | "voice";
+
+export interface ModelDiff {
+  slot: ModelSlot;
+  label: string;
+  current: string;
+  recommended: string;
+}
+
+/** prompt.rs: a background yes/no prompt shown in the main window once idle. */
+export type AppPrompt =
+  | { kind: "update"; version: string; current: string; notes: string | null }
+  | { kind: "defaultModels"; diffs: ModelDiff[] };
+
 export interface OverlayState {
   phase: "idle" | "listening" | "processing" | "done" | "error" | "answer" | "cancelled";
   mode: string;
@@ -501,6 +517,8 @@ export const api = {
   getPaused: () => invoke<boolean>("get_paused"),
   pillAction: (action: "dictate" | "ask" | "edit" | "finish" | "cancel" | "pasteLast" | "openVellum" | "openSettings" | "openPrivacy" | "openHistory") => invoke<void>("pill_action", { action }),
   takeIntro: () => invoke<boolean>("take_intro"),
+  /** Reveals the main window after first paint (without taking focus when opened for a background prompt). */
+  mainReady: () => invoke<void>("main_ready"),
   appInfo: () => invoke<AppInfo>("app_info"),
   updateStatus: () => invoke<UpdateStatus>("update_status"),
   updateCheck: () => invoke<UpdateStatus>("update_check"),
@@ -508,6 +526,10 @@ export const api = {
   updateDownload: () => invoke<void>("update_download"),
   /** Starts the installer, which closes and reopens Vellum. Rejects with the reason if it can't. */
   updateApply: () => invoke<void>("update_apply"),
+  activePrompt: () => invoke<AppPrompt | null>("active_prompt"),
+  updatePromptDecline: (version: string) => invoke<void>("update_prompt_decline", { version }),
+  updatePromptClose: () => invoke<void>("update_prompt_close"),
+  modelsPromptReply: (accept: boolean) => invoke<Settings>("models_prompt_reply", { accept }),
   appIcon: (process: string) => invoke<string | null>("app_icon", { process }),
   builtinTerms: () => invoke<BuiltinGroup[]>("builtin_terms"),
   openDataDir: () => invoke<void>("open_data_dir"),
