@@ -29,6 +29,10 @@ const EDITS: &[(&str, Option<&str>, &str)] = &[
     ("fix the grammar and spelling", Some("Their going to the meeting tomorow but they dont know were it is."), "Microsoft Word"),
     ("translate this into Spanish", Some("The report is ready. I'll send it to you this afternoon."), "Outlook"),
     ("write a two sentence note thanking Sam for the birthday gift", None, "Outlook"),
+    ("shorten this to one sentence", Some("I wanted to let you know that I won't be able to make it to the meeting on Thursday afternoon because I have a doctor's appointment that I couldn't reschedule, but I'll catch up on the notes afterwards."), "Slack"),
+    ("make this friendlier", Some("Your invoice is overdue. Pay by Friday or your account will be suspended."), "Gmail"),
+    ("turn this into a table with columns for name and role", Some("Ana is the designer, Ben handles the backend, and Chloe runs QA."), "Notion"),
+    ("write a short reply saying Tuesday at 3 works for the budget call", None, "Outlook"),
 ];
 
 /// (spoken request, tools that count as right; empty = answer without a tool, plus a word the answer must hold)
@@ -41,12 +45,25 @@ const TOOL_CASES: &[(&str, &[&str], &str)] = &[
     ("What does the error on my screen mean?", &["look_at_screen"], ""),
     ("How many fluid ounces are in a liter?", &[], "33"),
     ("Remember that my manager is Priya.", &["remember"], ""),
+    ("Pause the music.", &["media"], ""),
+    ("Skip to the next song.", &["media"], ""),
+    ("Take a note: buy oat milk and batteries.", &["take_note"], ""),
+    ("What did I write in my notes about the dentist?", &["find_notes", "read_note"], ""),
+    ("Find the PDF I downloaded yesterday about the lease.", &["find_files"], ""),
+    ("What reminders do I have?", &["list_reminders"], ""),
+    ("Set an alarm for six thirty tomorrow morning.", &["set_reminder"], ""),
+    ("Snap this window to the left half of the screen.", &["window"], ""),
+    ("Open github.com.", &["open_target", "open_app"], ""),
+    ("What's fifteen percent of two hundred and forty?", &[], "36"),
 ];
 
 /// (question about docs/screens/11-settings-models.png, text the answer must hold)
 const VISION: &[(&str, &str)] = &[
     ("What does the backup speech model cost per minute?", "0.0004"),
     ("What is 'Keep the microphone ready' set to?", "5 min"),
+    ("Which cleanup model is entered on this screen?", "gemini-3.1-flash-lite"),
+    ("Which speech recognition model is selected?", "Nemotron"),
+    ("What does the red notice at the bottom of the sidebar ask for?", "OpenRouter key"),
 ];
 
 /// (raw, app, process) of every dictation in the history, oldest first; none when there is no
@@ -185,7 +202,8 @@ fn bump(calls: &mut usize) {
 async fn model_bench() {
     let key = secrets::get_key().expect("OpenRouter key in the credential store");
     or::load_reasoning_catalog().await;
-    let base = settings::load();
+    // BENCH_DEFAULTS=1 tests a fresh install's settings and leaves the user's settings.json unread.
+    let base = if std::env::var("BENCH_DEFAULTS").is_ok_and(|v| v == "1") { settings::Settings::default() } else { settings::load() };
     let mut calls = 0usize;
     let cleanup_models = models("BENCH_CLEANUP", CLEANUP);
     let ask_models = models("BENCH_ASK", ASK);
