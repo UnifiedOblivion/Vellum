@@ -1,17 +1,19 @@
-//! Background prompts shown in the main window once the user is idle.
+//! Background prompts shown in the main window when they will not interrupt other work.
 //!
 //! Coordinates the two non-urgent yes/no prompts — an available Vellum update and newer default
 //! models — behind one gate:
 //! - never in a sandbox build (`sandbox::system()` false);
 //! - never while dictation, Ask, or an install is running;
-//! - only after at least 60 seconds with no keyboard or mouse input (`GetLastInputInfo`),
-//!   re-testing every 30 seconds while a prompt is waiting and running no timer at all when
-//!   nothing is queued;
+//! - at once while Vellum's main window is the foreground window (the user is already in Vellum,
+//!   as they are right after an update restarts it); otherwise only after at least 60 seconds
+//!   with no keyboard or mouse input (`GetLastInputInfo`);
+//! - re-tests every 30 seconds while a prompt is waiting, and straight away when the main window
+//!   gains focus; runs no timer at all when nothing is queued;
 //! - never more than one prompt at a time (a second prompt waits in the queue until the first is
 //!   answered and the gate opens again);
 //! - shows the main window without taking focus (`open_main_no_activate`).
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -26,6 +28,9 @@ use crate::update;
 const IDLE_REQUIRED: Duration = Duration::from_secs(60);
 /// How often the waiter re-tests the gate while a prompt is queued (never runs when idle/empty).
 const RETEST: Duration = Duration::from_secs(30);
+
+/// Cuts the waiter's 30-second sleep short when the main window gains focus.
+static WAKE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -85,9 +90,41 @@ fn idle_duration() -> Duration {
     }
 }
 
-/// Pure gate check: all conditions that must hold before surfacing any background prompt.
-fn gate_open(sandbox_system: bool, onboarded: bool, busy: bool, installing: bool, has_active: bool, idle: Duration) -> bool {
-    sandbox_system && onboarded && !busy && !installing && !has_active && idle >= IDLE_REQUIRED
+/// Whether Vellum's main window is shown, not minimized, and the foreground window.
+fn main_in_front(app: &AppHandle) -> bool {
+    app.get_webview_window("main").is_some_and(|w| {
+        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true) && w.is_focused().unwrap_or(false)
+    })
+}
+
+/// Pure gate check: all conditions that must hold before surfacing any background prompt. The
+/// idle wait only protects work in other apps, so it is skipped while Vellum is in front.
+fn gate_open(
+    sandbox_system: bool,
+    onboarded: bool,
+    busy: bool,
+    installing: bool,
+    has_active: bool,
+    idle: Duration,
+    vellum_in_front: bool,
+) -> bool {
+    sandbox_system && onboarded && !busy && !installing && !has_active && (vellum_in_front || idle >= IDLE_REQUIRED)
+}
+
+/// Waits out one re-test interval, or less if the main window gains focus meanwhile.
+async fn wait_retest() {
+    tokio::select! {
+        _ = tokio::time::sleep(RETEST) => {}
+        _ = WAKE.notified() => {}
+    }
+}
+
+/// Called when the main window gains focus: a waiting prompt can show now instead of after the
+/// rest of its 30-second re-test interval.
+pub fn main_focused() {
+    if STATE.lock().waiter_running {
+        WAKE.notify_one();
+    }
 }
 
 /// Pure queue selector: never shows two prompts at once; prioritizes an available update over
@@ -218,6 +255,7 @@ fn ensure_waiter(app: &AppHandle) {
 
             let state = app.state::<Arc<AppState>>();
             let onboarded = state.settings().onboarded;
+            let in_front = main_in_front(&app);
             let open = gate_open(
                 crate::sandbox::system(),
                 onboarded,
@@ -225,16 +263,20 @@ fn ensure_waiter(app: &AppHandle) {
                 update::is_installing(),
                 has_active,
                 idle_duration(),
+                in_front,
             );
             if !open {
-                tokio::time::sleep(RETEST).await;
+                wait_retest().await;
                 continue;
             }
 
             if let Some(prompt) = try_materialize_next(&app, state.inner()) {
-                // Show main without taking focus, then deliver the prompt. If the window is newly
-                // created it will also fetch `active_prompt` once mounted.
-                crate::open_main_no_activate(&app);
+                // Show main without taking focus (unless it is already in front), then deliver
+                // the prompt. If the window is newly created it will also fetch `active_prompt`
+                // once mounted.
+                if !in_front {
+                    crate::open_main_no_activate(&app);
+                }
                 let _ = app.emit_to("main", "vellum://prompt", Some(prompt));
                 return;
             }
@@ -247,7 +289,7 @@ fn ensure_waiter(app: &AppHandle) {
                     return;
                 }
             }
-            tokio::time::sleep(RETEST).await;
+            wait_retest().await;
         }
     });
 }
@@ -376,14 +418,25 @@ mod tests {
     fn gate_requires_idle_not_busy_not_installing_onboarded_and_not_sandbox() {
         let idle_ok = Duration::from_secs(60);
         let idle_short = Duration::from_secs(59);
-        assert!(gate_open(true, true, false, false, false, idle_ok));
-        assert!(gate_open(true, true, false, false, false, Duration::from_secs(120)));
-        assert!(!gate_open(true, true, false, false, false, idle_short));
-        assert!(!gate_open(false, true, false, false, false, idle_ok));
-        assert!(!gate_open(true, false, false, false, false, idle_ok));
-        assert!(!gate_open(true, true, true, false, false, idle_ok));
-        assert!(!gate_open(true, true, false, true, false, idle_ok));
-        assert!(!gate_open(true, true, false, false, true, idle_ok));
+        assert!(gate_open(true, true, false, false, false, idle_ok, false));
+        assert!(gate_open(true, true, false, false, false, Duration::from_secs(120), false));
+        assert!(!gate_open(true, true, false, false, false, idle_short, false));
+        assert!(!gate_open(false, true, false, false, false, idle_ok, false));
+        assert!(!gate_open(true, false, false, false, false, idle_ok, false));
+        assert!(!gate_open(true, true, true, false, false, idle_ok, false));
+        assert!(!gate_open(true, true, false, true, false, idle_ok, false));
+        assert!(!gate_open(true, true, false, false, true, idle_ok, false));
+    }
+
+    #[test]
+    fn vellum_in_front_skips_only_the_idle_wait() {
+        let busy_now = Duration::ZERO;
+        assert!(gate_open(true, true, false, false, false, busy_now, true));
+        assert!(!gate_open(false, true, false, false, false, busy_now, true));
+        assert!(!gate_open(true, false, false, false, false, busy_now, true));
+        assert!(!gate_open(true, true, true, false, false, busy_now, true));
+        assert!(!gate_open(true, true, false, true, false, busy_now, true));
+        assert!(!gate_open(true, true, false, false, true, busy_now, true));
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.3.2
+
+### What was fixed
+
+- **Prompts after an update:** The **New default models** and **Update now** prompts no longer wait for a minute without keyboard or mouse input while you are using Vellum. They now appear as soon as Vellum's window is in front, including right after an update restarts it. While you work in another app, they still wait until you have been away for a minute.
+
 ## v0.3.1
 
 Vellum now asks before updating and offers the new default models to people upgrading. This release also carries everything listed under v0.3.0, which was never published on its own.
