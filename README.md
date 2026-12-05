@@ -122,7 +122,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | **Dictionary & snippets** | 216 built-in spellings of tech and AI terms, your own words with fixes for misheard ones, and spoken shortcuts that expand into text. |
 | **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Redline / Clean proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models** (defaulting to **GLM 5.3 Flash**, alongside six other measured models). |
 | **Settings & undo** | Regrouped sidebar and Settings with **Find a setting**, Mail and Calendar under **Connectors**, and 6-second **Undo** toasts (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) in place of delete prompts for local items, memory facts, and non-repeating reminders. |
-| **Updates** | Checks GitHub Releases at launch and every 6 hours, asks before installing once you're idle, verifies the installer's signature, and keeps your data. After an upgrade, offers to switch to new default models. |
+| **Updates** | Checks GitHub Releases at launch and every 6 hours, asks before installing (at once while Vellum is in front, otherwise once you're idle), verifies the installer's signature, and keeps your data. After an upgrade, offers to switch to new default models. |
 | **Accessibility** | Full keyboard navigation, reduced motion, Windows high contrast, and your choice of accent color. |
 
 <table>
@@ -226,7 +226,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.3.1 -m "Built-in mail connectors, new default models with a prompt to switch, update prompts, and reliability fixes" && git push origin v0.3.1
+git tag -a v0.3.2 -m "The update and new-models prompts now show as soon as Vellum is in front" && git push origin v0.3.2
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.
