@@ -1245,6 +1245,8 @@ pub fn run() {
                     if MAIN_UNTRACKED_SHOW.swap(false, Ordering::AcqRel) {
                         let _ = window.show();
                     }
+                    // The user is in Vellum, so a waiting update or models prompt can show now.
+                    prompt::main_focused();
                 }
                 // The window is gone, however it was closed (its × button, Alt+F4, the taskbar),
                 // and the page's own timers went with it.
