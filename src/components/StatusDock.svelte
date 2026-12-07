@@ -75,10 +75,16 @@
     { paused: "", ready: "", live: "Release to insert", writing: "Cleaning up", done: "" }[mode],
   );
 
-  const share = $derived(credit.remaining != null && credit.cap ? Math.min(1, credit.remaining / credit.cap) : null);
-  const fuelTip = $derived(
-    credit.minutes != null ? `${runway(credit.minutes)} of dictation left` : "OpenRouter credit",
-  );
+  const share = $derived(credit.share);
+  const fuelTip = $derived.by(() => {
+    const parts: string[] = [];
+    if (credit.accountRemaining != null) parts.push(`Account ${dollars(credit.accountRemaining)}`);
+    if (credit.keyRemaining != null) {
+      parts.push(`Key limit ${dollars(credit.keyRemaining)}${credit.keyCap ? ` of ${dollars(credit.keyCap)}` : ""}`);
+    }
+    if (credit.minutes != null) parts.push(`${runway(credit.minutes)} of dictation left`);
+    return parts.length ? parts.join(" · ") : "OpenRouter credit";
+  });
 </script>
 
 <div class="dock {mode}">

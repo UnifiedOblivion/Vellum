@@ -527,14 +527,29 @@ async fn openrouter(key: &str, model: &str, voice: &str, range: Option<[f32; 2]>
     let mut resp = req.send().await.map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     if status != 200 {
-        let msg = resp.text().await.unwrap_or_default();
-        let msg = serde_json::from_str::<serde_json::Value>(&msg)
-            .ok()
+        let raw = resp.text().await.unwrap_or_default();
+        let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+        let msg = parsed
+            .as_ref()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-            .unwrap_or_else(|| msg.chars().take(200).collect());
+            .unwrap_or_else(|| raw.chars().take(200).collect());
         return Err(match status {
             401 => "OpenRouter rejected the API key (401)".into(),
-            402 => "OpenRouter credit is exhausted (402)".into(),
+            402 => {
+                let meta = parsed.as_ref().map(|v| &v["error"]["metadata"]);
+                let limit_source = meta.and_then(|m| m["limit_source"].as_str());
+                let reason = meta.and_then(|m| m["reason"].as_str());
+                if limit_source == Some("openrouter_in_flight_budget")
+                    || reason == Some("in_flight_budget_exhausted")
+                    || msg.to_ascii_lowercase().contains("in-flight")
+                {
+                    "OpenRouter in-flight budget busy (402)".into()
+                } else if limit_source == Some("openrouter_key_limit") {
+                    "OpenRouter API key limit reached (402)".into()
+                } else {
+                    "OpenRouter credit is exhausted (402)".into()
+                }
+            }
             _ => format!("{status}: {msg}"),
         });
     }

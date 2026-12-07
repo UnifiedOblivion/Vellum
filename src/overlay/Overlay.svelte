@@ -278,7 +278,7 @@
   function answer(yes: boolean) {
     api.askText(yes ? "Yes, go ahead." : "No, cancel that.").catch(() => {});
   }
-  const errorAction: Record<string, string> = { openAccount: "Add API key", openHistory: "Open History", openAudio: "Check microphone" };
+  const errorAction: Record<string, string> = { openAccount: "Open Account", openHistory: "Open History", openAudio: "Check microphone" };
 
   // ---------- the pill at rest: hover, its menu, Answers, and hiding it for an hour ----------
   // pill.rs watches the pointer and lets clicks through only over the areas reported here.

@@ -421,6 +421,9 @@ export interface KeyInfo {
   usageMonthly: number | null;
   budgetLimit: number | null;
   budgetRemaining: number | null;
+  accountCredits: number | null;
+  accountUsage: number | null;
+  accountRemaining: number | null;
 }
 
 export interface ModelInfo {

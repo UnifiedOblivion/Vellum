@@ -19,14 +19,59 @@ class Credit {
   perMinute = $state<number | null>(null);
   private priceFor = "";
   private settle: number | undefined;
+  private hasKey = false;
+  private seq = 0;
+  private pendingForce = false;
 
-  /** Dollars this key can still spend, or null when nothing caps it. */
-  get remaining(): number | null {
-    return this.info?.limitRemaining ?? this.info?.budgetRemaining ?? null;
+  setHasKey(v: boolean) {
+    this.hasKey = v;
   }
-  /** The cap that `remaining` counts down from. */
-  get cap(): number | null {
+
+  /** Account-wide OpenRouter credit left (`/api/v1/credits`), when readable by this key. */
+  get accountRemaining(): number | null {
+    return this.info?.accountRemaining ?? null;
+  }
+  /** Key or workspace spending limit left (`/api/v1/key`), picking the tighter one when both exist. */
+  get keyRemaining(): number | null {
+    const l = this.info?.limitRemaining;
+    const b = this.info?.budgetRemaining;
+    if (l != null && b != null) return Math.min(l, b);
+    return l ?? b ?? null;
+  }
+  /** The spending limit that `keyRemaining` counts down from. */
+  get keyCap(): number | null {
+    const l = this.info?.limitRemaining;
+    const b = this.info?.budgetRemaining;
+    if (l != null && b != null && b < l) return this.info?.budgetLimit ?? this.info?.limit ?? null;
     return this.info?.limit ?? this.info?.budgetLimit ?? null;
+  }
+  /** Which balance currently limits spending: the key limit, the account balance, or neither. */
+  get cappedBy(): "key" | "account" | "none" {
+    const k = this.keyRemaining;
+    const a = this.accountRemaining;
+    if (k == null && a == null) return "none";
+    if (k != null && (a == null || k <= a)) return "key";
+    return "account";
+  }
+  /** Dollars this key can actually spend right now (the tighter of account credit and key limit). */
+  get remaining(): number | null {
+    const k = this.keyRemaining;
+    const a = this.accountRemaining;
+    if (k != null && a != null) return Math.min(k, a);
+    return a ?? k ?? null;
+  }
+  /** The governing cap for "left of $X" text (only shown when the key/workspace cap is binding). */
+  get cap(): number | null {
+    return this.cappedBy === "key" ? this.keyCap : null;
+  }
+  /** Meter fill ratio (0..1) for the governing balance, or null when nothing caps it. */
+  get share(): number | null {
+    const clamp = (v: number) => Math.min(1, Math.max(0, v));
+    if (this.cappedBy === "key" && this.keyRemaining != null && this.keyCap) return clamp(this.keyRemaining / this.keyCap);
+    if (this.cappedBy === "account" && this.accountRemaining != null && this.info?.accountCredits) {
+      return clamp(this.accountRemaining / this.info.accountCredits);
+    }
+    return null;
   }
   /** "none": no cap to run out of. "low": under a dollar. "out": nothing left. */
   get level(): "none" | "ok" | "low" | "out" {
@@ -41,27 +86,52 @@ class Credit {
     return r != null && this.perMinute ? r / this.perMinute : null;
   }
 
+  markStale() {
+    this.at = 0;
+  }
+
   async refresh(force = false) {
-    if (this.loading || (!force && Date.now() - this.at < FRESH_MS)) return;
+    if (this.loading) {
+      if (force) this.pendingForce = true;
+      return;
+    }
+    if (!force && Date.now() - this.at < FRESH_MS) return;
+    const mySeq = ++this.seq;
     this.loading = true;
     try {
-      this.info = await api.keyInfo();
+      const info = await api.keyInfo();
+      if (mySeq !== this.seq) return;
+      this.info = info;
       this.at = Date.now();
       this.error = "";
     } catch (e) {
+      if (mySeq !== this.seq) return;
       this.error = String(e);
     } finally {
-      this.loading = false;
+      if (mySeq === this.seq) this.loading = false;
+      if (this.pendingForce && this.hasKey) {
+        this.pendingForce = false;
+        void this.refresh(true);
+      } else {
+        this.pendingForce = false;
+      }
     }
   }
 
   set(info: KeyInfo) {
+    this.seq++;
+    this.pendingForce = false;
+    this.hasKey = true;
     this.info = info;
     this.at = Date.now();
     this.error = "";
   }
 
   clear() {
+    this.seq++;
+    this.pendingForce = false;
+    clearTimeout(this.settle);
+    this.hasKey = false;
     this.info = null;
     this.at = 0;
     this.error = "";
@@ -84,39 +154,51 @@ class Credit {
     this.perMinute = models.find((x) => x.id === model)?.pricePerMinute ?? null;
   }
 
-  /** A dictation just finished: take its cost off now, confirm with OpenRouter shortly. */
-  async spent() {
-    if (!this.info) return;
-    try {
-      const [last] = await api.historyList("", 1, 0);
-      const c = last?.status === "ok" ? last.cost : 0;
-      if (c > 0 && this.info) {
-        const i = this.info;
-        const less = (v: number | null) => (v == null ? v : Math.max(0, v - c));
-        const more = (v: number | null) => (v == null ? v : v + c);
-        this.info = {
-          ...i,
-          limitRemaining: less(i.limitRemaining),
-          budgetRemaining: less(i.budgetRemaining),
-          usage: more(i.usage),
-          usageDaily: more(i.usageDaily),
-          usageMonthly: more(i.usageMonthly),
-        };
+  /** A dictation, Ask or retry just finished: take its cost off now, confirm with OpenRouter shortly. */
+  async spent(delta?: number) {
+    if (!this.hasKey && !this.info) return;
+    let c = delta ?? 0;
+    if (delta === undefined && this.info) {
+      try {
+        const [last] = await api.historyList("", 1, 0);
+        c = last?.status === "ok" ? last.cost : 0;
+      } catch {
+        // History may be off; the confirming read below still corrects the figure.
       }
-    } catch {
-      // History may be off; the confirming read below still corrects the figure.
+    }
+    if (c > 0 && this.info) {
+      const i = this.info;
+      const less = (v: number | null) => (v == null ? v : Math.max(0, v - c));
+      const more = (v: number | null) => (v == null ? v : v + c);
+      this.info = {
+        ...i,
+        limitRemaining: less(i.limitRemaining),
+        budgetRemaining: less(i.budgetRemaining),
+        accountRemaining: less(i.accountRemaining),
+        usage: more(i.usage),
+        usageDaily: more(i.usageDaily),
+        usageMonthly: more(i.usageMonthly),
+        accountUsage: more(i.accountUsage),
+      };
     }
     this.at = 0;
     clearTimeout(this.settle);
     if (document.visibilityState === "visible") this.settle = window.setTimeout(() => this.refresh(true), SETTLE_MS);
   }
+
+  /** Window came back to the front: refresh immediately if stale or errored, otherwise if older than FRESH_MS. */
+  onWake() {
+    if (document.visibilityState !== "visible") return;
+    if (!this.hasKey && !this.info) return;
+    if (this.at === 0 || this.error) void this.refresh(true);
+    else void this.refresh(false);
+  }
 }
 
 export const credit = new Credit();
 
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && credit.info && credit.at === 0) credit.refresh(true);
-});
+document.addEventListener("visibilitychange", () => credit.onWake());
+window.addEventListener("focus", () => credit.onWake());
 
 export const dollars = (n: number) => (n >= 100 ? `$${Math.round(n).toLocaleString()}` : `$${n.toFixed(2)}`);
 

@@ -25,6 +25,7 @@
   import { emit } from "@tauri-apps/api/event";
   import { api, on, type Entry, type HistoryCounts, type OverlayState } from "../lib/api";
   import { relTime, secs, store, clockTime } from "../lib/store.svelte";
+  import { credit } from "../lib/credit.svelte";
   import { wordDiff } from "../lib/diff";
   import { undoable, type Waiting } from "../lib/undo";
   import { saveAnswer } from "../lib/answer-note";
@@ -326,11 +327,13 @@
   }
   async function retry(e: Entry) {
     if (inFlight.has(e.id)) return;
+    const prevCost = e.cost ?? 0;
     setBusy(e.id, true);
     retryError[e.id] = "";
     try {
       const updated = await api.historyRetry(e.id);
       showing?.(updated);
+      credit.spent(Math.max(0, (updated.cost ?? 0) - prevCost));
       toast(updated.status === "ok" ? "Transcription succeeded" : "Transcription failed", updated.status === "ok" ? "done" : "error");
     } catch (err) {
       retryError[e.id] = String(err);

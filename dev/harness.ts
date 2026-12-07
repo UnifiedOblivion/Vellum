@@ -956,8 +956,8 @@ function answer(cmd: string, args: Args): unknown {
     if (cmd === "key_status") return { masked: "sk-or-v1-…a9f2", fromEnv: false };
     if (cmd === "key_info")
       return demo
-        ? { label: "harness", usage: 0.36, limit: 10, limitRemaining: 9.64, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null }
-        : { label: "harness", usage: 3.2, limit: null, limitRemaining: null, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null };
+        ? { label: "harness", usage: 0.36, limit: 10, limitRemaining: 9.64, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null, accountCredits: 20, accountUsage: 7.5, accountRemaining: 12.5 }
+        : { label: "harness", usage: 3.2, limit: null, limitRemaining: null, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null, accountCredits: null, accountUsage: null, accountRemaining: null };
     if (cmd === "take_intro") return false;
     if (cmd === "main_ready") return null;
     if (cmd === "active_prompt") return null;

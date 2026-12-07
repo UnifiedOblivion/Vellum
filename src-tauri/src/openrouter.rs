@@ -33,6 +33,10 @@ pub enum OrError {
     Unauthorized,
     #[error("No OpenRouter credit left (402). Add credit on OpenRouter to continue.")]
     NoCredits,
+    #[error("OpenRouter API key limit reached (402). Raise the key limit on OpenRouter to continue.")]
+    KeyLimit,
+    #[error("OpenRouter is still settling an earlier request. Try again in a moment.")]
+    InFlightBudget(Option<u64>),
     #[error("Request timed out. Check your connection and try again.")]
     Timeout,
     /// The detail (reqwest's message, with the request URL) goes to the log, not the pill.
@@ -45,7 +49,7 @@ pub enum OrError {
 impl OrError {
     /// Errors that another model or a retry might fix.
     pub fn retryable(&self) -> bool {
-        matches!(self, OrError::Timeout | OrError::Network(_) | OrError::Api(_, _))
+        matches!(self, OrError::Timeout | OrError::Network(_) | OrError::Api(_, _) | OrError::InFlightBudget(_))
     }
 }
 
@@ -64,13 +68,47 @@ fn authed(rb: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
     rb.bearer_auth(key).header("HTTP-Referer", REFERER).header("X-OpenRouter-Title", TITLE).header("X-Title", TITLE)
 }
 
+/// Classify an HTTP 402 from OpenRouter. OpenRouter returns 402 not only when credits or the key
+/// limit are gone, but also when concurrent in-flight requests temporarily exceed the account's
+/// in-flight reservation budget (`openrouter_in_flight_budget` / `in_flight_budget_exhausted`),
+/// which is transient and clears as soon as the earlier request settles.
+fn classify_402(body: &str, retry_after_header: Option<&str>) -> OrError {
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let err = parsed.as_ref().map(|v| &v["error"]);
+    let msg = err.and_then(|e| e["message"].as_str()).unwrap_or("");
+    let meta = err.map(|e| &e["metadata"]);
+    let limit_source = meta.and_then(|m| m["limit_source"].as_str());
+    let reason = meta.and_then(|m| m["reason"].as_str());
+    let retry_after = retry_after_header
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .or_else(|| meta.and_then(|m| m["headers"]["Retry-After"].as_str()).and_then(|s| s.trim().parse::<u64>().ok()))
+        .or_else(|| meta.and_then(|m| m["headers"]["Retry-After"].as_u64()));
+
+    log::warn!(
+        "OpenRouter HTTP 402 (limit_source={limit_source:?}, reason={reason:?}, retry_after={retry_after:?}): {}",
+        if msg.is_empty() { body.chars().take(240).collect::<String>() } else { msg.chars().take(240).collect() }
+    );
+
+    if limit_source == Some("openrouter_in_flight_budget")
+        || reason == Some("in_flight_budget_exhausted")
+        || msg.to_ascii_lowercase().contains("in-flight")
+    {
+        return OrError::InFlightBudget(retry_after);
+    }
+    if limit_source == Some("openrouter_key_limit") {
+        return OrError::KeyLimit;
+    }
+    OrError::NoCredits
+}
+
 async fn check(resp: reqwest::Response) -> Result<serde_json::Value, OrError> {
     let status = resp.status().as_u16();
+    let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()).map(str::to_string);
     let body = resp.text().await.map_err(OrError::from)?;
     match status {
         200..=299 => serde_json::from_str(&body).map_err(|e| OrError::Api(status, format!("bad JSON: {e}"))),
         401 => Err(OrError::Unauthorized),
-        402 => Err(OrError::NoCredits),
+        402 => Err(classify_402(&body, retry_after.as_deref())),
         _ => {
             let msg = serde_json::from_str::<serde_json::Value>(&body)
                 .ok()
@@ -140,6 +178,16 @@ fn takes_vocabulary_prompt(model: &str) -> bool {
     model.to_ascii_lowercase().contains("whisper")
 }
 
+/// When both primary and fallback fail, report the error the user can act on (auth, credit or
+/// key limit) over a transient one, and keep primary's error when both are the same kind.
+fn pick_hedged_error(p: OrError, f: OrError) -> OrError {
+    if p.retryable() && !f.retryable() {
+        f
+    } else {
+        p
+    }
+}
+
 /// Transcribe with a hedge: if the primary model has not answered by `hedge_after`,
 /// start the fallback in parallel and take whichever finishes first successfully.
 pub async fn transcribe_hedged(
@@ -160,10 +208,19 @@ pub async fn transcribe_hedged(
         r = &mut p => {
             match r {
                 Ok(t) => return Ok(t),
-                Err(e) if !e.retryable() => return Err(e),
+                Err(e) if matches!(e, OrError::NoKey | OrError::Unauthorized) => return Err(e),
                 Err(e) => {
+                    // Try the fallback on 402 too: a primary model with a large upfront cost
+                    // reservation (e.g. Voxtral) can return 402 while a lighter fallback succeeds
+                    // with the same balance, and a transient in-flight hold may already be clearing.
                     log::warn!("primary STT failed ({e}); trying fallback");
-                    return transcribe(key, fallback, wav, opts, hard).await;
+                    if matches!(e, OrError::InFlightBudget(_)) {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                    }
+                    return match transcribe(key, fallback, wav, opts, hard).await {
+                        Ok(t) => Ok(t),
+                        Err(fe) => Err(pick_hedged_error(e, fe)),
+                    };
                 }
             }
         }
@@ -176,6 +233,7 @@ pub async fn transcribe_hedged(
     let mut f_done = false;
     let mut p_err: Option<OrError> = None;
     let mut f_err: Option<OrError> = None;
+    let mut f_blocked_by_in_flight = false;
     loop {
         tokio::select! {
             r = &mut p, if !p_done => match r {
@@ -184,13 +242,35 @@ pub async fn transcribe_hedged(
             },
             r = &mut f, if !f_done => match r {
                 Ok(t) => return Ok(t),
-                Err(e) => { f_done = true; f_err = Some(e); }
+                Err(e) => {
+                    if !p_done && matches!(e, OrError::InFlightBudget(_)) {
+                        // Primary is holding OpenRouter's in-flight budget; let it finish rather
+                        // than treating the hedge's 402 as an out-of-credit error.
+                        log::info!("hedge skipped: OpenRouter in-flight budget held by primary");
+                        f_blocked_by_in_flight = true;
+                    }
+                    f_done = true;
+                    f_err = Some(e);
+                }
             },
         }
         if p_done && f_done {
-            // Both failed: report the one the user can act on (a key or credit problem) over a transient one.
-            let err = match (p_err, f_err) {
-                (Some(p), Some(f)) => if p.retryable() && !f.retryable() { f } else { p },
+            let p_e = p_err.take();
+            let f_e = f_err.take();
+            // If the hedge only failed because primary held the in-flight budget, primary has now
+            // finished and released it: try the fallback sequentially unless the key itself is bad.
+            if f_blocked_by_in_flight && !matches!(p_e, Some(OrError::NoKey | OrError::Unauthorized)) {
+                log::warn!("primary STT failed after hedge was held back; trying fallback now");
+                return match transcribe(key, fallback, wav, opts, hard).await {
+                    Ok(t) => Ok(t),
+                    Err(fe) => Err(match p_e {
+                        Some(pe) => pick_hedged_error(pe, fe),
+                        None => fe,
+                    }),
+                };
+            }
+            let err = match (p_e, f_e) {
+                (Some(pe), Some(fe)) => pick_hedged_error(pe, fe),
                 (a, b) => a.or(b).unwrap_or(OrError::Timeout),
             };
             return Err(err);
@@ -245,8 +325,19 @@ pub async fn chat_priced(key: &str, model: &str, messages: &[ChatMessage], o: &C
     if o.web_search {
         body["plugins"] = json!([{ "id": "web", "max_results": 4 }]);
     }
-    let resp = authed(CLIENT.post(format!("{BASE}/chat/completions")), key).json(&body).timeout(o.timeout).send().await?;
-    let v = check(resp).await?;
+    let mut attempts = 0u8;
+    let v = loop {
+        let resp = authed(CLIENT.post(format!("{BASE}/chat/completions")), key).json(&body).timeout(o.timeout).send().await?;
+        match check(resp).await {
+            Ok(v) => break v,
+            Err(OrError::InFlightBudget(_)) if attempts == 0 && o.timeout >= Duration::from_secs(4) => {
+                attempts += 1;
+                log::warn!("chat call hit OpenRouter in-flight budget; retrying once after settle");
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let text = v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string();
     let cost = v["usage"]["cost"].as_f64().unwrap_or(0.0);
     Ok((text, t0.elapsed().as_millis() as u64, cost))
@@ -588,17 +679,28 @@ pub struct KeyInfo {
     /// A workspace budget that applies to this key, when the key itself has no limit.
     pub budget_limit: Option<f64>,
     pub budget_remaining: Option<f64>,
+    /// The OpenRouter account's total credit balance (`/api/v1/credits`), when readable by this key.
+    #[serde(default)]
+    pub account_credits: Option<f64>,
+    #[serde(default)]
+    pub account_usage: Option<f64>,
+    #[serde(default)]
+    pub account_remaining: Option<f64>,
 }
 
-/// Validate a key and read its credit state. A regular key cannot read the account's total
-/// balance (`/credits` needs a management key), so the spendable amount is the key's own limit,
-/// or the budget that governs it.
-pub async fn key_info(key: &str) -> Result<KeyInfo, OrError> {
-    let resp = authed(CLIENT.get(format!("{BASE}/key")), key).timeout(Duration::from_secs(10)).send().await?;
-    let v = check(resp).await?;
-    let d = &v["data"];
+fn parse_key_info(key_json: &Value, credits_json: Option<&Value>) -> KeyInfo {
+    let d = &key_json["data"];
     let budget = &d["effective_budget"];
-    Ok(KeyInfo {
+    let (account_credits, account_usage, account_remaining) = match credits_json.map(|v| &v["data"]) {
+        Some(c) => match (c["total_credits"].as_f64(), c["total_usage"].as_f64()) {
+            (Some(total), Some(used)) if total.is_finite() && used.is_finite() => {
+                (Some(total), Some(used), Some((total - used).max(0.0)))
+            }
+            _ => (None, None, None),
+        },
+        None => (None, None, None),
+    };
+    KeyInfo {
         label: d["label"].as_str().map(str::to_string),
         usage: d["usage"].as_f64(),
         limit: d["limit"].as_f64(),
@@ -608,7 +710,29 @@ pub async fn key_info(key: &str) -> Result<KeyInfo, OrError> {
         usage_monthly: d["usage_monthly"].as_f64(),
         budget_limit: budget["limit_usd"].as_f64(),
         budget_remaining: budget["remaining_usd"].as_f64(),
-    })
+        account_credits,
+        account_usage,
+        account_remaining,
+    }
+}
+
+/// Validate a key and read both its key limit (`/key`) and the OpenRouter account's credit balance
+/// (`/credits`). `/credits` is best-effort so a key that cannot read account totals still works.
+pub async fn key_info(key: &str) -> Result<KeyInfo, OrError> {
+    let key_fut = async {
+        let resp = authed(CLIENT.get(format!("{BASE}/key")), key).timeout(Duration::from_secs(10)).send().await?;
+        check(resp).await
+    };
+    let credits_fut = async {
+        let resp = authed(CLIENT.get(format!("{BASE}/credits")), key).timeout(Duration::from_secs(10)).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
+    };
+    let (key_res, credits_json) = tokio::join!(key_fut, credits_fut);
+    let v = key_res?;
+    Ok(parse_key_info(&v, credits_json.as_ref()))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -938,6 +1062,74 @@ mod tests {
         for v in ["fr-FR-Marc:MAI-Voice-2.1", "aura-2-agathe-fr", "fr_marie_sad", "jf_alpha", "alicia"] {
             assert!(!is_english_voice(v), "{v}");
         }
+    }
+
+    #[test]
+    fn classifies_openrouter_402_variants() {
+        // Real payload captured from OpenRouter when two Voxtral transcription requests overlapped.
+        let in_flight = r#"{"error":{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","code":402,"metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget","headers":{"Retry-After":"120"}}}}"#;
+        let err = classify_402(in_flight, Some("120"));
+        assert!(matches!(err, OrError::InFlightBudget(Some(120))), "got {err:?}");
+        assert!(err.retryable());
+
+        // Header missing, Retry-After only in metadata.
+        let err = classify_402(in_flight, None);
+        assert!(matches!(err, OrError::InFlightBudget(Some(120))), "got {err:?}");
+
+        // Key limit exhausted.
+        let key_lim = r#"{"error":{"message":"Key limit exceeded","code":402,"metadata":{"limit_source":"openrouter_key_limit"}}}"#;
+        let err = classify_402(key_lim, None);
+        assert!(matches!(err, OrError::KeyLimit), "got {err:?}");
+        assert!(!err.retryable());
+
+        // Account credits exhausted or unrecognised 402 body.
+        let no_credits = r#"{"error":{"message":"Insufficient credits","code":402,"metadata":{"limit_source":"openrouter_credits"}}}"#;
+        let err = classify_402(no_credits, None);
+        assert!(matches!(err, OrError::NoCredits), "got {err:?}");
+        assert!(!err.retryable());
+        assert!(matches!(classify_402("not json", None), OrError::NoCredits));
+    }
+
+    #[test]
+    fn pick_hedged_error_prefers_actionable_over_transient() {
+        assert!(matches!(pick_hedged_error(OrError::Timeout, OrError::NoCredits), OrError::NoCredits));
+        assert!(matches!(pick_hedged_error(OrError::Timeout, OrError::KeyLimit), OrError::KeyLimit));
+        // An in-flight budget hold on the hedge is transient, so primary's error stays.
+        assert!(matches!(pick_hedged_error(OrError::Timeout, OrError::InFlightBudget(Some(120))), OrError::Timeout));
+        assert!(matches!(pick_hedged_error(OrError::NoCredits, OrError::InFlightBudget(Some(120))), OrError::NoCredits));
+    }
+
+    #[test]
+    fn parse_key_info_combines_key_limit_and_account_credits() {
+        let key_json = json!({
+            "data": {
+                "label": "sk-or-v1-abc",
+                "usage": 3.06236575,
+                "limit": 10.0,
+                "limit_remaining": 6.93763425,
+                "limit_reset": null,
+                "usage_daily": 0.01,
+                "usage_monthly": 1.10,
+                "effective_budget": { "limit_usd": 10.0, "remaining_usd": 6.93763425 }
+            }
+        });
+        let credits_json = json!({ "data": { "total_credits": 17.0, "total_usage": 12.148931129 } });
+        let info = parse_key_info(&key_json, Some(&credits_json));
+        assert_eq!(info.limit, Some(10.0));
+        assert!((info.limit_remaining.unwrap() - 6.93763425).abs() < 1e-9);
+        assert_eq!(info.account_credits, Some(17.0));
+        assert!((info.account_usage.unwrap() - 12.148931129).abs() < 1e-9);
+        assert!((info.account_remaining.unwrap() - 4.851068871).abs() < 1e-9);
+
+        // Overdrawn account clamps remaining to 0 instead of going negative.
+        let over = json!({ "data": { "total_credits": 5.0, "total_usage": 5.02 } });
+        let info = parse_key_info(&key_json, Some(&over));
+        assert_eq!(info.account_remaining, Some(0.0));
+
+        // When /credits isn't readable, key fields still populate cleanly.
+        let info = parse_key_info(&key_json, None);
+        assert_eq!(info.account_remaining, None);
+        assert_eq!(info.limit, Some(10.0));
     }
 
     /// Live, blind: audio models rank the voice auditions in $VOICE_DIR (every .mp3 there, the same

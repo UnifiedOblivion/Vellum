@@ -152,6 +152,16 @@
     void pointAt(label);
   });
   $effect(() => () => clearTimeout(pointTimer));
+  $effect(() => {
+    if (active === "account" && masked) credit.refresh();
+  });
+  $effect(() => {
+    if (models.length && s.sttModel) credit.learn(models, s.sttModel);
+  });
+  function openCredits(url: string) {
+    credit.markStale();
+    void api.openUrl(url);
+  }
 
   /** Up and down move through the sections, as in the main rail. */
   let navEl = $state<HTMLElement>();
@@ -266,15 +276,28 @@
     const i = m.search(/[\u{2026}.]{1,3}/u);
     return i > 0 ? [m.slice(0, i), m.slice(i).replace(/^[\u{2026}.]+/u, "")] : [m, ""];
   });
-  const share = $derived(credit.remaining != null && credit.cap ? Math.min(1, Math.max(0, credit.remaining / credit.cap)) : null);
+  const share = $derived(credit.share);
   const resets: Record<string, string> = { daily: "resets daily", weekly: "resets weekly", monthly: "resets monthly" };
   const ofLine = $derived.by(() => {
     let t = "left";
-    if (credit.cap) t += ` of ${dollars(credit.cap)}`;
-    const r = credit.info?.limitReset;
-    if (r && resets[r]) t += `, ${resets[r]}`;
+    if (credit.cap) {
+      t += ` of ${dollars(credit.cap)}`;
+      const r = credit.info?.limitReset;
+      if (r && resets[r]) t += `, ${resets[r]}`;
+    } else if (credit.accountRemaining != null && credit.keyRemaining == null) {
+      t = "account credit left · no key cap";
+    }
     return t;
   });
+  const keyLimitLine = $derived.by(() => {
+    if (credit.keyRemaining == null) return "";
+    let t = dollars(credit.keyRemaining);
+    if (credit.keyCap) t += ` of ${dollars(credit.keyCap)}`;
+    const r = credit.info?.limitReset;
+    if (r && resets[r]) t += ` (${resets[r]})`;
+    return t;
+  });
+  const keyCappedOut = $derived(credit.level === "out" && credit.cappedBy === "key" && (credit.accountRemaining ?? 0) >= 0.005);
   const modelName = $derived(models.find((m) => m.id === s.sttModel)?.name.replace(/^[^:]+:\s*/, "") ?? "your speech model");
   /** The listening pill's voice, still: sixteen columns of dots, each this many rows above and
    *  below its middle row, as the stepped clip the overlay draws its own voice with. */
@@ -409,17 +432,26 @@
                     <span class="of num">{ofLine}</span>
                   </div>
                   {#if share != null}
-                    <div class="meter" role="meter" aria-label="Credit left" aria-valuemin={0} aria-valuemax={credit.cap ?? 0} aria-valuenow={credit.remaining}>
+                    <div class="meter" role="meter" aria-label="Credit left" aria-valuemin={0} aria-valuemax={credit.cap ?? credit.info.accountCredits ?? 0} aria-valuenow={credit.remaining}>
                       <i style:transform="scaleX({share})"></i>
                     </div>
                   {/if}
+                  {#if credit.accountRemaining != null && credit.keyRemaining != null}
+                    <div class="bal-split num">
+                      <span>Account credit <strong>{dollars(credit.accountRemaining)}</strong></span>
+                      <span class="sep" aria-hidden="true">·</span>
+                      <span>Key limit <strong>{keyLimitLine}</strong></span>
+                    </div>
+                  {/if}
                   <div class="runway">
-                    {#if credit.level === "out"}
-                      <Icon name="alert" size={14} /><span>No OpenRouter credit left. Dictation will fail until you add credit. <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                    {#if keyCappedOut}
+                      <Icon name="alert" size={14} /><span>API key spending limit reached. Dictation will fail until you raise the limit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/keys")}>Raise key limit</button></span>
+                    {:else if credit.level === "out"}
+                      <Icon name="alert" size={14} /><span>No OpenRouter credit left. Dictation will fail until you add credit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
                     {:else if credit.minutes != null}
-                      <Icon name="voice" size={14} /><span>{runway(credit.minutes)} of dictation<small class="at">at {modelName}'s rate</small>{#if credit.level === "low"} <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button>{/if}</span>
+                      <Icon name="voice" size={14} /><span>{runway(credit.minutes)} of dictation<small class="at">at {modelName}'s rate</small>{#if credit.level === "low"} <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button>{/if}</span>
                     {:else if credit.level === "low"}
-                      <Icon name="alert" size={14} /><span>Less than $1.00 left. <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                      <Icon name="alert" size={14} /><span>Less than $1.00 left. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
                     {/if}
                   </div>
                 {:else if credit.info}
@@ -428,7 +460,7 @@
                   </div>
                   <div class="runway num">
                     <Icon name="wallet" size={14} /><span>{dollars(credit.info.usageMonthly ?? 0)} this month, {dollars(credit.info.usageDaily ?? 0)} today. Check your balance on
-                      <button class="link" onclick={() => api.openUrl("https://openrouter.ai/settings/credits")}>OpenRouter</button>.</span>
+                      <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>OpenRouter</button>.</span>
                   </div>
                 {:else if credit.error}
                   <div class="runway err"><Icon name="alert" size={14} /><span>Could not load credit balance: {credit.error}</span></div>
@@ -1356,6 +1388,21 @@
   .of {
     color: var(--text-3);
     font-size: var(--t-sm);
+  }
+  .bal-split {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    color: var(--text-3);
+    font-size: var(--t-xs);
+  }
+  .bal-split strong {
+    color: var(--text-2);
+    font-weight: 560;
+  }
+  .bal-split .sep {
+    opacity: 0.5;
   }
   /* The runway: a 4px pearl bar; amber when low, rose when out. Credit isn't live, so it never
      takes the main colour. */
