@@ -1,6 +1,6 @@
 [package]
 name = "vellum"
-version = "0.3.2"
+version = "0.4.0"
 description = "Vellum: fast, private-by-default voice dictation for Windows 11"
 edition = "2021"
 rust-version = "1.85"

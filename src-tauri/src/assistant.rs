@@ -974,7 +974,7 @@ async fn fire(app: &AppHandle, state: &Arc<AppState>, r: &recall::Reminder) {
         // Waits for the chime's output to open, so the card lands with it.
         crate::sounds::play_synced(crate::sounds::Cue::Start).await;
     }
-    crate::pipeline::position_overlay(app, &s, context::foreground().hwnd);
+    crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
     emit(app, Event::Start { question: String::new(), new_thread: true, app: String::new(), reminder: true });
     emit(app, Event::Delta { text: shown.clone() });
@@ -996,7 +996,7 @@ async fn fire(app: &AppHandle, state: &Arc<AppState>, r: &recall::Reminder) {
 pub(crate) async fn announce(app: &AppHandle, state: &Arc<AppState>, spoken: String) {
     let s = state.settings();
     crate::sounds::play_synced(crate::sounds::Cue::Start).await;
-    crate::pipeline::position_overlay(app, &s, context::foreground().hwnd);
+    crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
     emit(app, Event::Start { question: String::new(), new_thread: true, app: String::new(), reminder: true });
     emit(app, Event::Delta { text: spoken.clone() });
@@ -1111,7 +1111,7 @@ async fn research_ready(app: &AppHandle, state: &Arc<AppState>, question: &str, 
     };
     crate::sounds::play_synced(crate::sounds::Cue::Start).await;
     if !open {
-        crate::pipeline::position_overlay(app, &s, context::foreground().hwnd);
+        crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     }
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
     emit(app, Event::Start { question: String::new(), new_thread: !open, app: String::new(), reminder: true });

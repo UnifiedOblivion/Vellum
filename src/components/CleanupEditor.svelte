@@ -72,8 +72,8 @@
             label="Preview display"
             bind:value={view}
             options={[
-              { value: "edits", label: "Redline", desc: "Highlight every change: removed words struck through, new words emphasized." },
-              { value: "clean", label: "Clean", desc: "Final text as inserted, with markers where words were removed." },
+              { value: "edits", label: "Changes", desc: "Show every cleanup edit inline: quiet strikes for removed words, underlined rewrites." },
+              { value: "clean", label: "Clean", desc: "Final text as inserted, with hover hints where words changed." },
             ]}
           />
         </span>
@@ -269,9 +269,9 @@
     pointer-events: none;
   }
   .proof {
-    padding: 12px 16px 12px;
+    padding: 14px 18px 13px;
     border-radius: var(--r-lg);
-    background: var(--bg-overlay);
+    background: var(--pane);
     border: 1px solid var(--border);
     border-top-color: var(--border-lit);
   }
@@ -279,7 +279,9 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-bottom: 8px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle);
   }
   .proof-title {
     font: 600 var(--t-sm) / 1 var(--face-ui);
@@ -328,15 +330,16 @@
   }
   .proof :global(.ms) {
     font-size: 15.5px;
-    line-height: 1.72;
-    min-height: calc(1.72em * 3);
+    line-height: 1.78;
+    min-height: calc(1.78em * 3);
   }
   .proof-foot {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 14px;
-    margin-top: 10px;
-    padding-top: 9px;
+    align-items: center;
+    gap: 6px 14px;
+    margin-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid var(--border-subtle);
     font: 500 11.5px / 1 var(--face-ui);
   }

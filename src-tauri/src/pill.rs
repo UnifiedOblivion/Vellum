@@ -8,12 +8,75 @@
 //! layout changes (`pill_zones`).
 
 use crate::hotkey::HotkeyEvent;
-use crate::settings::IdlePill;
+use crate::pipeline::OverlayAnchor;
+use crate::settings::{AnswersPosition, IdlePill};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgeSide {
+    Left,
+    Right,
+}
+
+impl EdgeSide {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    const fn anchor(self) -> OverlayAnchor {
+        match self {
+            Self::Left => OverlayAnchor::LeftEdge,
+            Self::Right => OverlayAnchor::RightEdge,
+        }
+    }
+}
+
+/// Pure hit-test for the screen-edge Answers dock trigger strip: within 6 logical px of the
+/// chosen work-area edge, inside the middle 38% vertically.
+fn edge_hit(pos: AnswersPosition, px: i32, py: i32, (left, top, right, bottom): (i32, i32, i32, i32), scale: f64) -> Option<EdgeSide> {
+    let height = bottom - top;
+    if height <= 0 {
+        return None;
+    }
+    let band_top = top + (height * 31) / 100;
+    let band_bot = bottom - (height * 31) / 100;
+    if py < band_top || py > band_bot {
+        return None;
+    }
+    let strip = (6.0 * scale.max(1.0)).round() as i32;
+    match pos {
+        AnswersPosition::LeftEdge if px >= left && px <= left + strip => Some(EdgeSide::Left),
+        AnswersPosition::RightEdge if px <= right && px >= right - strip => Some(EdgeSide::Right),
+        _ => None,
+    }
+}
+
+/// True when the pointer is within 80 logical px of the active edge trigger band, so the watcher
+/// can drop from 100 ms idle sleep to 33 ms as the user approaches the edge.
+fn near_edge_band(pos: AnswersPosition, px: i32, py: i32, (left, top, right, bottom): (i32, i32, i32, i32), scale: f64) -> bool {
+    let height = bottom - top;
+    if height <= 0 {
+        return false;
+    }
+    let band_top = top + (height * 22) / 100;
+    let band_bot = bottom - (height * 22) / 100;
+    if py < band_top || py > band_bot {
+        return false;
+    }
+    let reach = (80.0 * scale.max(1.0)).round() as i32;
+    match pos {
+        AnswersPosition::LeftEdge => px >= left && px <= left + reach,
+        AnswersPosition::RightEdge => px <= right && px >= right - reach,
+        _ => false,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct Rect {
@@ -56,12 +119,11 @@ fn should_take_clicks(card: bool, hover: bool, menu: bool) -> bool {
     card || hover || menu
 }
 
-/// Whether the pointer watcher has anything to look at. With no zone reported, no menu open and
-/// the hover already cleared, a check can only find "not hovered" again, so the watcher sleeps
-/// until `wake` instead of every 33 ms. Hover is decided from the zones alone, and every change to
-/// them (`set_zones`, `set_menu`) wakes it, so a pill that becomes reachable is seen at once.
-fn should_watch(zones: bool, menu: bool, hover: bool) -> bool {
-    zones || menu || hover
+/// Whether the pointer watcher has anything to look at. With no zone reported, no menu open,
+/// hover cleared and no side-edge Answers dock enabled, a check can only find "not hovered" again,
+/// so the watcher sleeps until `wake` instead of polling.
+fn should_watch(zones: bool, menu: bool, hover: bool, edge_enabled: bool, card: bool) -> bool {
+    zones || menu || hover || (edge_enabled && !card)
 }
 
 fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, esc: bool) -> bool {
@@ -70,6 +132,8 @@ fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, e
 
 static ZONES: Mutex<Zones> = Mutex::new(Zones { hot: None, aside: None, menu: None });
 static MODE: Mutex<IdlePill> = Mutex::new(IdlePill::Always);
+static ANSWERS_POS: Mutex<AnswersPosition> = Mutex::new(AnswersPosition::WithPill);
+static EDGE_DOCK: Mutex<Option<EdgeSide>> = Mutex::new(None);
 /// A card is up (answer or error): the whole window takes clicks, as before this module.
 static CARD: AtomicBool = AtomicBool::new(false);
 static HOVER: AtomicBool = AtomicBool::new(false);
@@ -115,8 +179,33 @@ pub fn set_mode(app: &AppHandle, mode: IdlePill) {
     wake();
 }
 
+pub fn set_answers_position(app: &AppHandle, pos: AnswersPosition) {
+    *ANSWERS_POS.lock() = pos;
+    let mismatch = match *EDGE_DOCK.lock() {
+        Some(EdgeSide::Left) => pos != AnswersPosition::LeftEdge,
+        Some(EdgeSide::Right) => pos != AnswersPosition::RightEdge,
+        None => false,
+    };
+    if mismatch {
+        set_menu(app, false);
+    }
+    wake();
+}
+
+/// Dismiss any open edge-docked Answers panel immediately (e.g. when a dictation or live card
+/// takes over the single overlay window).
+pub fn clear_edge_dock(app: &AppHandle) {
+    if EDGE_DOCK.lock().take().is_some() {
+        let _ = app.emit_to("overlay", "vellum://edge-dock", "none");
+        let _ = app.emit_to("overlay", "vellum://edge-restored", ());
+    }
+}
+
 /// The phase changed: cards take clicks over the whole window.
 pub fn set_card(app: &AppHandle, on: bool) {
+    if on {
+        clear_edge_dock(app);
+    }
     CARD.store(on, Ordering::Relaxed);
     apply(app);
     wake();
@@ -153,6 +242,23 @@ pub fn set_menu(app: &AppHandle, open: bool) {
     }
     if !open {
         ZONES.lock().menu = None;
+        if EDGE_DOCK.lock().take().is_some() {
+            let _ = app.emit_to("overlay", "vellum://edge-dock", "none");
+            let h = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // Wait for the panel's 110 ms close slide before moving the window back to the
+                // pill's edge, so the resting pill never flashes at the side of the screen.
+                tokio::time::sleep(Duration::from_millis(130)).await;
+                if EDGE_DOCK.lock().is_none()
+                    && !CARD.load(Ordering::Relaxed)
+                    && !MENU.load(Ordering::Relaxed)
+                    && !crate::hotkey::is_busy()
+                {
+                    crate::pipeline::restore_overlay_position(&h);
+                }
+                let _ = h.emit_to("overlay", "vellum://edge-restored", ());
+            });
+        }
     }
     apply(app);
     wake();
@@ -184,9 +290,14 @@ pub fn start(app: AppHandle) {
 /// with no travel to see coming, and must find it already taking clicks.
 const NEAR: u64 = 33;
 
+/// How long the pointer must dwell on a screen edge before the Answers dock slides out, so
+/// crossing the seam between two monitors never triggers it accidentally.
+const EDGE_DWELL: Duration = Duration::from_millis(110);
+
 fn watch(app: AppHandle) {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindow};
     // Registered from inside the thread, before its first look at the zones: a change made
@@ -194,23 +305,33 @@ fn watch(app: AppHandle) {
     // zones the overlay reports can never be missed while it sleeps.
     *WATCHER.lock() = Some(std::thread::current());
     let mut was_down = false;
+    let mut edge_dwell: Option<(EdgeSide, Instant)> = None;
+    let mut near_edge = false;
     // The overlay lives all day: its handle is looked up once (Tauri's lookup and scale factor
     // each wait on the UI thread), and the scale comes straight from the window's DPI.
     let mut overlay: Option<HWND> = None;
     loop {
         let menu_open = MENU.load(Ordering::Relaxed);
         let hover = HOVER.load(Ordering::Relaxed);
-        if should_watch(ZONES.lock().any(), menu_open, hover) {
+        let card = CARD.load(Ordering::Relaxed);
+        let ans_pos = *ANSWERS_POS.lock();
+        let edge_enabled = matches!(ans_pos, AnswersPosition::LeftEdge | AnswersPosition::RightEdge);
+        if should_watch(ZONES.lock().any(), menu_open, hover, edge_enabled, card) {
             let idle_never = *MODE.lock() == IdlePill::Never && !menu_open;
-            let nap = if idle_never && !hover { 120 } else { NEAR };
+            let nap = if idle_never && !hover && !near_edge { 100 } else { NEAR };
             std::thread::park_timeout(Duration::from_millis(nap));
         } else {
             // Hidden, hidden for the hour, or a live state with nothing to click: nothing can be
-            // hovered, so sleep until set_zones or set_menu changes that.
+            // hovered, so sleep until set_zones, set_menu or set_answers_position changes that.
+            edge_dwell = None;
+            near_edge = false;
             std::thread::park();
         }
         // Read after the nap: a wake from set_menu must see the menu it just opened.
         let menu_open = MENU.load(Ordering::Relaxed);
+        let card = CARD.load(Ordering::Relaxed);
+        let ans_pos = *ANSWERS_POS.lock();
+        let edge_enabled = matches!(ans_pos, AnswersPosition::LeftEdge | AnswersPosition::RightEdge);
         let hwnd = match overlay {
             Some(h) if unsafe { IsWindow(h).as_bool() } => h,
             _ => {
@@ -227,6 +348,48 @@ fn watch(app: AppHandle) {
         if unsafe { GetCursorPos(&mut p).is_err() || GetWindowRect(hwnd, &mut r).is_err() } {
             continue;
         }
+
+        // Side-edge Answers dock reveal (middle of left or right screen edge, idle only).
+        if edge_enabled && !menu_open && !card && EDGE_DOCK.lock().is_none() && !crate::hotkey::is_busy() {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let (mut mdpi, mut mdpi_y) = (0u32, 0u32);
+            let ok = unsafe {
+                let mon = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+                if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut mdpi, &mut mdpi_y).is_err() {
+                    mdpi = 0;
+                }
+                GetMonitorInfoW(mon, &mut mi).as_bool()
+            };
+            if ok {
+                let wa = mi.rcWork;
+                let work = (wa.left, wa.top, wa.right, wa.bottom);
+                let mscale = if mdpi == 0 { scale } else { f64::from(mdpi) / 96.0 };
+                near_edge = near_edge_band(ans_pos, p.x, p.y, work, mscale);
+                if let Some(side) = edge_hit(ans_pos, p.x, p.y, work, mscale) {
+                    let triggered = match edge_dwell {
+                        Some((s, since)) if s == side => since.elapsed() >= EDGE_DWELL,
+                        _ => {
+                            edge_dwell = Some((side, Instant::now()));
+                            false
+                        }
+                    };
+                    if triggered {
+                        edge_dwell = None;
+                        crate::pipeline::position_overlay_at_point(&app, side.anchor(), p.x, p.y);
+                        *EDGE_DOCK.lock() = Some(side);
+                        let _ = app.emit_to("overlay", "vellum://edge-dock", side.as_str());
+                        set_menu(&app, true);
+                        continue;
+                    }
+                } else {
+                    edge_dwell = None;
+                }
+            }
+        } else {
+            edge_dwell = None;
+            near_edge = false;
+        }
+
         let (x, y) = (f64::from(p.x - r.left) / scale, f64::from(p.y - r.top) / scale);
         let hover = ZONES.lock().hovered(x, y, menu_open);
         if HOVER.swap(hover, Ordering::Relaxed) != hover {
@@ -291,16 +454,35 @@ mod tests {
 
     #[test]
     fn watcher_sleeps_only_with_nothing_to_hover() {
-        // Hidden or snoozed at rest: no zone, no menu, hover already cleared.
-        assert!(!should_watch(false, false, false));
+        // Hidden or snoozed at rest: no zone, no menu, hover already cleared, no edge dock.
+        assert!(!should_watch(false, false, false, false, false));
         // Any zone (the resting pill, the reveal strip, a notice) keeps it looking.
-        assert!(should_watch(true, false, false));
+        assert!(should_watch(true, false, false, false, false));
         // An open menu needs the outside-click check even before its zone arrives.
-        assert!(should_watch(false, true, false));
+        assert!(should_watch(false, true, false, false, false));
         // A hover left over when the zones went away is cleared before it sleeps.
-        assert!(should_watch(false, false, true));
+        assert!(should_watch(false, false, true, false, false));
+        // Edge-docked Answers keeps it looking while idle, but sleeps while a live card is up.
+        assert!(should_watch(false, false, false, true, false));
+        assert!(!should_watch(false, false, false, true, true));
         assert!(!Zones::default().any());
         assert!(Zones { aside: Some(Rect::default()), ..Default::default() }.any());
+    }
+
+    #[test]
+    fn edge_hit_triggers_only_in_middle_strip_of_chosen_edge() {
+        let work = (0, 0, 1920, 1040);
+        // Middle of left edge (y = 520, x = 2) triggers LeftEdge only.
+        assert_eq!(edge_hit(AnswersPosition::LeftEdge, 2, 520, work, 1.0), Some(EdgeSide::Left));
+        assert_eq!(edge_hit(AnswersPosition::RightEdge, 2, 520, work, 1.0), None);
+        assert_eq!(edge_hit(AnswersPosition::WithPill, 2, 520, work, 1.0), None);
+        // Too far from the edge or in the top/bottom corners does not trigger.
+        assert_eq!(edge_hit(AnswersPosition::LeftEdge, 14, 520, work, 1.0), None);
+        assert_eq!(edge_hit(AnswersPosition::LeftEdge, 1, 80, work, 1.0), None);
+        assert_eq!(edge_hit(AnswersPosition::LeftEdge, 1, 980, work, 1.0), None);
+        // Right edge scales strip width at 150% DPI (9 px).
+        assert_eq!(edge_hit(AnswersPosition::RightEdge, 1912, 520, work, 1.5), Some(EdgeSide::Right));
+        assert_eq!(edge_hit(AnswersPosition::RightEdge, 1905, 520, work, 1.5), None);
     }
 
     #[test]

@@ -75,10 +75,24 @@
     { paused: "", ready: "", live: "Release to insert", writing: "Cleaning up", done: "" }[mode],
   );
 
-  const share = $derived(credit.remaining != null && credit.cap ? Math.min(1, credit.remaining / credit.cap) : null);
-  const fuelTip = $derived(
-    credit.minutes != null ? `${runway(credit.minutes)} of dictation left` : "OpenRouter credit",
-  );
+  const shortRunway = $derived.by(() => {
+    const m = credit.minutes;
+    if (m == null) return "";
+    if (m < 1) return "<1m";
+    if (m < 120) return `~${Math.round(m)}m`;
+    const h = m / 60;
+    return `~${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
+  });
+  const share = $derived(credit.share);
+  const fuelTip = $derived.by(() => {
+    const parts: string[] = [];
+    if (credit.accountRemaining != null) parts.push(`Account ${dollars(credit.accountRemaining)}`);
+    if (credit.keyRemaining != null) {
+      parts.push(`Key limit ${dollars(credit.keyRemaining)}${credit.keyCap ? ` of ${dollars(credit.keyCap)}` : ""}`);
+    }
+    if (credit.minutes != null) parts.push(`${runway(credit.minutes)} of dictation left`);
+    return parts.length ? parts.join(" · ") : "OpenRouter credit";
+  });
 </script>
 
 <div class="dock {mode}">
@@ -120,7 +134,7 @@
         <span class="wallet" aria-hidden="true"><Icon name="wallet" size={13} /></span>
         {#if credit.remaining != null}
           <span class="num">{dollars(credit.remaining)}</span><span class="of">left</span>
-          {#if credit.cap}<span class="cap">of {dollars(credit.cap)}</span>{/if}
+          {#if shortRunway}<span class="cap">{shortRunway}</span>{:else if credit.cap}<span class="cap">of {dollars(credit.cap)}</span>{/if}
         {:else}
           <span class="num">{dollars(credit.info.usageMonthly ?? credit.info.usage ?? 0)}</span><span class="of">this month</span>
           <span class="cap">No cap</span>
@@ -134,9 +148,16 @@
 </div>
 
 <style>
+  /* Unified obsidian instrument dock at the foot of the rail: voice scope + status above a
+     1px hairline, balance + flush gauge below. */
   .dock {
-    display: grid;
-    gap: 2px;
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-top-color: var(--border-lit);
+    overflow: hidden;
   }
 
   /* ---------- stage: scope + status line, one pause/resume control ---------- */
@@ -144,10 +165,10 @@
     appearance: none;
     width: 100%;
     display: grid;
-    gap: 6px;
-    padding: 6px 6px 4px;
+    gap: 7px;
+    padding: 8px 9px 8px;
     border: 0;
-    border-radius: var(--r-md);
+    border-radius: 0;
     background: transparent;
     color: var(--text);
     text-align: left;
@@ -155,7 +176,10 @@
     transition: background var(--dur-fast) var(--ease-std);
   }
   .stage:hover:not(:disabled) {
-    background: var(--rail-row-hover);
+    background: rgb(255 255 255 / 0.032);
+  }
+  .stage:focus-visible {
+    outline-offset: -2px;
   }
   .stage:disabled {
     cursor: default;
@@ -339,16 +363,17 @@
     font-size: 10px;
   }
 
-  /* ---------- fuel: the credit, one row with its gauge along the foot ---------- */
+  /* ---------- fuel: the credit, one compact instrument strip with a flush gauge ---------- */
   .fuel {
     appearance: none;
     position: relative;
     width: 100%;
     display: block;
-    padding: 7px 8px 9px 9px;
+    padding: 8px 9px 10px;
     border: 0;
-    border-radius: var(--r-md);
-    background: transparent;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+    background: rgb(0 0 0 / 0.22);
     color: var(--text-3);
     text-align: left;
     cursor: pointer;
@@ -356,19 +381,24 @@
     transition: background var(--dur-fast) var(--ease-std);
   }
   .fuel:hover {
-    background: var(--rail-row-hover);
+    background: rgb(255 255 255 / 0.035);
+  }
+  .fuel:focus-visible {
+    outline-offset: -2px;
   }
   .amount {
     display: flex;
     align-items: baseline;
     gap: 5px;
     font: 500 11.5px / 1 var(--face-ui);
+    min-width: 0;
   }
   .wallet {
     display: inline-flex;
     align-self: center;
-    margin-right: 2px;
+    margin-right: 1px;
     color: var(--text-3);
+    flex: none;
   }
   .fuel.low .wallet {
     color: var(--warn);
@@ -380,11 +410,20 @@
     color: var(--text);
     font: 600 var(--t-sm) / 1 var(--face-ui);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.015em;
+    flex: none;
+  }
+  .of {
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .cap {
     margin-left: auto;
+    flex: none;
     color: var(--text-3);
+    font-size: 10.5px;
     font-variant-numeric: tabular-nums;
     transition: color var(--dur-fast);
   }
@@ -393,12 +432,11 @@
   }
   .gauge {
     position: absolute;
-    left: 9px;
-    right: 8px;
-    bottom: 2px;
+    left: 0;
+    right: 0;
+    bottom: 0;
     height: 2px;
-    border-radius: 1px;
-    background: rgb(255 255 255 / 0.07);
+    background: rgb(255 255 255 / 0.06);
     overflow: hidden;
   }
   .gauge i {

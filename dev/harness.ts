@@ -86,6 +86,9 @@ const settings = {
   smartSpacing: true,
   launchAtLogin: true,
   overlayPosition: q.get("pos") === "top" || q.has("top") ? "topCenter" : "bottomCenter",
+  pillStyle: (q.get("style") as "dock" | "compact" | "minimal") || "dock",
+  answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || "withPill",
+  assistantPosition: (q.get("assistantPos") as "withPill" | "topCenter" | "bottomCenter") || "withPill",
   idlePill: "always",
   temperatureUnit: "fahrenheit",
   clockFormat: "12h",
@@ -956,8 +959,8 @@ function answer(cmd: string, args: Args): unknown {
     if (cmd === "key_status") return { masked: "sk-or-v1-…a9f2", fromEnv: false };
     if (cmd === "key_info")
       return demo
-        ? { label: "harness", usage: 0.36, limit: 10, limitRemaining: 9.64, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null }
-        : { label: "harness", usage: 3.2, limit: null, limitRemaining: null, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null };
+        ? { label: "harness", usage: 0.36, limit: 10, limitRemaining: 9.64, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null, accountCredits: 20, accountUsage: 7.5, accountRemaining: 12.5 }
+        : { label: "harness", usage: 3.2, limit: null, limitRemaining: null, limitReset: null, usageDaily: 0.1, usageMonthly: 1.4, budgetLimit: null, budgetRemaining: null, accountCredits: null, accountUsage: null, accountRemaining: null };
     if (cmd === "take_intro") return false;
     if (cmd === "main_ready") return null;
     if (cmd === "active_prompt") return null;
@@ -1041,6 +1044,20 @@ if (overlayMode) {
   const state = (phase: string, mode = "dictate", extra = {}) =>
     emit("vellum://overlay", { phase, mode, handsFree: false, message: "", text: "", app: "", ms: 0, action: "", ...extra });
   setTimeout(async () => {
+    if (overlayMode === "edge-left" || overlayMode === "edge-right") {
+      const side = overlayMode === "edge-left" ? "left" : "right";
+      await state("idle");
+      await emit("vellum://edge-dock", side);
+      await emit("vellum://pill-menu", true);
+      return;
+    }
+    if (overlayMode === "answer-working") {
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", question: "Summarize my latest notes and check if I'm free at 3 PM.", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: "Read 3 recent notes", state: "ok" });
+      await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Checking Google Calendar", state: "running" });
+      return;
+    }
     if (overlayMode === "answer") {
       await state("answer", "ask");
       await emit("vellum://assistant", { kind: "start", question: "What's on my calendar tomorrow afternoon?", reminder: false, newThread: true });

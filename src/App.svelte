@@ -79,6 +79,7 @@
 
   function keyChanged(v: boolean) {
     hasKey = v;
+    credit.setHasKey(v);
     if (!v) credit.clear();
   }
 
@@ -220,6 +221,7 @@
     installTips();
     await store.load();
     hasKey = !!(await api.keyStatus()).masked;
+    credit.setHasKey(hasKey);
     if (hasKey) credit.refresh(true);
     go(location.hash.slice(1) || "home");
     await on<string>("vellum://navigate", (t) => go(t));
@@ -238,6 +240,7 @@
       // "Inserted" holds for a moment, then the dock settles back to ready.
       if (activity === "done") settleTimer = window.setTimeout(() => (activity = "ready"), 1600);
       if (s.phase === "done" || s.phase === "answer") credit.spent();
+      else if (s.phase === "error" && s.action === "openAccount" && hasKey) credit.refresh(true);
     });
     applyMotion(store.settings?.motion);
     intro = !isCalm() && (await api.takeIntro().catch(() => false));

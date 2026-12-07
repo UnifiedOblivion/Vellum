@@ -109,11 +109,15 @@
     onblur={() => (hover = null)}
   >
     <svg viewBox="0 0 {W} {H}" aria-hidden="true" role="presentation" onpointermove={live ? point : undefined} onpointerleave={() => (hover = null)}>
+      {#if live && hover}
+        <rect class="band" x={L} y={T + hover.d * P} width={24 * P} height={P} rx="3" />
+        <rect class="band" x={L + hover.h * P} y={T} width={P} height={7 * P} rx="3" />
+      {/if}
       {#each DAYS as _, d (d)}
         <text class="lab" class:on={shown?.d === d && hover !== null} x={L - 9} y={cy(d)} text-anchor="end">{short(d)}</text>
       {/each}
       {#each [0, 6, 12, 18] as h (h)}
-        <text class="lab hour" x={cx(h)} y={H - 3} text-anchor="middle">{hourName(h)}</text>
+        <text class="lab hour" class:on={hover?.h === h} x={cx(h)} y={H - 3} text-anchor="middle">{hourName(h)}</text>
       {/each}
       <g class="dots">
         {#each paths as d, lv (lv)}
@@ -161,11 +165,16 @@
     height: auto;
     overflow: visible;
   }
+  .band {
+    fill: rgb(255 255 255 / 0.045);
+    pointer-events: none;
+  }
   .lab {
     fill: var(--text-3);
     font: 500 8.5px var(--face-ui);
     letter-spacing: 0.01em;
     dominant-baseline: central;
+    transition: fill var(--dur-fast) var(--ease-std);
   }
   .lab.hour {
     dominant-baseline: auto;

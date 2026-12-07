@@ -174,6 +174,47 @@ pub enum OverlayPosition {
     TopCenter,
 }
 
+/// Visual profile of the floating dictation pill.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PillStyle {
+    /// Machined resting capsule that opens to show the shortcut on hover.
+    #[default]
+    Dock,
+    /// Tighter, lower-profile capsule with compact shortcut caps.
+    Compact,
+    /// Whisper-thin obsidian bar at rest that unfolds on hover or dictation.
+    Minimal,
+}
+
+/// Where recent Assistant answers can be opened from.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AnswersPosition {
+    /// Companion button beside the pill on hover.
+    #[default]
+    WithPill,
+    /// Slides out from the middle of the left screen edge on pointer approach.
+    LeftEdge,
+    /// Slides out from the middle of the right screen edge on pointer approach.
+    RightEdge,
+    /// Do not show an overlay trigger (answers remain in History).
+    Hidden,
+}
+
+/// Where the live Assistant response card appears.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantPosition {
+    /// Follow the pill's top or bottom edge.
+    #[default]
+    WithPill,
+    /// Always anchor live Assistant responses at the top centre of the screen.
+    TopCenter,
+    /// Always anchor live Assistant responses at the bottom centre of the screen.
+    BottomCenter,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TemperatureUnit {
@@ -266,6 +307,12 @@ pub struct Settings {
     // App
     pub launch_at_login: bool,
     pub overlay_position: OverlayPosition,
+    #[serde(default)]
+    pub pill_style: PillStyle,
+    #[serde(default)]
+    pub answers_position: AnswersPosition,
+    #[serde(default)]
+    pub assistant_position: AssistantPosition,
     /// Replaced by `idle_pill`; read once by `tidy` to carry an old "off" over.
     #[serde(skip_serializing)]
     pub show_idle_pill: Option<bool>,
@@ -500,6 +547,9 @@ impl Default for Settings {
             smart_spacing: true,
             launch_at_login: true,
             overlay_position: OverlayPosition::BottomCenter,
+            pill_style: PillStyle::Dock,
+            answers_position: AnswersPosition::WithPill,
+            assistant_position: AssistantPosition::WithPill,
             show_idle_pill: None,
             // Visible by default: the resting pill above the taskbar shows Vellum is running.
             idle_pill: IdlePill::Always,
@@ -901,6 +951,24 @@ mod tests {
         assert_eq!(s.language, "de");
         assert_eq!(s.stt_model, DEFAULT_STT_MODEL);
         assert_eq!(s.cleanup.level, CleanupLevel::Standard);
+        assert_eq!(s.pill_style, PillStyle::Dock);
+        assert_eq!(s.answers_position, AnswersPosition::WithPill);
+        assert_eq!(s.assistant_position, AssistantPosition::WithPill);
+    }
+
+    #[test]
+    fn widget_settings_round_trip_camel_case() {
+        let s: Settings = serde_json::from_str(
+            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.pill_style, PillStyle::Minimal);
+        assert_eq!(s.answers_position, AnswersPosition::LeftEdge);
+        assert_eq!(s.assistant_position, AssistantPosition::TopCenter);
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains(r#""pillStyle":"minimal""#));
+        assert!(j.contains(r#""answersPosition":"leftEdge""#));
+        assert!(j.contains(r#""assistantPosition":"topCenter""#));
     }
 
     #[test]

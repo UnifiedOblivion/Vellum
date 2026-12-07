@@ -20,6 +20,13 @@
   // Raw: each level reading swaps in one new array instead of writing every tracked slot.
   let levels = $state.raw<number[]>(restingBars(BARS));
   let top = $state(false);
+  let pillStyle = $state<Settings["pillStyle"]>("dock");
+  let answersPosition = $state<Settings["answersPosition"]>("withPill");
+  let assistantPosition = $state<Settings["assistantPosition"]>("withPill");
+  let edgeDock = $state<"none" | "left" | "right">("none");
+  let edgeRestoring = $state(false);
+  let edgeRestoreTimer: number | undefined;
+  let expandedTurns = $state<number[]>([]);
   let copied = $state(false);
   let hideTimer: number | undefined;
   // Tuned hotter than the Home composer: normal speech fills half to all of the 24 px track.
@@ -67,6 +74,14 @@
   const last = $derived(turns.at(-1));
   /** A research result: its card is headed as one, with the note glyph instead of the voice. */
   const research = $derived(!!last && (!!last.heading || !!last.offer?.action.startsWith("openNote:")));
+  const lastRunningTool = $derived(last?.tools.find((t) => t.state === "running") ?? null);
+  const lastToolCount = $derived(last?.tools.length ?? 0);
+  const lastToolsDone = $derived(last?.tools.filter((t) => t.state === "ok").length ?? 0);
+  const stageTop = $derived(phase === "answer" ? (assistantPosition === "topCenter" || (assistantPosition === "withPill" && top)) : top);
+
+  function toggleTurnSteps(idx: number) {
+    expandedTurns = expandedTurns.includes(idx) ? expandedTurns.filter((x) => x !== idx) : [...expandedTurns, idx];
+  }
 
   /** The card leaves quickly (opacity and a small drop) before the window settles; none when calm. */
   function leave(_: Element) {
@@ -106,7 +121,10 @@
     if (e.kind === "start") {
       clearTimeout(hideTimer);
       fresh = [];
-      if (e.newThread) turns = [];
+      if (e.newThread) {
+        turns = [];
+        expandedTurns = [];
+      }
       turns.push({ q: e.question, a: "", tools: [], sources: [], reminder: e.reminder, error: "" });
       thinking = !e.reminder;
       follow();
@@ -184,6 +202,9 @@
       const prevIdle = idleMode;
       const prevHistory = historyEnabled;
       top = s.overlayPosition === "topCenter";
+      pillStyle = s.pillStyle ?? "dock";
+      answersPosition = s.answersPosition ?? "withPill";
+      assistantPosition = s.assistantPosition ?? "withPill";
       idleMode = s.idlePill;
       historyEnabled = s.historyEnabled;
       sounds = s.sounds;
@@ -193,7 +214,10 @@
       // The pill and card honour the Motion setting (and Windows' animation switch) too.
       applyMotion(s.motion);
       applyAccent(s.accentHue);
-      if (s.idlePill === "never" && prevIdle !== "never" && surface !== "none") {
+      if (s.idlePill === "never" && prevIdle !== "never" && surface === "menu") {
+        api.pillMenu(false).catch(() => {});
+      }
+      if (answersPosition === "hidden" && surface === "answers") {
         api.pillMenu(false).catch(() => {});
       }
       if (surface === "answers" && prevHistory !== s.historyEnabled) {
@@ -211,6 +235,31 @@
       on<boolean>("vellum://pill-menu", (open) => {
         if (!open) menuClosed();
       }),
+      on<"none" | "left" | "right">("vellum://edge-dock", (side) => {
+        clearTimeout(edgeRestoreTimer);
+        if (side === "left" || side === "right") {
+          clearTimeout(closeTimer);
+          edgeRestoring = false;
+          edgeDock = side;
+          surfaceClosing = false;
+          answersSelectedId = null;
+          answersLoading = answers.length === 0;
+          surface = "answers";
+          void loadAnswers();
+        } else if (edgeDock !== "none") {
+          edgeRestoring = true;
+          menuClosed();
+          edgeRestoreTimer = window.setTimeout(() => {
+            edgeDock = "none";
+            edgeRestoring = false;
+          }, 220);
+        }
+      }),
+      on<void>("vellum://edge-restored", () => {
+        clearTimeout(edgeRestoreTimer);
+        edgeDock = "none";
+        edgeRestoring = false;
+      }),
       on<void>("vellum://answers", () => {
         if (surface === "answers") void loadAnswers();
         // Closed: drop the cached rows, so a cleared or deleted answer can't flash back (with live
@@ -227,9 +276,12 @@
       on<OverlayState>("vellum://overlay", (s) => {
         clearTimeout(hideTimer);
         st = s;
-        if (s.phase !== "idle" && surface !== "none") {
+        if (s.phase !== "idle" && (surface !== "none" || edgeDock !== "none")) {
           // A live dictation, answer card, or error takes over immediately: clear any open sheet.
           clearTimeout(closeTimer);
+          clearTimeout(edgeRestoreTimer);
+          edgeDock = "none";
+          edgeRestoring = false;
           surface = "none";
           surfaceClosing = false;
           menuView = "main";
@@ -255,6 +307,7 @@
       clearTimeout(noticeTimer);
       clearTimeout(snoozeTimer);
       clearTimeout(copyTimer);
+      clearTimeout(edgeRestoreTimer);
       for (const off of offs) off.then((f) => f());
     };
   });
@@ -278,7 +331,7 @@
   function answer(yes: boolean) {
     api.askText(yes ? "Yes, go ahead." : "No, cancel that.").catch(() => {});
   }
-  const errorAction: Record<string, string> = { openAccount: "Add API key", openHistory: "Open History", openAudio: "Check microphone" };
+  const errorAction: Record<string, string> = { openAccount: "Open Account", openHistory: "Open History", openAudio: "Check microphone" };
 
   // ---------- the pill at rest: hover, its menu, Answers, and hiding it for an hour ----------
   // pill.rs watches the pointer and lets clicks through only over the areas reported here.
@@ -314,6 +367,7 @@
   const ANSWERS = 20;
   /** Seven whole-pixel reeds (2px wide, 2px apart) for the resting pill's folded voice mark. */
   const REST_REEDS = [4, 6, 4, 8, 4, 6, 4];
+  const COMPACT_REEDS = [4, 6, 8, 6, 4];
   let copiedId = $state<number | null>(null);
   let copyTimer = 0;
   let keys =$state<{ dictate: string[]; ask: string[]; edit: string[] }>({ dictate: ["Ctrl", "Win"], ask: ["Ctrl", "Win", "Shift"], edit: ["Ctrl", "Win", "Alt"] });
@@ -346,8 +400,8 @@
   });
   /** The pill can be reached at rest unless it is set to Hidden or hidden for the hour. */
   const reachable = $derived(resting && idleMode !== "never" && !snoozed);
-  /** The Answers companion glides out beside the pill when approached or while either panel is up. */
-  const showAnswersTrigger = $derived(phase === "idle" && (look === "ready" || look === "menu"));
+  /** The Answers companion glides out beside the pill only when configured to live with the pill. */
+  const showAnswersTrigger = $derived(answersPosition === "withPill" && edgeDock === "none" && phase === "idle" && (look === "ready" || look === "menu"));
 
   /** Folding the ready pill back to rest: its width is `auto`, and a transition from `auto` starts
    *  from the width of the contents it will hold next, so the capsule snapped from about 182px to
@@ -545,6 +599,10 @@
     };
     let hot: Rect | null = null;
     let aside: Rect | null = null;
+    if (edgeDock !== "none") {
+      api.pillZones(null, null, surfaceOpen ? box(panelEl) : null).catch(() => {});
+      return;
+    }
     if (reachable || surfaceOpen) {
       const pill = box(pillEl);
       // A pill you can see wakes only under the pointer: its own box with a 4px edge. The resting
@@ -565,7 +623,27 @@
 
   $effect(() => {
     // Re-report whenever what is drawn changes, and again once entrances/transitions finish.
-    void [look, notice, surface, menuView, reachable, top, recent.length, answers.length, answersLoading, answersSelectedId, historyEnabled, paused, showAnswersTrigger];
+    void [
+      look,
+      notice,
+      surface,
+      menuView,
+      reachable,
+      top,
+      stageTop,
+      edgeDock,
+      edgeRestoring,
+      pillStyle,
+      answersPosition,
+      assistantPosition,
+      recent.length,
+      answers.length,
+      answersLoading,
+      answersSelectedId,
+      historyEnabled,
+      paused,
+      showAnswersTrigger,
+    ];
     report();
     // Through the 320ms morph the click zone follows the growing pill, so a click on its newly
     // drawn edge is never passed to the app underneath; once more after it has settled.
@@ -602,7 +680,7 @@
      Answers button keep their own right-click actions. -->
 <svelte:document oncontextmenu={(e) => e.preventDefault()} />
 
-<div class="stage" class:top>
+<div class="stage" class:top={stageTop} class:edge-left={edgeDock === "left"} class:edge-right={edgeDock === "right"}>
   {#if phase === "answer" && last}
     {@const alert = last.alert}
     <section
@@ -623,7 +701,7 @@
         {:else if research && !speaking && !thinking}
           <span class="glyph" aria-hidden="true">{@html icons.note}</span>
         {:else}
-          <span class="voice" class:on={speaking} class:lit={speaking || thinking} aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <span class="voice" class:on={speaking || !!lastRunningTool} class:lit={speaking || thinking} aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
         {/if}
         <span class="title"
           >{alert?.alarm
@@ -636,28 +714,47 @@
                 ? "Reminder"
                 : speaking
                   ? "Speaking"
-                  : thinking
-                    ? "Thinking"
-                    : "Vellum"}</span
+                  : lastRunningTool
+                    ? "Working"
+                    : thinking
+                      ? "Thinking"
+                      : "Vellum"}</span
         >
+        {#if lastToolCount > 0 && !alert}
+          <span class="step-pill num" class:live={!!lastRunningTool}>
+            {#if lastRunningTool}{lastToolsDone + 1}/{lastToolCount}{:else}{lastToolCount} {lastToolCount === 1 ? "step" : "steps"}{/if}
+          </span>
+        {/if}
         {#if speaking}<button class="b slim" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
         <button class="b quiet" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
       </header>
       <div class="thread" class:clipped bind:this={thread} onscroll={() => (clipped = !!thread && thread.scrollTop > 1)}>
         {#each turns as t, i (i)}
+          {@const foldable = t.tools.length > 2 && !!t.a.trim() && !t.tools.some((x) => x.state === "running" || x.state === "ask" || x.state === "failed")}
+          {@const collapsed = foldable && !expandedTurns.includes(i)}
           <article class="turn" class:past={i < turns.length - 1}>
             {#if t.q}<p class="q">{t.q}</p>{/if}
             {#if t.tools.length}
-              <ul class="tools">
-                {#each t.tools as tool (tool.id)}
-                  <!-- A question the next turn answered is settled: it stops asking in amber. -->
-                  {@const asked = tool.state === "ask" && i < turns.length - 1}
-                  <li class={asked ? "asked" : tool.state}>
-                    {#if tool.state === "running"}<span class="spin" aria-hidden="true"></span>{:else}{@html tool.state === "ok" ? icons.check : tool.state === "ask" ? icons.info : icons.alert}{/if}
-                    {asked ? "Asked first" : tool.label}
-                  </li>
-                {/each}
-              </ul>
+              {#if collapsed}
+                <button class="tools-fold" type="button" onclick={() => toggleTurnSteps(i)}>
+                  <span class="tf-ico" aria-hidden="true">{@html icons.check}</span>
+                  <span>{t.tools.length} steps completed</span>
+                  <span class="tf-chev" aria-hidden="true">{@html icons.chevron}</span>
+                </button>
+              {:else}
+                <ul class="tools" class:multi={t.tools.length > 1}>
+                  {#each t.tools as tool (tool.id)}
+                    <!-- A question the next turn answered is settled: it stops asking in amber. -->
+                    {@const asked = tool.state === "ask" && i < turns.length - 1}
+                    <li class={asked ? "asked" : tool.state}>
+                      <span class="tool-ico" aria-hidden="true">
+                        {#if tool.state === "running"}<span class="spin"></span>{:else}{@html tool.state === "ok" ? icons.check : tool.state === "ask" ? icons.info : icons.alert}{/if}
+                      </span>
+                      <span class="tool-lbl">{asked ? "Asked first" : tool.label}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
             {/if}
             {#if t.a && i === turns.length - 1 && fresh.length}
               <!-- Arriving: the settled text, then each new piece fading up where it lands (the
@@ -836,7 +933,8 @@
       {paused}
       {askKeys}
       closing={surfaceClosing}
-      {top}
+      top={stageTop}
+      dock={edgeDock}
       stamp={answersStamp}
       {copiedId}
       bind:selectedId={answersSelectedId}
@@ -859,7 +957,8 @@
     </section>
   {/if}
 
-  <div class="pill-dock">
+  {#if edgeDock === "none" && !edgeRestoring}
+  <div class="pill-dock" class:compact={pillStyle !== "dock"}>
     <div class="dock-left">
       {#if showAnswersTrigger}
         <button
@@ -881,7 +980,7 @@
     </div>
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
-      class="pill {look}"
+      class="pill {look} style-{pillStyle}"
       class:processing={phase === "processing"}
       class:listening={phase === "listening"}
       class:paused={paused && look === "resting"}
@@ -898,16 +997,20 @@
       onkeydown={() => {}}
     >
       {#if look === "resting"}
-        <span class="rest-mark" aria-hidden="true">
-          {#if paused}
-            <i class="pbar"></i><i class="pbar"></i>
-          {:else}
-            {#each REST_REEDS as h, i (i)}<i class="rbar" style:height="{h}px"></i>{/each}
-          {/if}
-        </span>
+        {#if pillStyle === "minimal"}
+          <span class="min-bar" class:paused aria-hidden="true"></span>
+        {:else}
+          <span class="rest-mark" aria-hidden="true">
+            {#if paused}
+              <i class="pbar"></i><i class="pbar"></i>
+            {:else}
+              {#each pillStyle === "compact" ? COMPACT_REEDS : REST_REEDS as h, i (i)}<i class="rbar" style:height="{h}px"></i>{/each}
+            {/if}
+          </span>
+        {/if}
       {:else if look === "ready" || look === "menu"}
         <span class="ready-lead" class:paused>{#if paused}{@html icons.pause}{:else}<ActionGlyph action="dictate" size={13} />{/if}</span>
-        {#if paused}<span class="ready-hint">Shortcuts paused</span>{:else}<span class="ready-hint">{@render caps(keys.dictate)}<span>to dictate</span></span>{/if}
+        {#if paused}<span class="ready-hint">Paused</span>{:else}<span class="ready-hint">{@render caps(keys.dictate)}{#if pillStyle === "dock"}<span>to dictate</span>{/if}</span>{/if}
         <span class="ready-chev" aria-hidden="true">{@html icons.chevron}</span>
       {:else if phase === "listening" || phase === "processing"}
         <span class="lead" class:lock={st?.handsFree}>
@@ -931,6 +1034,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -958,6 +1062,16 @@
     flex-direction: column-reverse;
     justify-content: flex-end;
     padding: 10px 12px 12px;
+  }
+  .stage.edge-left {
+    align-items: flex-start;
+    justify-content: center;
+    padding: 12px 12px 12px 4px;
+  }
+  .stage.edge-right {
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px 4px 12px 12px;
   }
 
   /* Twin companion dock: keeps the main pill mathematically centred in every state while letting
@@ -1057,6 +1171,16 @@
     color: #ffffff;
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
   }
+  .pill-dock.compact .ans-trigger {
+    height: 30px;
+    padding: 0 10px 0 4px;
+    gap: 5px;
+    font-size: 11.5px;
+  }
+  .pill-dock.compact .ans-lead {
+    width: 22px;
+    height: 22px;
+  }
   .ans-label {
     padding-right: 1px;
   }
@@ -1145,6 +1269,91 @@
       0 0 0 1px rgb(0 0 0 / 0.68),
       0 4px 12px -2px rgb(0 0 0 / 0.58),
       0 1px 3px rgb(0 0 0 / 0.42);
+  }
+  /* Compact pill style: tighter footprint at rest, ready and live. */
+  .pill.style-compact.resting,
+  .pill.style-compact.hidden {
+    min-width: 44px;
+    width: 44px;
+    height: 12px;
+  }
+  .pill.style-compact.ready,
+  .pill.style-compact.menu {
+    height: 30px;
+    padding: 0 8px 0 4px;
+    gap: 6px;
+  }
+  .pill.style-compact.ready .ready-lead,
+  .pill.style-compact.menu .ready-lead {
+    width: 22px;
+    height: 22px;
+  }
+  .pill.style-compact.listening,
+  .pill.style-compact.processing,
+  .pill.style-compact.handsfree {
+    height: 34px;
+    min-width: 152px;
+    padding: 0 12px 0 5px;
+    gap: 8px;
+  }
+  .pill.style-compact.listening .lead,
+  .pill.style-compact.processing .lead,
+  .pill.style-compact.handsfree .lead {
+    width: 24px;
+    height: 24px;
+  }
+  .pill.style-compact .wave {
+    width: 102px;
+  }
+  /* Minimal pill style: whisper-thin obsidian bar at rest, unfolding smoothly on hover or dictation. */
+  .pill.style-minimal.resting,
+  .pill.style-minimal.hidden {
+    min-width: 40px;
+    width: 40px;
+    height: 6px;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.34),
+      0 0 0 1px rgb(0 0 0 / 0.7),
+      0 2px 8px -1px rgb(0 0 0 / 0.6);
+  }
+  .pill.style-minimal.ready,
+  .pill.style-minimal.menu {
+    height: 30px;
+    padding: 0 8px 0 4px;
+    gap: 6px;
+  }
+  .pill.style-minimal.ready .ready-lead,
+  .pill.style-minimal.menu .ready-lead {
+    width: 22px;
+    height: 22px;
+  }
+  .pill.style-minimal.listening,
+  .pill.style-minimal.processing,
+  .pill.style-minimal.handsfree {
+    height: 34px;
+    min-width: 148px;
+    padding: 0 12px 0 5px;
+    gap: 8px;
+  }
+  .pill.style-minimal.listening .lead,
+  .pill.style-minimal.processing .lead,
+  .pill.style-minimal.handsfree .lead {
+    width: 24px;
+    height: 24px;
+  }
+  .pill.style-minimal .wave {
+    width: 98px;
+  }
+  .min-bar {
+    display: block;
+    width: 18px;
+    height: 2px;
+    border-radius: 1px;
+    background: rgb(244 244 246 / 0.56);
+    animation: fade-in 180ms var(--ease-out) 60ms backwards;
+  }
+  .min-bar.paused {
+    background: var(--warn);
   }
   .rest-mark {
     display: inline-flex;
@@ -2009,17 +2218,18 @@
      The answer card: obsidian, a hairline rim (the main colour while it thinks or speaks, and
      nothing more: no bloom), the top lip and a deep shadow. */
   .card {
-    width: 420px;
+    width: 448px;
     max-width: calc(100vw - 24px);
     border-radius: 14px;
-    background: #0e0e11;
+    background: #0d0d10;
     box-shadow:
-      0 0 0 1px rgb(255 255 255 / 0.11),
-      inset 0 1px 0 rgb(255 255 255 / 0.07),
+      inset 0 0 0 1px rgb(255 255 255 / 0.115),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 0 0 1px rgb(0 0 0 / 0.58),
       var(--shadow-dialog);
     color: var(--text);
     overflow: hidden;
-    animation: rise 260ms var(--ease-out);
+    animation: rise 240ms var(--ease-out);
   }
   .answer {
     transition: box-shadow 220ms var(--ease-std);
@@ -2027,8 +2237,9 @@
   /* the rim lights only while it is thinking or speaking */
   .answer.live {
     box-shadow:
-      0 0 0 1px rgb(var(--live-rgb) / 0.45),
-      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.12),
+      inset 0 0 0 1px rgb(var(--live-rgb) / 0.48),
+      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.14),
+      0 0 0 1px rgb(0 0 0 / 0.62),
       var(--shadow-dialog);
   }
   /* One 14px inset down the card's left edge: header, thread and footer line up. */
@@ -2036,14 +2247,34 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 36px;
+    height: 38px;
     padding: 0 8px 0 14px;
+    border-bottom: 1px solid var(--border-subtle);
     color: var(--text-2);
-    font: 600 11.5px/1 var(--face-ui);
-    letter-spacing: 0.01em;
+    font: 600 12px/1 var(--face-ui);
+    letter-spacing: -0.005em;
   }
   .answer header .title {
     margin-right: auto;
+    color: var(--text);
+  }
+  .step-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--r-soft);
+    background: rgb(255 255 255 / 0.045);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-3);
+    font: 550 10.5px/1 var(--face-ui);
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+  }
+  .step-pill.live {
+    border-color: rgb(var(--live-rgb) / 0.34);
+    background: rgb(var(--live-rgb) / 0.1);
+    color: var(--live-pale);
   }
   /* The voice: five bars that speak while Vellum talks. At rest they are a quiet grey voice shape,
      violet only while it thinks or speaks. */
@@ -2157,9 +2388,9 @@
     }
   }
   .thread {
-    max-height: 188px;
+    max-height: 204px;
     overflow-y: auto;
-    padding: 2px 14px 14px;
+    padding: 10px 14px 14px;
     scrollbar-width: thin;
     scrollbar-color: rgb(255 255 255 / 0.16) transparent;
     user-select: text;
@@ -2236,43 +2467,120 @@
     height: 22px;
     align-items: center;
   }
+  /* Structured tool step timeline: calm vertical rail so live actions stay clear without noisy chip walls. */
   .tools {
+    position: relative;
     list-style: none;
-    margin: 0 0 8px;
+    margin: 0 0 9px;
     padding: 0;
     display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .tools.multi::before {
+    content: "";
+    position: absolute;
+    left: 7px;
+    top: 11px;
+    bottom: 11px;
+    width: 1px;
+    background: var(--border-subtle);
+    pointer-events: none;
   }
   .tools li {
-    display: inline-flex;
+    position: relative;
+    display: flex;
     align-items: center;
-    gap: 5px;
-    height: 22px;
-    padding: 0 8px 0 6px;
+    gap: 8px;
+    min-height: 22px;
+    padding: 2px 6px 2px 0;
     border-radius: var(--r-sm);
-    background: rgb(255 255 255 / 0.04);
-    box-shadow: inset 0 0 0 1px var(--border-subtle);
+    color: var(--text-3);
+    font: 500 11.5px/1.35 var(--face-ui);
+    animation: settle-in 200ms var(--ease-out);
+  }
+  .tool-ico {
+    position: relative;
+    z-index: 1;
+    width: 15px;
+    height: 15px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: var(--r-soft-sm);
+    background: #0d0d10;
+    color: var(--text-3);
+  }
+  .tool-ico :global(svg) {
+    width: 11px;
+    height: 11px;
+  }
+  .tool-lbl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tools li.running {
+    color: var(--text);
+  }
+  .tools li.ok .tool-ico {
     color: var(--text-2);
-    font: 500 11.5px/1 var(--face-ui);
-    animation: settle-in 220ms var(--ease-out);
-  }
-  .tools li :global(svg) {
-    width: 12px;
-    height: 12px;
-  }
-  .tools li.ok :global(svg) {
-    color: var(--ok);
   }
   .tools li.failed {
     color: var(--danger);
   }
-  .tools li.ask {
-    color: var(--warn);
-    box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.4);
+  .tools li.failed .tool-ico {
+    color: var(--danger);
   }
-  .tools li.asked :global(svg) {
+  .tools li.ask {
+    padding: 3px 8px 3px 4px;
+    background: rgb(var(--warn-rgb) / 0.08);
+    box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.32);
+    color: var(--warn);
+  }
+  .tools li.ask .tool-ico {
+    background: transparent;
+    color: var(--warn);
+  }
+  .tools li.asked .tool-ico {
     color: var(--text-3);
+  }
+  .tools-fold {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 22px;
+    margin: 0 0 8px;
+    padding: 0 8px 0 6px;
+    border-radius: var(--r-soft);
+    border: 1px solid var(--border-subtle);
+    background: rgb(255 255 255 / 0.025);
+    color: var(--text-3);
+    font: 500 11px/1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .tools-fold:hover {
+    background: rgb(255 255 255 / 0.055);
+    border-color: var(--border-control);
+    color: var(--text-2);
+  }
+  .tf-ico,
+  .tf-chev {
+    display: grid;
+    place-items: center;
+    width: 11px;
+    height: 11px;
+  }
+  .tf-ico :global(svg),
+  .tf-chev :global(svg) {
+    width: 11px;
+    height: 11px;
   }
   .spin {
     width: 10px;
@@ -2295,20 +2603,28 @@
   .sources {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 10px;
-    margin: 8px 0 0;
+    gap: 5px;
+    margin: 9px 0 0;
   }
   .sources button {
     appearance: none;
-    border: 0;
-    padding: 0;
-    background: none;
-    color: var(--accent);
-    font: 500 12px/1.4 var(--face-ui);
+    height: 21px;
+    padding: 0 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-soft);
+    background: rgb(255 255 255 / 0.03);
+    color: var(--text-2);
+    font: 500 11px/1 var(--face-ui);
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
   }
   .sources button:hover {
-    text-decoration: underline;
+    background: rgb(255 255 255 / 0.07);
+    border-color: var(--border-control);
+    color: var(--text);
   }
   /* The footer is part of the card, not a slab bolted under it: a hairline and a breath of light. */
   .answer footer {
@@ -2481,6 +2797,7 @@
   :global(:root.calm) .hf-controls,
   :global(:root.calm) .hide-notice,
   :global(:root.calm) .rest-mark,
+  :global(:root.calm) .min-bar,
   :global(:root.calm) .ready-lead,
   :global(:root.calm) .ready-hint,
   :global(:root.calm) .ready-chev,

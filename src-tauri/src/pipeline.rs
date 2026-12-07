@@ -26,6 +26,12 @@ use tokio::task::JoinHandle;
 const TAP_MS: u128 = 220;
 const DOUBLE_TAP_WINDOW_MS: u128 = 450;
 const WARM_AFTER_USE: Duration = Duration::from_secs(300);
+/// Serialises `/audio/transcriptions` calls so chunk uploads, the tail, back-to-back dictations
+/// and History retries never overlap on OpenRouter. OpenRouter holds an upfront reservation per
+/// active audio request (e.g. ~$3.82 on Voxtral), so two simultaneous requests trip HTTP 402
+/// (`openrouter_in_flight_budget`) on modest balances even though sequential requests settle at
+/// once on HTTP 200.
+static STT_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// The Mic setting changed: the idle loop looks again at once instead of at its next wake.
 static MIC_SETTING: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// The newest recording's number. A recording still processing when a newer one starts keeps
@@ -464,8 +470,9 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
     if s.sounds {
         sounds::warm();
     }
-    // A shortcut pressed with the pill's menu open: the menu gives way to the live pill instead
-    // of sitting over it (does nothing when the menu is already closed).
+    // A shortcut pressed with the pill's menu or edge dock open: clear it immediately so the
+    // live pill takes over cleanly without a delayed restore fighting `position_overlay`.
+    crate::pill::clear_edge_dock(app);
     crate::pill::set_menu(app, false);
     let ctx = context::foreground();
     or::prewarm();
@@ -699,7 +706,7 @@ struct Fail(String, &'static str);
 impl From<OrError> for Fail {
     fn from(e: OrError) -> Self {
         let action = match e {
-            OrError::NoKey | OrError::Unauthorized | OrError::NoCredits => "openAccount",
+            OrError::NoKey | OrError::Unauthorized | OrError::NoCredits | OrError::KeyLimit => "openAccount",
             _ => "openHistory",
         };
         Fail(e.to_string(), action)
@@ -714,7 +721,24 @@ fn hedge_after(duration_ms: u64) -> Duration {
 async fn transcribe_wav(s: &Settings, key: &str, wav: &[u8], duration_ms: u64) -> Result<Transcript, OrError> {
     let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
     let opts = SttOptions { language: &s.language, keyterms: &keyterms, zdr: s.zero_data_retention };
-    or::transcribe_hedged(key, &s.stt_model, &s.stt_fallback_model, wav, &opts, hedge_after(duration_ms)).await
+    let mut waits = [Duration::from_millis(1500), Duration::from_millis(3000)].into_iter();
+    loop {
+        let r = {
+            let _permit = STT_GATE.acquire().await.expect("stt gate");
+            or::transcribe_hedged(key, &s.stt_model, &s.stt_fallback_model, wav, &opts, hedge_after(duration_ms)).await
+        };
+        match r {
+            Err(OrError::InFlightBudget(_)) => {
+                if let Some(wait) = waits.next() {
+                    log::warn!("OpenRouter in-flight budget busy; retrying transcription in {} ms", wait.as_millis());
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                return r;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// `transcribe_wav` for one piece of a chunked recording, sent again once when the failure is one
@@ -1085,6 +1109,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             (cleanup::sanitize_llm_output(&out, &said, cleanup::Reply::Edit), ms, if selection.is_some() { "Edit selection".into() } else { "Write".into() })
         }
         Action::Ask => {
+            position_overlay_for_assistant(app, &s, r.ctx.hwnd);
             let circles = match r.circles.take() {
                 Some(rx) => tokio::time::timeout(Duration::from_millis(2500), rx).await.ok().and_then(|c| c.ok()),
                 None => None,
@@ -1231,21 +1256,96 @@ pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
     Ok(e)
 }
 
-/// Place the overlay at the bottom (or top) centre of the monitor that holds `hwnd`.
+/// Where the single overlay window is anchored inside the target monitor's work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAnchor {
+    BottomCenter,
+    TopCenter,
+    LeftEdge,
+    RightEdge,
+}
+
+impl OverlayAnchor {
+    pub fn from_position(pos: &settings::OverlayPosition) -> Self {
+        match pos {
+            settings::OverlayPosition::BottomCenter => Self::BottomCenter,
+            settings::OverlayPosition::TopCenter => Self::TopCenter,
+        }
+    }
+
+    pub fn for_assistant(s: &Settings) -> Self {
+        match s.assistant_position {
+            settings::AssistantPosition::WithPill => Self::from_position(&s.overlay_position),
+            settings::AssistantPosition::TopCenter => Self::TopCenter,
+            settings::AssistantPosition::BottomCenter => Self::BottomCenter,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BottomCenter => "bottomCenter",
+            Self::TopCenter => "topCenter",
+            Self::LeftEdge => "leftEdge",
+            Self::RightEdge => "rightEdge",
+        }
+    }
+}
+
+static LAST_ANCHOR: Mutex<OverlayAnchor> = Mutex::new(OverlayAnchor::BottomCenter);
+
+/// Place the overlay at the pill's configured edge (bottom or top centre) of `hwnd`'s monitor.
+pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
+    position_overlay_anchor(app, OverlayAnchor::from_position(&s.overlay_position), hwnd);
+}
+
+/// Place the overlay where the live Assistant card is configured to appear.
+pub fn position_overlay_for_assistant(app: &AppHandle, s: &Settings, hwnd: isize) {
+    position_overlay_anchor(app, OverlayAnchor::for_assistant(s), hwnd);
+}
+
+/// Snap the overlay back to the pill's resting edge on whichever monitor currently holds it.
+/// Used after an edge-docked Answers panel or a displaced Assistant card closes.
+pub fn restore_overlay_position(app: &AppHandle) {
+    let s = app.state::<Arc<AppState>>().settings();
+    let target = OverlayAnchor::from_position(&s.overlay_position);
+    if *LAST_ANCHOR.lock() == target {
+        return;
+    }
+    let hwnd = app
+        .get_webview_window("overlay")
+        .and_then(|w| crate::hwnd_of(&w))
+        .map_or(0, |h| h.0 as isize);
+    position_overlay_anchor(app, target, hwnd);
+}
+
+/// Place the overlay at `anchor` on the monitor that contains `hwnd`.
 ///
 /// Windows rescales the overlay when it lands on a monitor with another scale (it keeps its
 /// logical size). Placed with the size it had on the old monitor, it sat too high, or under the
 /// taskbar, once rescaled. So its size and margin come from the target monitor's scale, and after
 /// a move between scales it is lined up once more with the size and place it actually got.
-pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
+pub fn position_overlay_anchor(app: &AppHandle, anchor: OverlayAnchor, hwnd: isize) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
+    let mon = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY) };
+    position_overlay_on_monitor(app, anchor, mon);
+}
+
+/// Place the overlay at `anchor` on the monitor that contains the screen point `(px, py)`.
+pub fn position_overlay_at_point(app: &AppHandle, anchor: OverlayAnchor, px: i32, py: i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    let mon = unsafe { MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTOPRIMARY) };
+    position_overlay_on_monitor(app, anchor, mon);
+}
+
+fn position_overlay_on_monitor(app: &AppHandle, anchor: OverlayAnchor, mon: windows::Win32::Graphics::Gdi::HMONITOR) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let Some(w) = app.get_webview_window("overlay") else { return };
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi, mut dpi_y) = (0u32, 0u32);
     let ok = unsafe {
-        let mon = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY);
         if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_err() {
             dpi = 0;
         }
@@ -1256,21 +1356,28 @@ pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
     }
     let wa = mi.rcWork;
     let work = (wa.left, wa.top, wa.right, wa.bottom);
-    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(480, 240));
+    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(520, 440));
     let from = w.scale_factor().unwrap_or(1.0);
     // An unknown monitor DPI keeps the window's own scale: placed as before this change.
     let to = if dpi == 0 { from } else { f64::from(dpi) / 96.0 };
-    let (x, y) = overlay_origin(work, size_at_scale((size.width, size.height), from, to), to, &s.overlay_position);
+    let (x, y) = overlay_origin_anchor(work, size_at_scale((size.width, size.height), from, to), to, anchor);
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     if (from - to).abs() > 1e-6 {
         // Windows rescaled the window during the move, by its own rounding and to a place of its
         // own choosing. Both reads queue behind the move on the UI thread, so they see the result.
         if let (Ok(got), Ok(at)) = (w.outer_size(), w.outer_position()) {
-            let (x2, y2) = overlay_origin(work, (got.width, got.height), to, &s.overlay_position);
+            let (x2, y2) = overlay_origin_anchor(work, (got.width, got.height), to, anchor);
             if (x2, y2) != (at.x, at.y) {
                 log::info!("overlay moved to a {to}x monitor landed at {},{}; lining it up at {x2},{y2}", at.x, at.y);
                 let _ = w.set_position(tauri::PhysicalPosition::new(x2, y2));
             }
+        }
+    }
+    {
+        let mut last = LAST_ANCHOR.lock();
+        if *last != anchor {
+            *last = anchor;
+            let _ = app.emit_to("overlay", "vellum://overlay-anchor", anchor.as_str());
         }
     }
     crate::show_no_activate(&w);
@@ -1286,16 +1393,21 @@ fn size_at_scale((w, h): (u32, u32), from: f64, to: f64) -> (u32, u32) {
     (at(w), at(h))
 }
 
-/// The overlay's top-left corner: centred in the work area (left, top, right, bottom, physical
-/// pixels), a 4 px logical margin from the chosen edge at the monitor's `scale`.
-fn overlay_origin((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, at: &settings::OverlayPosition) -> (i32, i32) {
+/// The overlay's top-left corner for a given `OverlayAnchor` inside the work area (physical px),
+/// with a 4 px logical margin from the chosen edge at the monitor's `scale`.
+fn overlay_origin_anchor((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, anchor: OverlayAnchor) -> (i32, i32) {
     let margin = (4.0 * scale.max(1.0)).round() as i32;
-    let x = left + ((right - left) - w as i32) / 2;
-    let y = match at {
-        settings::OverlayPosition::BottomCenter => bottom - h as i32 - margin,
-        settings::OverlayPosition::TopCenter => top + margin,
-    };
-    (x, y)
+    match anchor {
+        OverlayAnchor::BottomCenter => (left + ((right - left) - w as i32) / 2, bottom - h as i32 - margin),
+        OverlayAnchor::TopCenter => (left + ((right - left) - w as i32) / 2, top + margin),
+        OverlayAnchor::LeftEdge => (left + margin, top + ((bottom - top) - h as i32) / 2),
+        OverlayAnchor::RightEdge => (right - w as i32 - margin, top + ((bottom - top) - h as i32) / 2),
+    }
+}
+
+#[cfg(test)]
+fn overlay_origin(work: (i32, i32, i32, i32), size: (u32, u32), scale: f64, at: &settings::OverlayPosition) -> (i32, i32) {
+    overlay_origin_anchor(work, size, scale, OverlayAnchor::from_position(at))
 }
 
 #[cfg(test)]
@@ -1323,7 +1435,15 @@ mod tests {
         assert!(!whole_clip_fallback(audio::TARGET_RATE as usize * 600, &OrError::Network("reset".into())));
         // A key or credit problem fails the same way whatever is sent.
         assert!(!whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::NoCredits));
+        assert!(!whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::KeyLimit));
         assert!(!whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::Unauthorized));
+        // A transient in-flight budget hold IS retryable on a short clip.
+        assert!(whole_clip_fallback(CHUNK_MIN_SAMPLES + 1, &OrError::InFlightBudget(Some(120))));
+        assert!(!whole_clip_fallback(WHOLE_CLIP_FALLBACK_SAMPLES + 1, &OrError::InFlightBudget(Some(120))));
+        // Overlay action hints: credit/key limits open Account; transient in-flight holds offer History.
+        assert_eq!(Fail::from(OrError::NoCredits).1, "openAccount");
+        assert_eq!(Fail::from(OrError::KeyLimit).1, "openAccount");
+        assert_eq!(Fail::from(OrError::InFlightBudget(Some(120))).1, "openHistory");
         // A recording with chunks is longer than one chunk, so the short case can occur at all.
         assert!(WHOLE_CLIP_FALLBACK_SAMPLES > CHUNK_MIN_SAMPLES);
     }
@@ -1383,6 +1503,98 @@ mod tests {
         assert!(ended(&slow_abort).await, "the chunk outlived its recording");
     }
 
+    /// Simulates overlapping chunks + tail sharing a 1-permit STT gate: max in-flight stays 1,
+    /// and aborting a running or queued chunk releases the permit so the next call proceeds.
+    #[tokio::test]
+    async fn stt_gate_serialises_concurrent_chunks_and_recovers_on_abort() {
+        use std::sync::atomic::AtomicUsize;
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+        let mut tasks = vec![];
+        for _ in 0..6 {
+            let (g, cur, max) = (gate.clone(), in_flight.clone(), max_seen.clone());
+            tasks.push(tokio::spawn(async move {
+                let _p = g.acquire().await.unwrap();
+                let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(8)).await;
+                cur.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for t in tasks {
+            t.await.unwrap();
+        }
+        assert_eq!(max_seen.load(Ordering::SeqCst), 1, "two STT calls overlapped");
+
+        // Aborting a task holding the permit must return it so the next dictation isn't blocked.
+        let g = gate.clone();
+        let holder = tokio::spawn(async move {
+            let _p = g.acquire().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        holder.abort();
+        let _ = holder.await;
+        assert!(tokio::time::timeout(Duration::from_millis(200), gate.acquire()).await.is_ok(), "permit leaked after abort");
+    }
+
+    /// Live: verifies `key_info` reads both account credit and key limit, and runs two rounds of
+    /// concurrent chunks + tail through `transcribe_wav` and `collect_chunks` without tripping
+    /// OpenRouter's 402 in-flight budget limit. Spends ~$0.0006.
+    /// `cargo test --lib pipeline::tests::live_chunked_stt_and_key_info -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_chunked_stt_and_key_info() {
+        let key = crate::secrets::get_key().expect("an OpenRouter key in Credential Manager");
+        let before = or::key_info(&key).await.expect("key_info before");
+        println!(
+            "BEFORE: account_remaining={:?} (credits={:?}, usage={:?}) | key_remaining={:?} of {:?}",
+            before.account_remaining, before.account_credits, before.account_usage, before.limit_remaining, before.limit
+        );
+        assert!(before.account_remaining.is_some(), "expected /api/v1/credits to populate account_remaining");
+        assert!(before.limit_remaining.is_some(), "expected /api/v1/key to populate limit_remaining");
+
+        // 1-second 16 kHz mono WAV tone.
+        let samples: Vec<i16> = (0..audio::TARGET_RATE as usize)
+            .map(|i| ((2.0 * std::f32::consts::PI * 440.0 * i as f32 / audio::TARGET_RATE as f32).sin() * 1000.0) as i16)
+            .collect();
+        let wav = Arc::new(audio::encode_wav(&samples, audio::TARGET_RATE));
+        let s = Arc::new(Settings {
+            stt_model: settings::DEFAULT_STT_MODEL.into(),
+            stt_fallback_model: settings::DEFAULT_STT_FALLBACK.into(),
+            ..Settings::default()
+        });
+
+        for round in 1..=2 {
+            let t0 = Instant::now();
+            // Spawn 4 chunks concurrently, then run tail concurrently with collect_chunks — the
+            // exact concurrency shape of a long chunked dictation on key release.
+            let mut chunks: Vec<ChunkTask> = vec![];
+            for n in 1..=4 {
+                let (s2, k2, w2) = (s.clone(), key.clone(), wav.clone());
+                chunks.push(tokio::spawn(async move {
+                    transcribe_retrying(&s2, &k2, &w2, 1000, &format!("round {round} chunk {n}")).await
+                }));
+            }
+            let tail_label = format!("round {round} tail");
+            let tail_fut = transcribe_retrying(&s, &key, &wav, 1000, &tail_label);
+            let ((_, chunks_cost), tail_t) = tokio::try_join!(collect_chunks(chunks), tail_fut)
+                .unwrap_or_else(|e| panic!("round {round} failed: {e}"));
+            let total_cost = chunks_cost + tail_t.cost.unwrap_or(0.0);
+            println!("ROUND {round}: 5/5 chunks+tail succeeded in {} ms (cost=${total_cost:.6})", t0.elapsed().as_millis());
+        }
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let after = or::key_info(&key).await.expect("key_info after");
+        println!(
+            "AFTER:  account_remaining={:?} (credits={:?}, usage={:?}) | key_remaining={:?} of {:?}",
+            after.account_remaining, after.account_credits, after.account_usage, after.limit_remaining, after.limit
+        );
+        assert!(after.account_usage.unwrap() >= before.account_usage.unwrap(), "account_usage should not go backwards");
+        assert!(after.usage.unwrap() >= before.usage.unwrap(), "key usage should not go backwards");
+    }
+
     #[test]
     fn speech_range_finds_the_trimmed_slice() {
         let whole: Vec<i16> = (0..100).collect();
@@ -1424,5 +1636,10 @@ mod tests {
         // At 100% the placement is what it always was: 4 px from the edge.
         let primary = (0, 0, 1920, 1032);
         assert_eq!(overlay_origin(primary, (520, 440), 1.0, &BottomCenter), (700, 1032 - 440 - 4));
+        // Left and right edge docks centre vertically on the work area with a 4 px logical margin.
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::LeftEdge), (4, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::RightEdge), (1920 - 520 - 4, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::LeftEdge), (1920 + 6, (work.3 - size.1 as i32) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::RightEdge), (work.2 - size.0 as i32 - 6, (work.3 - size.1 as i32) / 2));
     }
 }

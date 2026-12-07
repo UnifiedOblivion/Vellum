@@ -21,6 +21,7 @@
     ready,
     hasAny,
     enter,
+    onhover,
   }: {
     /** The window to draw, oldest first, today last. */
     days: Day[];
@@ -31,6 +32,8 @@
     hasAny: boolean;
     /** Play the entrance (set once, when the data first arrives). */
     enter: boolean;
+    /** Fired as the pointer or keyboard scrubs across days (null on leave). */
+    onhover?: (item: { day: Day; avg: number; isToday: boolean } | null) => void;
   } = $props();
 
   const PITCH = 5; // the halftone's grid, both ways
@@ -185,11 +188,20 @@
   }
   const at = $derived(hover ?? last);
   const live = $derived(ready && hasAny);
+  $effect(() => {
+    if (!onhover) return;
+    if (hover !== null && live && days[hover]) {
+      onhover({ day: days[hover], avg: avg[hover] ?? 0, isToday: hover === last });
+    } else {
+      onhover(null);
+    }
+  });
   const valueText = $derived(
     days[at] ? `${at === last ? "Today" : dayName(days[at].date)}: ${fmt(days[at].words)} words, 7-day average ${fmt(avg[at] ?? 0)} per day` : "",
   );
   /** The label over the scrubbed day, kept inside the plot at either end. */
-  const probeX = $derived(hover === null ? 0 : Math.max(118, Math.min(width - 118, X(hover))));
+  const probeX = $derived(hover === null ? 0 : Math.max(122, Math.min(width - 122, X(hover))));
+  const axisX = $derived(hover === null ? 0 : Math.max(46, Math.min(width - 46, X(hover))));
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -228,16 +240,16 @@
   {/if}
 
   {#if live}
+    <!-- subtle vertical spotlight band that glides via GPU transform as you scrub -->
+    <span class="beam" class:show={hover !== null} style:transform="translate3d({X(at)}px, 0, 0)" style:height="{floor + DAYS}px" aria-hidden="true"></span>
     <!-- today: a node on the ridge, a hairline down to its day -->
-    <span class="stem" style:transform="translateX({X(last)}px)" style:top="{ridgeY(last)}px" style:height="{floor - ridgeY(last) + DAYS / 2}px" aria-hidden="true"></span>
-    <span class="node" style:transform="translate({X(last)}px, {ridgeY(last)}px)" aria-hidden="true"></span>
-    {#if hover !== null && hover !== last}
-      <span class="stem on" style:transform="translateX({X(hover)}px)" style:top="{ridgeY(hover)}px" style:height="{floor - ridgeY(hover) + DAYS / 2}px" aria-hidden="true"></span>
-      <span class="ring" style:transform="translate({X(hover)}px, {ridgeY(hover)}px)" aria-hidden="true"></span>
-    {/if}
+    <span class="stem" class:dim={hover !== null && hover !== last} style:transform="translateX({X(last)}px)" style:top="{ridgeY(last)}px" style:height="{floor - ridgeY(last) + DAYS / 2}px" aria-hidden="true"></span>
+    <span class="node" class:dim={hover !== null && hover !== last} style:transform="translate({X(last)}px, {ridgeY(last)}px)" aria-hidden="true"></span>
+    <span class="stem on" class:show={hover !== null && hover !== last} style:transform="translate3d({X(at)}px, 0, 0)" style:top="{ridgeY(at)}px" style:height="{floor - ridgeY(at) + DAYS / 2}px" aria-hidden="true"></span>
+    <span class="ring" class:show={hover !== null && hover !== last} style:transform="translate3d({X(at)}px, {ridgeY(at)}px, 0)" aria-hidden="true"></span>
     {#if hover !== null}
-      <span class="probe num" style:transform="translate({probeX}px, {Math.max(30, ridgeY(hover) - 12)}px) translate(-50%, -100%)" aria-hidden="true">
-        <b>{hover === last ? "Today" : dayName(days[hover].date)}</b>{fmt(days[hover].words)} words<span class="sep">·</span>{fmt(avg[hover] ?? 0)} a day (7-day average)
+      <span class="probe num" style:transform="translate3d({probeX}px, {Math.max(34, ridgeY(hover) - 14)}px, 0) translate(-50%, -100%)" aria-hidden="true">
+        <b>{hover === last ? "Today" : dayName(days[hover].date)}</b>{fmt(days[hover].words)} words<span class="sep">·</span>{fmt(avg[hover] ?? 0)}/day avg
       </span>
     {/if}
   {/if}
@@ -249,9 +261,12 @@
         <i class:none={d.words <= 0} class:today={i === last} class:on={hover === i} style:left="{n > 1 ? (i / (n - 1)) * 100 : 100}%" style:--s="{dot(d.words)}px"></i>
       {/each}
     </div>
-    <div class="axis" aria-hidden="true">
+    <div class="axis" class:scrubbing={hover !== null} aria-hidden="true">
       {#each ticks as t (t.x)}<span style:left="{t.x}px">{t.label}</span>{/each}
       <span class="now" style:left="{X(last)}px">Today</span>
+      {#if hover !== null && days[hover]}
+        <span class="axis-pill" style:transform="translate3d({axisX}px, 0, 0) translateX(-50%)">{hover === last ? "Today" : dayName(days[hover].date)}</span>
+      {/if}
     </div>
   {/if}
 </div>
@@ -369,6 +384,7 @@
   }
 
   /* ---------- today, and the day under the pointer ---------- */
+  .beam,
   .stem,
   .node,
   .ring,
@@ -378,13 +394,36 @@
     top: 0;
     pointer-events: none;
   }
+  .beam {
+    width: 34px;
+    margin-left: -17px;
+    background: linear-gradient(to bottom, rgb(255 255 255 / 0), rgb(255 255 255 / 0.055) 45%, rgb(255 255 255 / 0.02));
+    opacity: 0;
+    transition:
+      transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity var(--dur-fast) var(--ease-std);
+  }
+  .beam.show {
+    opacity: 1;
+  }
   .stem {
     width: 1px;
     margin-left: -0.5px;
     background: rgb(255 255 255 / 0.3);
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .stem.dim {
+    opacity: 0.4;
   }
   .stem.on {
-    background: rgb(255 255 255 / 0.22);
+    background: linear-gradient(to bottom, rgb(255 255 255 / 0.65), rgb(255 255 255 / 0.18));
+    opacity: 0;
+    transition:
+      transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity var(--dur-fast) var(--ease-std);
+  }
+  .stem.on.show {
+    opacity: 1;
   }
   /* The node is data, so it stays round; its glow is a ring, not a filter. */
   .node {
@@ -396,26 +435,41 @@
     box-shadow:
       0 0 0 2px var(--bg-canvas),
       0 0 0 7px rgb(255 255 255 / 0.1);
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .node.dim {
+    opacity: 0.55;
   }
   .ring {
-    width: 7px;
-    height: 7px;
-    margin: -3.5px 0 0 -3.5px;
+    width: 9px;
+    height: 9px;
+    margin: -4.5px 0 0 -4.5px;
     border-radius: 50%;
     background: var(--bg-canvas);
-    box-shadow: inset 0 0 0 1.5px var(--text);
+    box-shadow:
+      inset 0 0 0 2px var(--text),
+      0 0 0 4px rgb(255 255 255 / 0.14);
+    opacity: 0;
+    transition:
+      transform 80ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity var(--dur-fast) var(--ease-std);
+  }
+  .ring.show {
+    opacity: 1;
   }
   .probe {
     z-index: 2;
-    padding: 5px 9px 6px;
+    padding: 6px 10px 6px;
     border-radius: var(--r-md);
-    background: #17171b;
+    background: #17171c;
     box-shadow:
       inset 0 0 0 1px var(--border-control),
-      0 10px 24px -10px #000;
+      var(--bevel-top),
+      0 10px 24px -8px #000;
     color: var(--text-2);
-    font: 450 11.5px / 1.3 var(--face-ui);
+    font: 500 11.5px / 1.3 var(--face-ui);
     white-space: nowrap;
+    transition: transform 80ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .probe b {
     margin-right: 8px;
@@ -440,7 +494,11 @@
     height: var(--s);
     margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2);
     border-radius: 50%;
-    background: rgb(255 255 255 / 0.5);
+    background: rgb(255 255 255 / 0.48);
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      background var(--dur-fast) var(--ease-std),
+      box-shadow var(--dur-fast) var(--ease-std);
   }
   .days i.none {
     background: rgb(255 255 255 / 0.13);
@@ -450,7 +508,8 @@
   }
   .days i.on {
     background: #fff;
-    box-shadow: 0 0 0 2px rgb(255 255 255 / 0.2);
+    transform: scale(1.35);
+    box-shadow: 0 0 0 3px rgb(255 255 255 / 0.18);
   }
   .axis {
     position: absolute;
@@ -468,10 +527,25 @@
     font: 500 10.5px / 1.2 var(--face-ui);
     letter-spacing: 0.01em;
     white-space: nowrap;
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .axis.scrubbing span:not(.axis-pill) {
+    opacity: 0.32;
   }
   .axis .now {
     color: var(--text-2);
     font-weight: 600;
+  }
+  .axis .axis-pill {
+    left: 0;
+    top: 1px;
+    padding: 2px 7px;
+    border-radius: var(--r-xs);
+    background: var(--bg-raised);
+    box-shadow: inset 0 0 0 1px var(--border-control);
+    color: var(--text);
+    font-weight: 600;
+    transition: transform 80ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* ---------- entrance: the land rises in one wave, then today's node lands ----------

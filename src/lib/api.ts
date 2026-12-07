@@ -75,6 +75,9 @@ export interface Settings {
   smartSpacing: boolean;
   launchAtLogin: boolean;
   overlayPosition: "bottomCenter" | "topCenter";
+  pillStyle: "dock" | "compact" | "minimal";
+  answersPosition: "withPill" | "leftEdge" | "rightEdge" | "hidden";
+  assistantPosition: "withPill" | "topCenter" | "bottomCenter";
   /** When the pill shows while nothing is happening: always, when the pointer comes near, or never. */
   idlePill: "always" | "hover" | "never";
   /** Which default idlePill was saved under (Rust moves old "hover" files to "always" once). */
@@ -421,6 +424,9 @@ export interface KeyInfo {
   usageMonthly: number | null;
   budgetLimit: number | null;
   budgetRemaining: number | null;
+  accountCredits: number | null;
+  accountUsage: number | null;
+  accountRemaining: number | null;
 }
 
 export interface ModelInfo {

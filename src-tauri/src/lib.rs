@@ -359,6 +359,7 @@ async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: 
     }
     formats::set(&settings);
     let idle_pill = settings.idle_pill.clone();
+    let answers_position = settings.answers_position;
     let calendar_moved = prev.calendar != settings.calendar;
     let overlay_moved = prev.overlay_position != settings.overlay_position;
     if prev.dictate_hotkey != settings.dictate_hotkey {
@@ -375,6 +376,7 @@ async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: 
         calendar::changed();
     }
     pill::set_mode(app, idle_pill);
+    pill::set_answers_position(app, answers_position);
     // The new settings travel with the event, so the pill and ink layer don't each ask for them
     // back (a dragged slider saves about four times a second).
     let now = state.settings();
@@ -640,6 +642,9 @@ fn ink_ready(app: AppHandle) {
 #[tauri::command]
 fn overlay_hide(app: AppHandle) {
     pill::set_card(&app, false);
+    if !pill::menu_open() && !hotkey::is_busy() {
+        pipeline::restore_overlay_position(&app);
+    }
 }
 
 /// Where the pill reaches the pointer (`hot`) and where its open menu sits, in CSS pixels of the
@@ -832,7 +837,7 @@ async fn voice_preview(state: S<'_>, platform: Option<String>, model: Option<Str
 async fn ask_text(app: AppHandle, state: S<'_>, question: String) -> Result<String, String> {
     let key = state.key().ok_or("No OpenRouter API key. Add one in Settings › Account.")?;
     let ctx = context::foreground();
-    pipeline::position_overlay(&app, &state.settings(), ctx.hwnd);
+    pipeline::position_overlay_for_assistant(&app, &state.settings(), ctx.hwnd);
     assistant::interrupt();
     let st = state.inner().clone();
     let t0 = std::time::Instant::now();
@@ -1360,6 +1365,7 @@ pub fn run() {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             pill::set_sender(tx.clone());
             pill::set_mode(&handle, settings.idle_pill.clone());
+            pill::set_answers_position(&handle, settings.answers_position);
             pill::start(handle.clone());
             hotkey::start(tx);
             let st = state.clone();
