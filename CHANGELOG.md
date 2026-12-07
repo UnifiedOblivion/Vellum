@@ -2,6 +2,27 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.4.0
+
+Customizable pill and edge widgets, a live assistant step timeline, a calmer editorial interface across Home, History, Styles, and Account, and a fix for false OpenRouter 402 credit errors on long dictations.
+
+### What's new
+
+- **Pill styles (`Settings › Appearance`):** Choose between **Dock** (machined capsule with resting voice reeds), **Compact** (tighter capsule with compact keycaps), and **Minimal** (whisper-thin obsidian bar at rest).
+- **Left & right screen-edge Assistant history:** Set **Assistant history** to **With pill**, **Left edge**, **Right edge**, or **Off**. On a screen edge, moving the pointer to the middle of that edge (with a short dwell so crossing between monitors never triggers it accidentally) slides out recent assistant answers without spawning an extra browser window.
+- **Assistant response placement & live step timeline:** Choose whether live assistant responses appear **With pill**, at the **Top**, or at the **Bottom** of the screen. The live card now shows a structured vertical tool step timeline with a step counter, live progress indicator, auto-folding completed multi-step runs, and hairline source chips.
+- **Collapsible Test dictation on Home:** **Test dictation** now opens automatically during first-run setup (fewer than 3 dictations) and tucks behind a top-bar **Test dictation** button afterward, giving **Recent** a full-width 2×2 prose grid above the fold.
+- **Interactive Activity horizon & hour grid:** Hovering or scrubbing across the **Activity** horizon smoothly glides the date readout and updates the header live for any day; the hour-of-day grid highlights the active weekday row and hour column.
+
+### What changed
+
+- **Calmer editorial diff typography (`History` & `Styles`):** Replaced heavy colored highlight boxes around removed and rewritten words with muted ink + rose strikethroughs and crisp accented underlines. In **History**, the inspector merges view controls and word counts into one header bar, wraps prose in a recessed sheet, collapses the Removed/Rewritten chip ledger behind a single disclosure row, and replaces the dotted timing strip with a 3 px monochrome segmented rail.
+- **Redesigned Account folio & sidebar StatusDock:** **Settings › Account** now shows your spendable balance at the top beside dictation runway, followed by a two-column ledger separating **Account credit** (from `/api/v1/credits`) and **Key spending limit** (from `/api/v1/key`), with automatic refresh when returning to Vellum or retrying a dictation. The sidebar dock unifies status, shortcut caps, balance, runway, and a flush bottom gauge into one card.
+
+### What was fixed
+
+- **False OpenRouter "No credit left" (HTTP 402) errors on long dictations:** Serialized `/audio/transcriptions` calls through a single gate so chunk uploads, tails, back-to-back dictations, and retries never overlap and exhaust OpenRouter's upfront in-flight reservation budget on modest balances. Also distinguished temporary `in_flight_budget_exhausted` holds (retried automatically after a short settle delay) from actual account depletion and per-key spending limits.
+
 ## v0.3.2
 
 ### What was fixed
