@@ -7,11 +7,13 @@
   import { wordDiff } from "../lib/diff";
   import Activity from "../components/Activity.svelte";
   import Keys from "../components/Keys.svelte";
-  import Manuscript, { tally } from "../components/Manuscript.svelte";
+  import { tally } from "../components/Manuscript.svelte";
+  import PageActions from "../components/PageActions.svelte";
   import Signal from "../components/Signal.svelte";
   import Spark from "../components/Spark.svelte";
   import Icon from "../components/Icon.svelte";
   import AppBadge from "../components/AppBadge.svelte";
+  import { toast } from "../lib/toast.svelte";
   import type { IconName } from "../lib/icons";
 
   let {
@@ -27,7 +29,38 @@
   let stats = $state<Stats | null>(null);
   let recent = $state<Entry[]>([]);
   let scratch = $state("");
+  let copiedId = $state<number | null>(null);
+  let copyTimer: number | undefined;
   let unsubs: (() => void)[] = [];
+
+  // Test dictation is helpful during a user's first few dictations; after that it tucks into the
+  // top bar so Recent dictations have room to breathe. Explicit clicks are remembered on this PC.
+  const TRY_KEY = "vellum.homeTry";
+  function readTryPref(): boolean | null {
+    try {
+      const v = localStorage.getItem(TRY_KEY);
+      return v === "1" ? true : v === "0" ? false : null;
+    } catch {
+      return null;
+    }
+  }
+  let tryPref = $state<boolean | null>(readTryPref());
+  const showTry = $derived(tryPref !== null ? tryPref : !stats || stats.totalDictations < 3);
+  function toggleTry() {
+    const next = !showTry;
+    tryPref = next;
+    try {
+      localStorage.setItem(TRY_KEY, next ? "1" : "0");
+    } catch {}
+  }
+  async function copyRecent(ev: MouseEvent, e: Entry) {
+    ev.stopPropagation();
+    await api.copyText(e.text);
+    copiedId = e.id;
+    clearTimeout(copyTimer);
+    copyTimer = window.setTimeout(() => (copiedId = null), 1400);
+    toast("Copied to clipboard");
+  }
 
   // ---------- the composer: the try-it surface shows the voice live while you dictate ----------
   const BARS = 48;
@@ -111,6 +144,7 @@
     gone = true;
     unsubs.forEach((u) => u());
     clearTimeout(doneTimer);
+    clearTimeout(copyTimer);
     cancelAnimationFrame(raf);
   });
 
@@ -183,6 +217,19 @@
   );
 </script>
 
+<PageActions>
+  <button
+    class="btn sm"
+    class:active-try={showTry}
+    type="button"
+    onclick={toggleTry}
+    title={showTry ? "Hide test dictation" : "Open test dictation"}
+    data-tip-desc="Practice dictating into a scratch box to test your microphone and cleanup style."
+  >
+    <Icon name="voice" size={13} />{showTry ? "Hide test pad" : "Test dictation"}
+  </button>
+</PageActions>
+
 <div class="home">
   <header class="hello">
     <p class="date">{today}</p>
@@ -197,52 +244,57 @@
     {/if}
   </header>
 
-  <div class="work">
-    <!-- The composer: one vessel. You write (or dictate) on its page; its instrument bar shows the
-         state, your voice as a ribbon of reeds, and the shortcut. After a dictation lands here the
-         bar keeps what cleanup did to it. -->
-    <section class="composer {phase}" class:focused class:proven={!!proven} aria-labelledby="try-h">
-      <h3 class="composer-title" id="try-h">Test dictation</h3>
-      <textarea
-        class="scratch"
-        bind:value={scratch}
-        spellcheck="false"
-        aria-label="Dictation test area"
-        placeholder="Try dictating a sentence with fillers or a self-correction to see cleanup work."
-        onfocus={() => (focused = true)}
-        onblur={() => (focused = false)}
-        oninput={() => !scratch && (proof = null)}
-      ></textarea>
-      <div class="instrument">
-        <span class="status">
-          <span class="sig" aria-hidden="true">
-            {#if phase === "done" || (proven && phase === "idle")}<Icon name="check" size={14} />{:else if phase === "error"}<Icon name="alert" size={14} />{:else}<Signal
-                state={phase === "live" ? "live" : phase === "writing" ? "writing" : "ready"}
-                size={15}
-              />{/if}
-          </span>
-          <span class="stage-line" aria-live="polite">{stageLine}</span>
-          {#if proven}
-            <span class="proof num">
-              {#if proven.removed}<span class="tally-k t-cut"><Icon name="minus" size={11} /><b>{proven.removed}</b> removed</span>{/if}
-              {#if proven.changed}<span class="tally-k t-chg"><Icon name="swap" size={11} /><b>{proven.changed}</b> rewritten</span>{/if}
-              {#if onentry}<button class="link see" type="button" onclick={() => onentry(proven.id)}>See changes</button>{/if}
+  <div class="work" class:solo={!showTry}>
+    {#if showTry}
+      <!-- The composer: one vessel. You write (or dictate) on its page; its instrument bar shows the
+           state, your voice as a ribbon of reeds, and the shortcut. After a dictation lands here the
+           bar keeps what cleanup did to it. -->
+      <section class="composer {phase}" class:focused class:proven={!!proven} aria-labelledby="try-h">
+        <div class="composer-head">
+          <h3 class="composer-title" id="try-h">Test dictation</h3>
+          <button class="btn xs quiet" type="button" onclick={toggleTry} aria-label="Hide test dictation" title="Hide"><Icon name="x" size={12} /></button>
+        </div>
+        <textarea
+          class="scratch"
+          bind:value={scratch}
+          spellcheck="false"
+          aria-label="Dictation test area"
+          placeholder="Try dictating a sentence with fillers or a self-correction to see cleanup work."
+          onfocus={() => (focused = true)}
+          onblur={() => (focused = false)}
+          oninput={() => !scratch && (proof = null)}
+        ></textarea>
+        <div class="instrument">
+          <span class="status">
+            <span class="sig" aria-hidden="true">
+              {#if phase === "done" || (proven && phase === "idle")}<Icon name="check" size={14} />{:else if phase === "error"}<Icon name="alert" size={14} />{:else}<Signal
+                  state={phase === "live" ? "live" : phase === "writing" ? "writing" : "ready"}
+                  size={15}
+                />{/if}
             </span>
-          {/if}
-        </span>
-        <span class="ribbon" aria-hidden="true">
-          {#each bars as b, i (i)}<i style:transform="scaleY({b})"></i>{/each}
-        </span>
-        {#if !hasKey}<span class="tag warn"><Icon name="key" size={12} />API key required</span>{:else}<span
-            class="stage-keys"
-            title="Dictate"
-            data-tip-desc="Hold in any app and speak. Release to insert cleaned text."
-            data-tip-keys={s.dictateHotkey.keys.join("+")}><Keys keys={s.dictateHotkey.keys} size="sm" tone="dictate" /></span
-          >{/if}
-      </div>
-    </section>
+            <span class="stage-line" aria-live="polite">{stageLine}</span>
+            {#if proven}
+              <span class="proof num">
+                {#if proven.removed}<span class="tally-k t-cut"><Icon name="minus" size={11} /><b>{proven.removed}</b> removed</span>{/if}
+                {#if proven.changed}<span class="tally-k t-chg"><Icon name="swap" size={11} /><b>{proven.changed}</b> rewritten</span>{/if}
+                {#if onentry}<button class="link see" type="button" onclick={() => onentry(proven.id)}>See changes</button>{/if}
+              </span>
+            {/if}
+          </span>
+          <span class="ribbon" aria-hidden="true">
+            {#each bars as b, i (i)}<i style:transform="scaleY({b})"></i>{/each}
+          </span>
+          {#if !hasKey}<span class="tag warn"><Icon name="key" size={12} />API key required</span>{:else}<span
+              class="stage-keys"
+              title="Dictate"
+              data-tip-desc="Hold in any app and speak. Release to insert cleaned text."
+              data-tip-keys={s.dictateHotkey.keys.join("+")}><Keys keys={s.dictateHotkey.keys} size="sm" tone="dictate" /></span
+            >{/if}
+        </div>
+      </section>
+    {/if}
 
-    <section class="folio recent" aria-labelledby="recent-h">
+    <section class="folio recent" class:expanded={!showTry} aria-labelledby="recent-h">
       <div class="folio-head">
         <h3 class="folio-title" id="recent-h">Recent</h3>
         {#if recent.length}
@@ -253,17 +305,48 @@
         <div class="empty-studio none">
           <span class="well-ico lg" aria-hidden="true"><Icon name="history" size={18} /></span>
           <h4>No dictations yet</h4>
-          <p>Recent dictations appear here with cleanup changes highlighted.</p>
+          <p>Recent dictations appear here, ready to copy or open in History.</p>
         </div>
+      {:else if !showTry}
+        <!-- Expanded editorial grid when Test dictation is tucked away: generous, clean prose cards. -->
+        <ol class="grid-list">
+          {#each recent.slice(0, 4) as e, i (e.id)}
+            <li class="rcard rise" class:failed={e.status === "failed"} style:--i={i}>
+              <button class="entry" type="button" onclick={() => (onentry ? onentry(e.id) : onnavigate("history"))}>
+                <span class="meta">
+                  {#if e.mode !== "dictate"}<span class="mode"><Icon name={modeIcon[e.mode] ?? "info"} size={12} />{modeLabel[e.mode] ?? e.mode}</span>{/if}
+                  {#if e.app}<AppBadge app={e.app} process={e.process} />{/if}
+                  <span>{relTime(e.createdAt)}</span>
+                  {#if e.style && e.mode === "dictate" && e.status === "ok"}<span class="rstyle">{e.style}</span>{/if}
+                  {#if e.status === "failed"}<span class="fail-k"><Icon name="alert" size={12} />Not transcribed</span>{:else if e.totalMs}<span class="num dur">{secs(e.totalMs)}</span>{/if}
+                </span>
+                {#if e.status === "failed"}
+                  <span class="fail">{e.error}{#if e.audioPath && e.mode !== "ask" && e.mode !== "command"}{" "}<span class="link">Retry in History</span>{/if}</span>
+                {:else}
+                  <p class="rcard-text">{e.text}</p>
+                {/if}
+              </button>
+              {#if e.status === "ok"}
+                <button
+                  class="rcopy"
+                  class:ok={copiedId === e.id}
+                  type="button"
+                  title={copiedId === e.id ? "Copied" : "Copy text"}
+                  aria-label="Copy dictation"
+                  onclick={(ev) => copyRecent(ev, e)}
+                >
+                  <Icon name={copiedId === e.id ? "check" : "copy"} size={13} />
+                </button>
+              {/if}
+            </li>
+          {/each}
+        </ol>
       {:else}
-        <!-- The feed takes the row's height rather than setting it: as many dictations as fit,
-             the last fading out under "All history". -->
+        <!-- Compact side feed when Test dictation is open beside it. -->
         <div class="feed" class:more={listH > feedH + 1} bind:clientHeight={feedH}>
           <ol class="list" bind:offsetHeight={listH}>
             {#each recent as e, i (e.id)}
               <li class="rise" class:failed={e.status === "failed"} style:--i={i}>
-                <!-- The whole row opens the entry in History, where it can be copied, retried or
-                     looked into. -->
                 <button class="entry" type="button" onclick={() => (onentry ? onentry(e.id) : onnavigate("history"))}>
                   <span class="meta">
                     {#if e.mode !== "dictate"}<span class="mode"><Icon name={modeIcon[e.mode] ?? "info"} size={12} />{modeLabel[e.mode] ?? e.mode}</span>{/if}
@@ -274,7 +357,7 @@
                   {#if e.status === "failed"}
                     <span class="fail">{e.error}{#if e.audioPath && e.mode !== "ask" && e.mode !== "command"}{" "}<span class="link">Retry in History</span>{/if}</span>
                   {:else}
-                    <Manuscript raw={e.raw} text={e.text} marks={e.mode === "dictate"} />
+                    <p class="rcard-text compact">{e.text}</p>
                   {/if}
                 </button>
               </li>
@@ -285,36 +368,42 @@
     </section>
   </div>
 
-  <!-- One telemetry strip: four figures between hairlines, each with its last fortnight in dots. -->
+  <!-- One telemetry strip: four balanced cells between hairlines, each with its last fortnight in dots. -->
   <dl class="telemetry folio" data-tip-side="bottom">
     <div class="cell" title="Words this week" data-tip-desc="Total words dictated over the last 7 days. The dots are the last 14 days.">
       <dt>Words this week</dt>
       <dd class="num">{stats?.wordsWeek ? fmt(shown.week) : "0"}</dd>
-      {#if stats && stats.streakDays > 1}<span class="sub num"><Icon name="check" size={11} />{stats.streakDays} days in a row</span>{/if}
+      <span class="sub num">
+        {#if stats && stats.streakDays > 1}<Icon name="check" size={11} />{stats.streakDays}-day streak{:else}Last 7 days{/if}
+      </span>
       <Spark values={sparks.words} />
     </div>
     <div class="cell" title="Words per minute" data-tip-desc="Average speaking pace across all dictations. The dots are each of the last 14 days.">
-      <dt>Words per minute</dt>
-      <dd class="num">{stats?.avgWpm ? fmt(shown.wpm) : "0"}</dd>
+      <dt>Speaking pace</dt>
+      <dd class="num">{stats?.avgWpm ? fmt(shown.wpm) : "0"}<span class="unit">&nbsp;wpm</span></dd>
+      <span class="sub">Average speed</span>
       <Spark values={sparks.pace} floor={0.8} />
     </div>
     <div class="cell" title="Minutes saved" data-tip-desc="Estimated time saved compared to typing at 40 words per minute. The dots are each of the last 14 days.">
-      <dt>Minutes saved</dt>
-      <dd class="num">{stats && stats.minutesSaved >= 1 ? fmt(shown.saved) : "0"}</dd>
+      <dt>Time saved</dt>
+      <dd class="num">{stats && stats.minutesSaved >= 1 ? fmt(shown.saved) : "0"}<span class="unit">&nbsp;min</span></dd>
+      <span class="sub">vs 40 wpm typing</span>
       <Spark values={sparks.saved} />
     </div>
     {#if creditAlert && credit.remaining != null}
       <div class="cell credit {credit.level}">
         <dt><Icon name="wallet" size={12} />Credit left</dt>
         <dd class="num">
-          <button class="stretch" onclick={() => onnavigate("account")} title="Credit left" data-tip-desc="Remaining OpenRouter credit for this key. Click to open Account.">{dollars(credit.remaining)}</button>
+          <button class="stretch" onclick={() => onnavigate("account")} title="Credit left" data-tip-desc="Remaining OpenRouter credit. Click to open Account.">{dollars(credit.remaining)}</button>
         </dd>
+        <span class="sub">Open Account</span>
       </div>
     {:else}
       <div class="cell" title="Insert time" data-tip-desc="Median time from releasing the shortcut to text appearing in your app. The dots are each of the last 14 days.">
         <dt>Insert time</dt>
         <!-- The figure, then its unit a step smaller and quieter: "0.61 s" still reads as one value. -->
         <dd class="num">{#if stats?.medianLatencyMs}{secs(stats.medianLatencyMs).slice(0, -2)}<span class="unit">&nbsp;s</span>{:else}—{/if}</dd>
+        <span class="sub">After release</span>
         <Spark values={sparks.wait} floor={0.6} />
       </div>
     {/if}
@@ -365,17 +454,26 @@
     margin: 0 2px;
   }
 
-  /* ---------- the working row: the box, and what you last said ---------- */
+  /* ---------- the working row: optional composer + spacious recent dictations ---------- */
   .work {
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
     gap: 14px;
     height: 232px;
     margin-top: 16px;
   }
+  .work.solo {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+  .active-try {
+    background: rgb(255 255 255 / 0.09);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
   @media (max-height: 700px) {
-    .work {
+    .work:not(.solo) {
       height: 196px;
     }
   }
@@ -387,7 +485,7 @@
     .composer {
       height: 196px;
     }
-    .recent {
+    .recent:not(.expanded) {
       height: 232px;
     }
   }
@@ -427,10 +525,15 @@
   .composer.error {
     border-color: rgb(var(--danger-rgb) / 0.45);
   }
-  .composer-title {
+  .composer-head {
     flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 10px 0 18px;
+  }
+  .composer-title {
     margin: 0;
-    padding: 14px 18px 0;
     font: 550 var(--t-xs) / 1.2 var(--face-ui);
     color: var(--text-3);
   }
@@ -642,6 +745,99 @@
     font: 600 14px / 1.3 var(--face-ui);
     color: var(--text);
   }
+  .grid-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @container home (max-width: 720px) {
+    .grid-list {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .rcard {
+    position: relative;
+    min-width: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .rcard:nth-child(-n + 2) {
+    border-top: 0;
+  }
+  .rcard:nth-child(even) {
+    border-left: 1px solid var(--border-subtle);
+  }
+  @container home (max-width: 720px) {
+    .rcard:nth-child(2) {
+      border-top: 1px solid var(--border-subtle);
+    }
+    .rcard:nth-child(even) {
+      border-left: 0;
+    }
+  }
+  .rcard .entry {
+    padding: 10px 38px 11px 14px;
+    height: 100%;
+  }
+  .rcard-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    margin: 0;
+    font: 400 14.25px / 1.5 var(--face-book);
+    font-optical-sizing: auto;
+    color: #e8e8ec;
+    text-wrap: pretty;
+  }
+  .rcard-text.compact {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .rcard:hover .rcard-text {
+    color: var(--text);
+  }
+  .rstyle {
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rcopy {
+    appearance: none;
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    opacity: 0;
+    cursor: pointer;
+    transition:
+      opacity var(--dur-fast) var(--ease-std),
+      background var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .rcard:hover .rcopy,
+  .rcard:focus-within .rcopy,
+  .rcopy.ok {
+    opacity: 1;
+  }
+  .rcopy:hover {
+    background: var(--bg-raised);
+    border-color: var(--border-control);
+    color: var(--text);
+  }
+  .rcopy.ok {
+    color: var(--text);
+  }
   .list {
     list-style: none;
     margin: 0;
@@ -745,9 +941,16 @@
     align-items: flex-start;
     gap: 5px;
     min-width: 0;
-    min-height: 82px;
-    padding: 13px 16px 13px;
+    min-height: 88px;
+    padding: 14px 16px 14px;
     transition: background var(--dur-fast) var(--ease-std);
+  }
+  .cell:hover {
+    background: rgb(255 255 255 / 0.022);
+  }
+  .cell:hover :global(.spark) {
+    --dot: rgb(255 255 255 / 0.44);
+    --tip: rgb(255 255 255 / 0.85);
   }
   .cell + .cell {
     border-left: 1px solid var(--border-subtle);
@@ -757,26 +960,26 @@
     align-items: center;
     gap: 6px;
     color: var(--text-3);
-    font: 500 var(--t-xs) / 1.2 var(--face-ui);
+    font: 500 11.5px / 1.2 var(--face-ui);
   }
   .cell dd {
     margin: 0;
     font: 650 var(--t-fig) / 1.05 var(--face-ui);
-    letter-spacing: -0.03em;
+    letter-spacing: -0.032em;
     color: var(--text);
   }
   .cell dd .unit {
-    font-size: 15px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 550;
     letter-spacing: -0.01em;
-    color: var(--text-2);
+    color: var(--text-3);
   }
   .sub {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--text-2);
-    font: 500 11.5px / 1.2 var(--face-ui);
+    color: var(--text-3);
+    font: 500 11px / 1.2 var(--face-ui);
   }
   /* The fortnight stands in the cell's lower right corner, clear of the label. */
   .cell :global(.spark) {

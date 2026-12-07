@@ -289,14 +289,6 @@
     }
     return t;
   });
-  const keyLimitLine = $derived.by(() => {
-    if (credit.keyRemaining == null) return "";
-    let t = dollars(credit.keyRemaining);
-    if (credit.keyCap) t += ` of ${dollars(credit.keyCap)}`;
-    const r = credit.info?.limitReset;
-    if (r && resets[r]) t += ` (${resets[r]})`;
-    return t;
-  });
   const keyCappedOut = $derived(credit.level === "out" && credit.cappedBy === "key" && (credit.accountRemaining ?? 0) >= 0.005);
   const modelName = $derived(models.find((m) => m.id === s.sttModel)?.name.replace(/^[^:]+:\s*/, "") ?? "your speech model");
   /** The listening pill's voice, still: sixteen columns of dots, each this many rows above and
@@ -427,33 +419,76 @@
             {#if masked}
               <div class="bal">
                 {#if credit.info && credit.remaining != null}
-                  <div class="bal-top">
-                    <span class="amount num">{dollars(credit.remaining)}</span>
-                    <span class="of num">{ofLine}</span>
+                  <div class="bal-hero">
+                    <div class="bal-primary">
+                      <div class="bal-top">
+                        <span class="amount num">{dollars(credit.remaining)}</span>
+                        <span class="of num">{ofLine}</span>
+                      </div>
+                      <span class="bal-sub">
+                        {#if credit.cappedBy === "key" && credit.accountRemaining != null}
+                          Spendable now (capped by API key limit)
+                        {:else if credit.cappedBy === "account"}
+                          Available OpenRouter credit
+                        {:else}
+                          Available to spend
+                        {/if}
+                      </span>
+                    </div>
+                    {#if credit.minutes != null && credit.level !== "out"}
+                      <div class="bal-runway-stat">
+                        <span class="br-val num">{runway(credit.minutes)}</span>
+                        <span class="br-at">at {modelName}'s rate</span>
+                      </div>
+                    {/if}
                   </div>
                   {#if share != null}
                     <div class="meter" role="meter" aria-label="Credit left" aria-valuemin={0} aria-valuemax={credit.cap ?? credit.info.accountCredits ?? 0} aria-valuenow={credit.remaining}>
                       <i style:transform="scaleX({share})"></i>
                     </div>
                   {/if}
-                  {#if credit.accountRemaining != null && credit.keyRemaining != null}
-                    <div class="bal-split num">
-                      <span>Account credit <strong>{dollars(credit.accountRemaining)}</strong></span>
-                      <span class="sep" aria-hidden="true">·</span>
-                      <span>Key limit <strong>{keyLimitLine}</strong></span>
+                  {#if credit.accountRemaining != null || credit.keyRemaining != null}
+                    <dl class="bal-grid num">
+                      <div class="bal-cell">
+                        <dt>Account credit</dt>
+                        <dd>
+                          {#if credit.accountRemaining != null}
+                            <strong>{dollars(credit.accountRemaining)}</strong>
+                            {#if credit.info.accountCredits != null && credit.info.accountUsage != null}
+                              <span class="bc-sub">{dollars(credit.info.accountUsage)} used of {dollars(credit.info.accountCredits)}</span>
+                            {/if}
+                          {:else}
+                            <span class="bc-muted">Managed on OpenRouter</span>
+                          {/if}
+                        </dd>
+                        <button class="link bc-act" type="button" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button>
+                      </div>
+                      <div class="bal-cell">
+                        <dt>Key spending limit</dt>
+                        <dd>
+                          {#if credit.keyRemaining != null}
+                            <strong>{dollars(credit.keyRemaining)}</strong>
+                            <span class="bc-sub">{#if credit.keyCap}of {dollars(credit.keyCap)}{/if}{#if credit.info.limitReset && resets[credit.info.limitReset]} · {resets[credit.info.limitReset]}{/if}</span>
+                          {:else}
+                            <strong>No cap</strong>
+                            <span class="bc-sub">Uses full account balance</span>
+                          {/if}
+                        </dd>
+                        <button class="link bc-act" type="button" onclick={() => openCredits("https://openrouter.ai/settings/keys")}>Manage key</button>
+                      </div>
+                    </dl>
+                  {/if}
+                  {#if keyCappedOut || credit.level === "out" || credit.level === "low"}
+                    <div class="runway">
+                      {#if keyCappedOut}
+                        <Icon name="alert" size={14} /><span>API key spending limit reached. Dictation will fail until you raise the limit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/keys")}>Raise key limit</button></span>
+                      {:else if credit.level === "out"}
+                        <Icon name="alert" size={14} /><span>No OpenRouter credit left. Dictation will fail until you add credit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                      {:else if credit.level === "low"}
+                        <Icon name="alert" size={14} /><span>Less than $1.00 left. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
+                      {/if}
                     </div>
                   {/if}
-                  <div class="runway">
-                    {#if keyCappedOut}
-                      <Icon name="alert" size={14} /><span>API key spending limit reached. Dictation will fail until you raise the limit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/keys")}>Raise key limit</button></span>
-                    {:else if credit.level === "out"}
-                      <Icon name="alert" size={14} /><span>No OpenRouter credit left. Dictation will fail until you add credit. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
-                    {:else if credit.minutes != null}
-                      <Icon name="voice" size={14} /><span>{runway(credit.minutes)} of dictation<small class="at">at {modelName}'s rate</small>{#if credit.level === "low"} <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button>{/if}</span>
-                    {:else if credit.level === "low"}
-                      <Icon name="alert" size={14} /><span>Less than $1.00 left. <button class="link" onclick={() => openCredits("https://openrouter.ai/settings/credits")}>Add credit</button></span>
-                    {/if}
-                  </div>
                 {:else if credit.info}
                   <div class="bal-top">
                     <span class="amount sm">No spending cap</span>
@@ -467,10 +502,17 @@
                 {:else}
                   <div class="runway"><Loader /><span>Checking credit balance…</span></div>
                 {/if}
-                <button class="refresh" class:spin={credit.loading} onclick={() => credit.refresh(true)} disabled={credit.loading} title="Refresh balance from OpenRouter">
-                  <Icon name="refresh" size={13} />
-                  <span>{credit.loading ? "Checking…" : credit.at ? `Updated ${relTime(new Date(credit.at).toISOString())}` : "Check now"}</span>
-                </button>
+                <div class="bal-foot num">
+                  <button class="refresh" class:spin={credit.loading} onclick={() => credit.refresh(true)} disabled={credit.loading} title="Refresh balance from OpenRouter">
+                    <Icon name="refresh" size={13} />
+                    <span>{credit.loading ? "Checking…" : credit.at ? `Updated ${relTime(new Date(credit.at).toISOString())}` : "Check now"}</span>
+                  </button>
+                  {#if credit.info && (credit.info.usageDaily != null || credit.info.usageMonthly != null)}
+                    <span class="bal-spend">
+                      {dollars(credit.info.usageDaily ?? 0)} today · {dollars(credit.info.usageMonthly ?? 0)} this month
+                    </span>
+                  {/if}
+                </div>
               </div>
             {/if}
           </div>
@@ -717,7 +759,7 @@
             </div>
           </div>
         {:else if active === "appearance"}
-          <h3 class="group-title">The pill</h3>
+          <h3 class="group-title">Pill &amp; widgets</h3>
           <div class="rows">
             <div class="row">
               <div>
@@ -751,9 +793,73 @@
               </div>
             {/if}
             <div class="row">
+              <div>
+                <div class="row-label">Pill style</div>
+                <div class="row-help">
+                  {#if s.pillStyle === "minimal"}A whisper-thin hairline bar at rest that unfolds when approached or dictating.
+                  {:else if s.pillStyle === "compact"}A tighter capsule with compact keycaps and a smaller recording footprint.
+                  {:else}Full machined capsule with resting voice reeds and shortcut label on hover.{/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Pill style"
+                  bind:value={s.pillStyle}
+                  onchange={save}
+                  options={[
+                    { value: "dock", label: "Dock" },
+                    { value: "compact", label: "Compact" },
+                    { value: "minimal", label: "Minimal" },
+                  ]}
+                />
+              </div>
+            </div>
+            <div class="row">
               <div><div class="row-label">Overlay position</div></div>
               <div class="row-control">
                 <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom" }, { value: "topCenter", label: "Top" }]} />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Assistant history</div>
+                <div class="row-help">
+                  {#if s.answersPosition === "leftEdge"}Move the pointer to the middle of the left screen edge to slide out recent assistant answers.
+                  {:else if s.answersPosition === "rightEdge"}Move the pointer to the middle of the right screen edge to slide out recent assistant answers.
+                  {:else if s.answersPosition === "hidden"}Hidden from the desktop overlay. Past answers stay saved in History.
+                  {:else}Appears as an Answers button beside the pill when you hover over it.{/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Assistant history"
+                  bind:value={s.answersPosition}
+                  onchange={save}
+                  options={[
+                    { value: "withPill", label: "With pill" },
+                    { value: "leftEdge", label: "Left edge" },
+                    { value: "rightEdge", label: "Right edge" },
+                    { value: "hidden", label: "Off" },
+                  ]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Assistant responses</div>
+                <div class="row-help">Where live assistant answers, tool steps, and reminders appear on screen.</div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Assistant responses"
+                  bind:value={s.assistantPosition}
+                  onchange={save}
+                  options={[
+                    { value: "withPill", label: "With pill" },
+                    { value: "topCenter", label: "Top" },
+                    { value: "bottomCenter", label: "Bottom" },
+                  ]}
+                />
               </div>
             </div>
             <div class="row stack colour">
@@ -763,7 +869,7 @@
                   <div class="row-help">Highlights live activity: listening, cleanup, assistant work, and the Vellum mark.</div>
                 </div>
                 <!-- The pick seen where it lives: a small copy of the listening pill. -->
-                <span class="pill-preview" aria-hidden="true">
+                <span class="pill-preview" class:compact={s.pillStyle !== "dock"} aria-hidden="true">
                   <span class="pp-lead"><ActionGlyph action="dictate" size={13} /></span>
                   <span class="pp-voice" style:clip-path={VOICE}></span>
                   <span class="pp-word">Listening</span>
@@ -1385,24 +1491,105 @@
   .out .amount {
     color: var(--danger);
   }
+  .bal-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .bal-primary {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .bal-sub {
+    color: var(--text-3);
+    font: 450 var(--t-xs) / 1.2 var(--face-ui);
+  }
+  .bal-runway-stat {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    text-align: right;
+  }
+  .br-val {
+    color: var(--text);
+    font: 600 var(--t-sm) / 1.15 var(--face-ui);
+  }
+  .br-at {
+    color: var(--text-3);
+    font: 450 11px / 1.2 var(--face-ui);
+  }
   .of {
     color: var(--text-3);
     font-size: var(--t-sm);
   }
-  .bal-split {
+  .bal-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin: 4px -18px 0;
+    border-top: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .bal-cell {
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 6px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 13px 18px;
+  }
+  .bal-cell + .bal-cell {
+    border-left: 1px solid var(--border-subtle);
+  }
+  .bal-cell dt {
     color: var(--text-3);
+    font: 500 11.5px / 1.2 var(--face-ui);
+  }
+  .bal-cell dd {
+    margin: 0;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .bal-cell strong {
+    color: var(--text);
+    font: 620 17px / 1.15 var(--face-ui);
+    letter-spacing: -0.02em;
+  }
+  .bc-sub {
+    color: var(--text-3);
+    font: 450 var(--t-xs) / 1.2 var(--face-ui);
+  }
+  .bc-muted {
+    color: var(--text-2);
+    font: 500 var(--t-sm) / 1.2 var(--face-ui);
+  }
+  .bc-act {
+    margin-top: 2px;
     font-size: var(--t-xs);
   }
-  .bal-split strong {
-    color: var(--text-2);
-    font-weight: 560;
+  .bal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
   }
-  .bal-split .sep {
-    opacity: 0.5;
+  .bal-spend {
+    color: var(--text-3);
+    font: 450 var(--t-xs) / 1.2 var(--face-ui);
+  }
+  @container (max-width: 480px) {
+    .bal-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .bal-cell + .bal-cell {
+      border-left: 0;
+      border-top: 1px solid var(--border-subtle);
+    }
   }
   /* The runway: a 4px pearl bar; amber when low, rose when out. Credit isn't live, so it never
      takes the main colour. */
@@ -1444,12 +1631,6 @@
     color: var(--text);
     margin-top: 2px;
     flex: none;
-  }
-  .runway .at {
-    display: block;
-    margin-top: 1px;
-    color: var(--text-3);
-    font-size: var(--t-xs);
   }
   .low .runway :global(.icon) {
     color: var(--warn);
@@ -1517,6 +1698,15 @@
       0 0 0 4px rgb(var(--live-rgb) / 0.12),
       inset 0 1px 0 rgb(255 255 255 / 0.08);
     transition: box-shadow 180ms var(--ease-std);
+  }
+  .pill-preview.compact {
+    height: 30px;
+    padding: 0 10px 0 4px;
+    gap: 6px;
+  }
+  .pill-preview.compact .pp-lead {
+    width: 21px;
+    height: 21px;
   }
   /* A new swatch recolours the whole copy together, over the same 180ms: the ring, the lead disc
      and the dots. */

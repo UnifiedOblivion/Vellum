@@ -136,15 +136,23 @@
   $effect(() => {
     if (ready) enter = true;
   });
+  let scrubbed = $state<{ day: Day; avg: number; isToday: boolean } | null>(null);
+  const headWords = $derived(scrubbed ? scrubbed.day.words : shown);
+  const headLabel = $derived(scrubbed ? (scrubbed.isToday ? "words today" : `words on ${dayName(scrubbed.day.date)}`) : "words today");
+  const headNote = $derived(
+    scrubbed
+      ? `7-day average: ${fmt(scrubbed.avg)} words/day${usual > 0 ? ` · usual day ${fmt(usual)}` : ""}`
+      : note,
+  );
 </script>
 
 <section class="land" aria-labelledby="activity-h" aria-describedby="activity-sum">
   <header class="land-head">
     <h3 class="sr" id="activity-h">Activity</h3>
-    <span class="fig num">{fmt(shown)}</span>
+    <span class="fig num">{fmt(headWords)}</span>
     <span class="what">
-      <b>words today</b>
-      <span class="note">{note}</span>
+      <b>{headLabel}</b>
+      <span class="note">{headNote}</span>
     </span>
     <span class="end">
       <span class="span num">{spanLabel}</span>
@@ -161,7 +169,7 @@
   <p class="sr" id="activity-sum">{summary}</p>
 
   {#if view === "days"}
-    <Horizon {days} {avg} {ready} {hasAny} {enter} />
+    <Horizon {days} {avg} {ready} {hasAny} {enter} onhover={(h) => (scrubbed = h)} />
   {:else}
     <div class="when">
       <HourGrid cells={stats?.dayHours ?? []} {ready} {enter} />

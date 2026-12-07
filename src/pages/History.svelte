@@ -62,6 +62,7 @@
   /** The change a ledger chip points at; pinned survives the pointer leaving. */
   let focus = $state<number | null>(null);
   let pinned = $state<number | null>(null);
+  let ledgerOpen = $state(false);
   let rowChanges = $state(readRows());
   /** Rows being retried. A set, not one id: a second Retry started while the first is still
    *  running used to lose its "Transcribing…" state (and its disabled button) when the first ended. */
@@ -699,13 +700,12 @@
                       { value: "heard", label: "Original" },
                     ]}
                   />
+                  <span class="inout num" title="Words spoken compared to final written text">
+                    <b>{wordsIn(e.raw)}</b><Icon name="arrowRight" size={11} /><b>{wordsIn(e.text)}</b><span class="inout-u">words</span>
+                    {#if l.kept != null}<span class="kept" title="Percentage of spoken words kept unchanged">{l.kept}% kept</span>{/if}
+                  </span>
                 </div>
-                <!-- How much cleanup shortened it, in words: what was said, what was written. -->
-                <p class="inout num">
-                  <span><b>{wordsIn(e.raw)}</b> words said</span><Icon name="arrowRight" size={12} /><span><b>{wordsIn(e.text)}</b> written</span>
-                  {#if l.kept != null}<span class="kept" title="Percentage of spoken words kept unchanged in the final text">{l.kept}% unchanged</span>{/if}
-                </p>
-                <div class="text">
+                <div class="sheet">
                   {#if view === "heard"}
                     <p class="ms heard selectable">{e.raw}</p>
                   {:else}
@@ -713,44 +713,65 @@
                   {/if}
                 </div>
 
-                <section class="ledger" aria-label="Cleanup changes">
-                  {#if l.removed.length}
-                    <div class="lg">
-                      <span class="lg-k cut"><Icon name="minus" size={12} />Removed</span>
-                      <span class="lg-v">
-                        {#each l.removed as r (r.i)}
-                          <button class="mark cut" class:on={pinned === r.i} onpointerenter={() => point(r.i)} onpointerleave={() => point(null)} onfocus={() => point(r.i)} onblur={() => point(null)} onclick={() => pin(r.i)}>{r.words}</button>
-                        {/each}
+                {#if l.total > 0}
+                  <section class="ledger-box" aria-label="Cleanup changes">
+                    <button
+                      class="ledger-toggle"
+                      type="button"
+                      aria-expanded={ledgerOpen}
+                      onclick={() => (ledgerOpen = !ledgerOpen)}
+                    >
+                      <span class="lt-title num">{l.total} {l.total === 1 ? "edit" : "edits"}</span>
+                      <span class="lt-counts num">
+                        {#if l.removed.length}<span class="lt-c cut">{removedWords(l)} removed</span>{/if}
+                        {#if l.changed.length}<span class="lt-c chg">{l.changed.length} rewritten</span>{/if}
+                        {#if l.added.length}<span class="lt-c add">{l.added.length} added</span>{/if}
+                        {#if l.breaks}<span class="lt-c">{l.breaks} {l.breaks === 1 ? "line break" : "line breaks"}</span>{/if}
                       </span>
-                    </div>
-                  {/if}
-                  {#if l.changed.length}
-                    <div class="lg">
-                      <span class="lg-k chg"><Icon name="swap" size={12} />Rewritten</span>
-                      <span class="lg-v">
-                        {#each l.changed as c (c.i)}
-                          <button class="mark chg" class:on={pinned === c.i} onpointerenter={() => point(c.i)} onpointerleave={() => point(null)} onfocus={() => point(c.i)} onblur={() => point(null)} onclick={() => pin(c.i)}><s>{c.from}</s><Icon name="arrowRight" size={11} /><span>{c.to}</span></button>
-                        {/each}
-                      </span>
-                    </div>
-                  {/if}
-                  {#if l.added.length || l.breaks}
-                    <div class="lg">
-                      <span class="lg-k add"><Icon name="plus" size={12} />Added</span>
-                      <span class="lg-v">
-                        {#each l.added as a (a.i)}
-                          <button class="mark add" class:on={pinned === a.i} onpointerenter={() => point(a.i)} onpointerleave={() => point(null)} onfocus={() => point(a.i)} onblur={() => point(null)} onclick={() => pin(a.i)}>{a.text}</button>
-                        {/each}
-                        {#if l.breaks}<span class="mark static"><Icon name="returnKey" size={11} />{l.breaks} {l.breaks === 1 ? "new line" : "new lines"}</span>{/if}
-                      </span>
-                    </div>
-                  {/if}
-                </section>
+                      <span class="lt-chev" class:open={ledgerOpen} aria-hidden="true"><Icon name="chevron" size={13} /></span>
+                    </button>
+                    {#if ledgerOpen}
+                      <div class="ledger">
+                        {#if l.changed.length}
+                          <div class="lg">
+                            <span class="lg-k chg">Rewritten</span>
+                            <span class="lg-v">
+                              {#each l.changed as c (c.i)}
+                                <button class="mark chg" class:on={pinned === c.i} onpointerenter={() => point(c.i)} onpointerleave={() => point(null)} onfocus={() => point(c.i)} onblur={() => point(null)} onclick={() => pin(c.i)}><s>{c.from}</s><Icon name="arrowRight" size={10} /><span>{c.to}</span></button>
+                              {/each}
+                            </span>
+                          </div>
+                        {/if}
+                        {#if l.removed.length}
+                          <div class="lg">
+                            <span class="lg-k cut">Removed</span>
+                            <span class="lg-v">
+                              {#each l.removed as r (r.i)}
+                                <button class="mark cut" class:on={pinned === r.i} onpointerenter={() => point(r.i)} onpointerleave={() => point(null)} onfocus={() => point(r.i)} onblur={() => point(null)} onclick={() => pin(r.i)}>{r.words}</button>
+                              {/each}
+                            </span>
+                          </div>
+                        {/if}
+                        {#if l.added.length || l.breaks}
+                          <div class="lg">
+                            <span class="lg-k add">Added</span>
+                            <span class="lg-v">
+                              {#each l.added as a (a.i)}
+                                <button class="mark add" class:on={pinned === a.i} onpointerenter={() => point(a.i)} onpointerleave={() => point(null)} onfocus={() => point(a.i)} onblur={() => point(null)} onclick={() => pin(a.i)}>{a.text}</button>
+                              {/each}
+                              {#if l.breaks}<span class="mark static"><Icon name="returnKey" size={11} />{l.breaks} {l.breaks === 1 ? "new line" : "new lines"}</span>{/if}
+                            </span>
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </section>
+                {/if}
               {:else if e.mode === "dictate"}
-                <div class="text"><p class="ms selectable">{e.text}</p></div>
+                <div class="sheet"><p class="ms selectable">{e.text}</p></div>
                 <p class="note">{e.raw && e.raw !== e.text ? "This entry is too long for a word-by-word comparison." : "No changes were made during cleanup."}</p>
               {:else}
-                <div class="text qa">
+                <div class="sheet qa">
                   <p class="qa-k">{e.mode === "ask" ? "You asked" : "You said"}</p>
                   <p class="ms heard selectable">{e.raw}</p>
                   <p class="qa-k">{e.mode === "ask" ? "Answer" : "Result"}</p>
@@ -1015,7 +1036,7 @@
   }
   .e {
     position: relative;
-    padding: 10px 14px 11px;
+    padding: 12px 15px 13px;
     border-bottom: 1px solid var(--border-subtle);
     transition: background var(--dur-fast) var(--ease-std);
   }
@@ -1127,6 +1148,14 @@
     padding-left: 10px;
     white-space: nowrap;
   }
+  .e-end .tally-k {
+    opacity: 0.62;
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .e:hover .e-end .tally-k,
+  .e.on .e-end .tally-k {
+    opacity: 1;
+  }
   .facts {
     color: var(--text-3);
   }
@@ -1227,7 +1256,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 14px 16px 16px;
+    padding: 16px 18px 18px;
     animation: insp-in 160ms var(--ease-out) backwards;
   }
   @keyframes insp-in {
@@ -1239,33 +1268,44 @@
   .insp-bar {
     display: flex;
     align-items: center;
-    gap: var(--s-3);
+    flex-wrap: wrap;
+    gap: 8px var(--s-3);
   }
   .inout {
-    display: flex;
+    margin-left: auto;
+    display: inline-flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 12px 0 0;
+    gap: 5px;
     color: var(--text-3);
-    font: 450 var(--t-xs) / 1.3 var(--face-ui);
+    font: 500 var(--t-xs) / 1 var(--face-ui);
   }
   .inout b {
     color: var(--text);
     font-weight: 600;
   }
+  .inout-u {
+    margin-left: 1px;
+  }
   .inout :global(.icon) {
     color: var(--text-4);
   }
   .kept {
-    margin-left: auto;
+    margin-left: 4px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border-subtle);
+    color: var(--text-3);
   }
-  .text {
-    margin-top: 12px;
+  .sheet {
+    margin-top: 14px;
+    padding: 18px 20px;
+    border-radius: var(--r-md);
+    background: rgb(255 255 255 / 0.02);
+    border: 1px solid var(--border-subtle);
   }
-  .text :global(.ms) {
+  .sheet :global(.ms) {
     font-size: 16px;
-    max-width: 68ch;
+    line-height: 1.78;
+    max-width: 66ch;
   }
   .heard {
     color: var(--text-2);
@@ -1276,15 +1316,18 @@
     margin-top: 0;
   }
   .qa .ms {
-    margin: 0 0 10px;
+    margin: 0 0 12px;
+  }
+  .qa .ms:last-child {
+    margin-bottom: 0;
   }
   .qa-k {
-    margin: 0 0 3px;
+    margin: 0 0 4px;
     font: 550 var(--t-xs) / 1 var(--face-ui);
     color: var(--text-3);
   }
   .note {
-    margin: 8px 0 0;
+    margin: 10px 0 0;
     font-size: var(--t-xs);
     color: var(--text-3);
   }
@@ -1301,41 +1344,95 @@
     line-height: 1.55;
   }
 
-  /* the ledger: every change, by kind, each pointing at its place in the text */
+  /* collapsible edit breakdown: serene at rest, razor-clean on demand */
+  .ledger-box {
+    margin-top: 12px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border-subtle);
+    background: rgb(255 255 255 / 0.014);
+    overflow: hidden;
+  }
+  .ledger-toggle {
+    appearance: none;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 36px;
+    padding: 0 12px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font: 500 var(--t-xs) / 1 var(--face-ui);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .ledger-toggle:hover {
+    background: rgb(255 255 255 / 0.03);
+    color: var(--text);
+  }
+  .lt-title {
+    color: var(--text);
+    font-weight: 560;
+  }
+  .lt-counts {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-3);
+  }
+  .lt-c::before {
+    content: "·" / "";
+    margin-right: 8px;
+    color: var(--text-4);
+  }
+  .lt-c:first-child::before {
+    content: none;
+  }
+  .lt-c.cut {
+    color: rgb(var(--danger-rgb) / 0.82);
+  }
+  .lt-c.chg {
+    color: rgb(var(--live-2-rgb) / 0.9);
+  }
+  .lt-chev {
+    margin-left: auto;
+    display: inline-grid;
+    place-items: center;
+    color: var(--text-3);
+    transition: transform var(--dur-std) var(--ease-snap);
+  }
+  .lt-chev.open {
+    transform: rotate(90deg);
+  }
   .ledger {
     display: grid;
-    gap: 8px;
-    margin-top: 14px;
+    gap: 10px;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border-subtle);
   }
   .ledger .lg {
     display: grid;
-    grid-template-columns: 88px 1fr;
+    grid-template-columns: 74px 1fr;
     gap: 10px;
     align-items: start;
   }
   .lg-k {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
     height: 24px;
-    font: 550 var(--t-xs) / 1 var(--face-ui);
-    color: var(--text-2);
-  }
-  .lg-k.cut :global(.icon) {
-    color: var(--danger);
-  }
-  .lg-k.chg :global(.icon) {
-    color: var(--live-2);
-  }
-  .lg-k.add :global(.icon) {
-    color: var(--text);
+    font: 500 11.5px / 1 var(--face-ui);
+    color: var(--text-3);
   }
   .lg-v {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 5px;
   }
-  /* Ledger chips: wash only, like the marks they point at; a ring only when pointed at. */
+  /* Neutral hairline tags: calm at rest, spotlighting the exact edit on hover or pin. */
   .mark {
     appearance: none;
     display: inline-flex;
@@ -1343,58 +1440,57 @@
     gap: 5px;
     min-height: 24px;
     padding: 2px 8px;
-    border: 0;
+    border: 1px solid var(--border-subtle);
     border-radius: var(--r-sm);
-    font: 400 13.5px / 1.25 var(--face-book);
+    background: rgb(255 255 255 / 0.025);
+    color: var(--text-2);
+    font: 400 13px / 1.25 var(--face-book);
     text-align: left;
     cursor: pointer;
     transition:
       background var(--dur-fast) var(--ease-std),
-      box-shadow var(--dur-std) var(--ease-std);
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
   }
   .mark:focus-visible {
     outline-offset: 2px;
   }
   .mark.cut {
-    color: rgb(var(--text-rgb) / 0.72);
-    background: rgb(var(--danger-rgb) / 0.13);
+    color: var(--text-3);
     text-decoration: line-through;
-    text-decoration-color: rgb(var(--danger-rgb) / 0.75);
+    text-decoration-color: rgb(var(--danger-rgb) / 0.62);
   }
   .mark.cut:hover,
   .mark.cut.on {
-    background: rgb(var(--danger-rgb) / 0.22);
-    box-shadow: inset 0 0 0 1px rgb(var(--danger-rgb) / 0.6);
+    color: var(--text);
+    background: rgb(var(--danger-rgb) / 0.12);
+    border-color: rgb(var(--danger-rgb) / 0.45);
   }
-  /* Rewritten and added words keep the main colour: the one named exception to "violet means
-     live" (DESIGN.md), because here it marks what Vellum wrote. */
   .mark.chg,
   .mark.add {
-    color: var(--live-pale);
-    background: rgb(var(--live-rgb) / 0.16);
+    color: var(--text);
   }
   .mark.chg:hover,
   .mark.chg.on,
   .mark.add:hover,
   .mark.add.on {
-    background: rgb(var(--live-rgb) / 0.28);
-    box-shadow: inset 0 0 0 1px rgb(var(--live-rgb) / 0.7);
+    background: rgb(var(--live-rgb) / 0.16);
+    border-color: rgb(var(--live-rgb) / 0.5);
   }
   .mark.chg s {
-    color: rgb(var(--text-rgb) / 0.55);
-    text-decoration-color: rgb(var(--danger-rgb) / 0.75);
+    color: var(--text-3);
+    text-decoration-color: rgb(var(--danger-rgb) / 0.55);
   }
   .mark.chg :global(.icon) {
-    color: var(--text-3);
+    color: var(--live-2);
   }
   .mark.static {
     cursor: default;
     font: 500 var(--t-xs) / 1 var(--face-ui);
-    color: var(--text-2);
-    background: rgb(255 255 255 / 0.05);
+    color: var(--text-3);
   }
 
-  /* timing: one rail of dots, each stretch as long as its share of the wait, over the figures */
+  /* timing: crisp 3px segmented monochrome hairline over aligned 4-column figures */
   .pipe {
     margin-top: 18px;
     padding-top: 14px;
@@ -1403,33 +1499,29 @@
   .rail {
     display: flex;
     gap: 3px;
-    height: 12px;
-    margin-bottom: 12px;
+    height: 3px;
+    margin-bottom: 14px;
   }
-  /* Two rows of dots on a 6px pitch, drawn as one repeating background: static paint. */
   .rail i {
-    --dot: rgb(255 255 255 / 0.3);
+    --seg: rgb(255 255 255 / 0.28);
     flex-basis: 0;
     min-width: 6px;
-    background: radial-gradient(circle at 3px 3px, var(--dot) 0 1.7px, transparent 2.1px) 0 0 / 6px 6px;
+    border-radius: 2px;
+    background: var(--seg);
     transform-origin: left;
-    animation: grow 420ms var(--ease-out) backwards;
+    animation: grow 360ms var(--ease-out) backwards;
   }
-  /* Time spent is not live, so it takes no colour: three steps of pearl, in the order they ran. */
   .rail .b-pol {
-    --dot: rgb(255 255 255 / 0.6);
-    animation-delay: 60ms;
+    --seg: rgb(255 255 255 / 0.56);
+    animation-delay: 50ms;
   }
   .rail .b-paste {
-    --dot: var(--text);
-    animation-delay: 120ms;
+    --seg: var(--text);
+    animation-delay: 100ms;
   }
   @keyframes grow {
     from {
-      clip-path: inset(0 100% 0 0);
-    }
-    to {
-      clip-path: inset(0);
+      transform: scaleX(0);
     }
   }
   .stages {
@@ -1446,21 +1538,21 @@
     color: var(--text-3);
     margin-bottom: 6px;
   }
-  /* each stage carries its rail's dot, so the legend needs no colour words */
+  /* soft-square legend markers matching the rail segments (the Shape Rule) */
   .st-heard dt::before,
   .st-pol dt::before,
   .st-paste dt::before {
     content: "";
     width: 5px;
     height: 5px;
-    border-radius: 50%;
+    border-radius: 1.5px;
     flex: none;
   }
   .st-heard dt::before {
-    background: rgb(255 255 255 / 0.3);
+    background: rgb(255 255 255 / 0.28);
   }
   .st-pol dt::before {
-    background: rgb(255 255 255 / 0.6);
+    background: rgb(255 255 255 / 0.56);
   }
   .st-paste dt::before {
     background: var(--text);
@@ -1547,7 +1639,7 @@
     .insp-foot {
       justify-content: flex-end;
     }
-    .text :global(.ms) {
+    .sheet :global(.ms) {
       font-size: 15px;
     }
     .find {
@@ -1599,7 +1691,7 @@
       outline: 1px solid Highlight;
     }
     .rail i {
-      --dot: CanvasText;
+      --seg: CanvasText;
       forced-color-adjust: none;
     }
   }

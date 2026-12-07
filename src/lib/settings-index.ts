@@ -46,7 +46,10 @@ export const SETTINGS: SettingRef[] = [
   { label: "Smart leading space", section: "insertion", words: "space before cursor" },
 
   { label: "Show the pill", section: "appearance", words: "overlay indicator hide idle" },
+  { label: "Pill style", section: "appearance", words: "dock compact minimal bar widget" },
   { label: "Overlay position", section: "appearance", words: "pill top bottom" },
+  { label: "Assistant history", section: "appearance", words: "answers edge left right side dock widget" },
+  { label: "Assistant responses", section: "appearance", words: "assistant card notch top bottom live" },
   { label: "Accent color", section: "appearance", words: "colour main hue theme violet" },
   { label: "Motion", section: "appearance", words: "animation reduced effects" },
   { label: "Temperature", section: "appearance", words: "units fahrenheit celsius weather" },

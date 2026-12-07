@@ -470,8 +470,9 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
     if s.sounds {
         sounds::warm();
     }
-    // A shortcut pressed with the pill's menu open: the menu gives way to the live pill instead
-    // of sitting over it (does nothing when the menu is already closed).
+    // A shortcut pressed with the pill's menu or edge dock open: clear it immediately so the
+    // live pill takes over cleanly without a delayed restore fighting `position_overlay`.
+    crate::pill::clear_edge_dock(app);
     crate::pill::set_menu(app, false);
     let ctx = context::foreground();
     or::prewarm();
@@ -1108,6 +1109,7 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             (cleanup::sanitize_llm_output(&out, &said, cleanup::Reply::Edit), ms, if selection.is_some() { "Edit selection".into() } else { "Write".into() })
         }
         Action::Ask => {
+            position_overlay_for_assistant(app, &s, r.ctx.hwnd);
             let circles = match r.circles.take() {
                 Some(rx) => tokio::time::timeout(Duration::from_millis(2500), rx).await.ok().and_then(|c| c.ok()),
                 None => None,
@@ -1254,21 +1256,96 @@ pub async fn retry(state: &Arc<AppState>, id: i64) -> Result<Entry, String> {
     Ok(e)
 }
 
-/// Place the overlay at the bottom (or top) centre of the monitor that holds `hwnd`.
+/// Where the single overlay window is anchored inside the target monitor's work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayAnchor {
+    BottomCenter,
+    TopCenter,
+    LeftEdge,
+    RightEdge,
+}
+
+impl OverlayAnchor {
+    pub fn from_position(pos: &settings::OverlayPosition) -> Self {
+        match pos {
+            settings::OverlayPosition::BottomCenter => Self::BottomCenter,
+            settings::OverlayPosition::TopCenter => Self::TopCenter,
+        }
+    }
+
+    pub fn for_assistant(s: &Settings) -> Self {
+        match s.assistant_position {
+            settings::AssistantPosition::WithPill => Self::from_position(&s.overlay_position),
+            settings::AssistantPosition::TopCenter => Self::TopCenter,
+            settings::AssistantPosition::BottomCenter => Self::BottomCenter,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BottomCenter => "bottomCenter",
+            Self::TopCenter => "topCenter",
+            Self::LeftEdge => "leftEdge",
+            Self::RightEdge => "rightEdge",
+        }
+    }
+}
+
+static LAST_ANCHOR: Mutex<OverlayAnchor> = Mutex::new(OverlayAnchor::BottomCenter);
+
+/// Place the overlay at the pill's configured edge (bottom or top centre) of `hwnd`'s monitor.
+pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
+    position_overlay_anchor(app, OverlayAnchor::from_position(&s.overlay_position), hwnd);
+}
+
+/// Place the overlay where the live Assistant card is configured to appear.
+pub fn position_overlay_for_assistant(app: &AppHandle, s: &Settings, hwnd: isize) {
+    position_overlay_anchor(app, OverlayAnchor::for_assistant(s), hwnd);
+}
+
+/// Snap the overlay back to the pill's resting edge on whichever monitor currently holds it.
+/// Used after an edge-docked Answers panel or a displaced Assistant card closes.
+pub fn restore_overlay_position(app: &AppHandle) {
+    let s = app.state::<Arc<AppState>>().settings();
+    let target = OverlayAnchor::from_position(&s.overlay_position);
+    if *LAST_ANCHOR.lock() == target {
+        return;
+    }
+    let hwnd = app
+        .get_webview_window("overlay")
+        .and_then(|w| crate::hwnd_of(&w))
+        .map_or(0, |h| h.0 as isize);
+    position_overlay_anchor(app, target, hwnd);
+}
+
+/// Place the overlay at `anchor` on the monitor that contains `hwnd`.
 ///
 /// Windows rescales the overlay when it lands on a monitor with another scale (it keeps its
 /// logical size). Placed with the size it had on the old monitor, it sat too high, or under the
 /// taskbar, once rescaled. So its size and margin come from the target monitor's scale, and after
 /// a move between scales it is lined up once more with the size and place it actually got.
-pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
+pub fn position_overlay_anchor(app: &AppHandle, anchor: OverlayAnchor, hwnd: isize) {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
+    let mon = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY) };
+    position_overlay_on_monitor(app, anchor, mon);
+}
+
+/// Place the overlay at `anchor` on the monitor that contains the screen point `(px, py)`.
+pub fn position_overlay_at_point(app: &AppHandle, anchor: OverlayAnchor, px: i32, py: i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    let mon = unsafe { MonitorFromPoint(POINT { x: px, y: py }, MONITOR_DEFAULTTOPRIMARY) };
+    position_overlay_on_monitor(app, anchor, mon);
+}
+
+fn position_overlay_on_monitor(app: &AppHandle, anchor: OverlayAnchor, mon: windows::Win32::Graphics::Gdi::HMONITOR) {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let Some(w) = app.get_webview_window("overlay") else { return };
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi, mut dpi_y) = (0u32, 0u32);
     let ok = unsafe {
-        let mon = MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTOPRIMARY);
         if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y).is_err() {
             dpi = 0;
         }
@@ -1279,21 +1356,28 @@ pub fn position_overlay(app: &AppHandle, s: &Settings, hwnd: isize) {
     }
     let wa = mi.rcWork;
     let work = (wa.left, wa.top, wa.right, wa.bottom);
-    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(480, 240));
+    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(520, 440));
     let from = w.scale_factor().unwrap_or(1.0);
     // An unknown monitor DPI keeps the window's own scale: placed as before this change.
     let to = if dpi == 0 { from } else { f64::from(dpi) / 96.0 };
-    let (x, y) = overlay_origin(work, size_at_scale((size.width, size.height), from, to), to, &s.overlay_position);
+    let (x, y) = overlay_origin_anchor(work, size_at_scale((size.width, size.height), from, to), to, anchor);
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     if (from - to).abs() > 1e-6 {
         // Windows rescaled the window during the move, by its own rounding and to a place of its
         // own choosing. Both reads queue behind the move on the UI thread, so they see the result.
         if let (Ok(got), Ok(at)) = (w.outer_size(), w.outer_position()) {
-            let (x2, y2) = overlay_origin(work, (got.width, got.height), to, &s.overlay_position);
+            let (x2, y2) = overlay_origin_anchor(work, (got.width, got.height), to, anchor);
             if (x2, y2) != (at.x, at.y) {
                 log::info!("overlay moved to a {to}x monitor landed at {},{}; lining it up at {x2},{y2}", at.x, at.y);
                 let _ = w.set_position(tauri::PhysicalPosition::new(x2, y2));
             }
+        }
+    }
+    {
+        let mut last = LAST_ANCHOR.lock();
+        if *last != anchor {
+            *last = anchor;
+            let _ = app.emit_to("overlay", "vellum://overlay-anchor", anchor.as_str());
         }
     }
     crate::show_no_activate(&w);
@@ -1309,16 +1393,21 @@ fn size_at_scale((w, h): (u32, u32), from: f64, to: f64) -> (u32, u32) {
     (at(w), at(h))
 }
 
-/// The overlay's top-left corner: centred in the work area (left, top, right, bottom, physical
-/// pixels), a 4 px logical margin from the chosen edge at the monitor's `scale`.
-fn overlay_origin((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, at: &settings::OverlayPosition) -> (i32, i32) {
+/// The overlay's top-left corner for a given `OverlayAnchor` inside the work area (physical px),
+/// with a 4 px logical margin from the chosen edge at the monitor's `scale`.
+fn overlay_origin_anchor((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, anchor: OverlayAnchor) -> (i32, i32) {
     let margin = (4.0 * scale.max(1.0)).round() as i32;
-    let x = left + ((right - left) - w as i32) / 2;
-    let y = match at {
-        settings::OverlayPosition::BottomCenter => bottom - h as i32 - margin,
-        settings::OverlayPosition::TopCenter => top + margin,
-    };
-    (x, y)
+    match anchor {
+        OverlayAnchor::BottomCenter => (left + ((right - left) - w as i32) / 2, bottom - h as i32 - margin),
+        OverlayAnchor::TopCenter => (left + ((right - left) - w as i32) / 2, top + margin),
+        OverlayAnchor::LeftEdge => (left + margin, top + ((bottom - top) - h as i32) / 2),
+        OverlayAnchor::RightEdge => (right - w as i32 - margin, top + ((bottom - top) - h as i32) / 2),
+    }
+}
+
+#[cfg(test)]
+fn overlay_origin(work: (i32, i32, i32, i32), size: (u32, u32), scale: f64, at: &settings::OverlayPosition) -> (i32, i32) {
+    overlay_origin_anchor(work, size, scale, OverlayAnchor::from_position(at))
 }
 
 #[cfg(test)]
@@ -1547,5 +1636,10 @@ mod tests {
         // At 100% the placement is what it always was: 4 px from the edge.
         let primary = (0, 0, 1920, 1032);
         assert_eq!(overlay_origin(primary, (520, 440), 1.0, &BottomCenter), (700, 1032 - 440 - 4));
+        // Left and right edge docks centre vertically on the work area with a 4 px logical margin.
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::LeftEdge), (4, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::RightEdge), (1920 - 520 - 4, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::LeftEdge), (1920 + 6, (work.3 - size.1 as i32) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::RightEdge), (work.2 - size.0 as i32 - 6, (work.3 - size.1 as i32) / 2));
     }
 }

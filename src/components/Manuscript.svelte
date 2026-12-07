@@ -91,52 +91,49 @@
   /* ---------- clean read ---------- */
   .lit {
     position: relative;
-    color: var(--live-2);
+    color: var(--text);
     text-decoration: underline;
-    text-decoration-color: rgb(var(--live-2-rgb) / 0.4);
+    text-decoration-style: dotted;
+    text-decoration-color: rgb(var(--live-2-rgb) / 0.48);
     text-decoration-thickness: 1px;
-    text-underline-offset: 0.3em;
+    text-underline-offset: 0.32em;
     cursor: help;
-    animation: lit-in 900ms var(--ease-out) backwards;
-    animation-delay: calc(160ms + var(--d, 0) * 16ms);
+    transition:
+      color var(--dur-fast) var(--ease-std),
+      text-decoration-color var(--dur-fast) var(--ease-std);
   }
-  @keyframes lit-in {
-    from {
-      color: #fff;
-      text-shadow: 0 0 14px rgb(var(--live-2-rgb) / 0.9);
-      text-decoration-color: transparent;
-    }
+  .lit:hover {
+    color: var(--live-pale);
+    text-decoration-style: solid;
+    text-decoration-color: rgb(var(--live-2-rgb) / 0.85);
   }
-  /* where words were removed: a fine notch in the line */
+  /* Quiet baseline marker where words were removed in clean mode: unobtrusive while reading,
+     revealing the removed words on hover. */
   .seam {
     position: relative;
     display: inline-block;
-    width: 7px;
-    height: 0.95em;
-    margin: 0 1px;
-    vertical-align: -0.12em;
+    width: 6px;
+    height: 0.9em;
+    margin: 0;
+    vertical-align: -0.1em;
     cursor: help;
   }
   .seam::before {
     content: "";
     position: absolute;
-    left: 3px;
-    top: 0;
-    bottom: 0;
-    width: 1.5px;
+    left: 1.5px;
+    bottom: 0.08em;
+    width: 3px;
+    height: 3px;
     border-radius: 1px;
-    background: linear-gradient(to bottom, rgb(var(--danger-rgb) / 0.9), rgb(var(--danger-rgb) / 0.25));
-    transform-origin: bottom;
-    animation: seam-in 520ms var(--ease-out) backwards;
-    animation-delay: calc(160ms + var(--d, 0) * 16ms);
+    background: rgb(var(--danger-rgb) / 0.45);
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      transform var(--dur-fast) var(--ease-std);
   }
   .seam:hover::before {
     background: var(--danger);
-  }
-  @keyframes seam-in {
-    from {
-      transform: scaleY(0);
-    }
+    transform: scale(1.35);
   }
   /* what was said, on hover */
   [data-tip]::after {
@@ -169,83 +166,87 @@
     transform: translate(-50%, 0);
   }
 
-  /* ---------- redline ---------- */
-  /* Proof-marks, not capsules: a wash behind the words and nothing around them. */
+  /* ---------- editorial diff (Changes / Redline) ---------- */
+  /* Calm proofreading typography: no heavy highlighter boxes. Removed words step back with a
+     delicate rose strike; rewritten words stay crisp with a refined accent underline. */
   del,
   ins {
     text-decoration: none;
-    border-radius: var(--r-xs);
-    padding: 1px 3px;
-    margin: 0 1px;
+    border-radius: 3px;
+    padding: 0 2px;
+    margin: 0;
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
-    animation: mark-in 360ms var(--ease-out) backwards;
-    animation-delay: calc(var(--d, 0) * 12ms);
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std),
+      box-shadow var(--dur-std) var(--ease-out);
   }
   del {
-    /* Struck but still readable: what you said should be legible under the line. */
-    color: rgb(var(--text-rgb) / 0.62);
-    background: rgb(var(--danger-rgb) / 0.13);
+    color: rgb(var(--text-rgb) / 0.36);
+    background: transparent;
     text-decoration: line-through;
-    text-decoration-color: rgb(var(--danger-rgb) / 0.75);
+    text-decoration-color: rgb(var(--danger-rgb) / 0.56);
     text-decoration-thickness: 1px;
   }
+  del:hover {
+    color: rgb(var(--text-rgb) / 0.62);
+    background: rgb(var(--danger-rgb) / 0.08);
+  }
   ins {
-    color: var(--live-pale);
-    background: rgb(var(--live-rgb) / 0.16);
+    color: color-mix(in oklch, var(--text) 78%, var(--live-pale));
+    background: rgb(var(--live-rgb) / 0.07);
+    text-decoration: underline;
+    text-decoration-color: rgb(var(--live-2-rgb) / 0.58);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.28em;
+  }
+  ins:hover {
+    color: var(--text);
+    background: rgb(var(--live-rgb) / 0.14);
   }
   del + ins {
-    margin-left: 2px;
-  }
-  @keyframes mark-in {
-    from {
-      opacity: 0;
-    }
+    margin-left: 3px;
   }
   .ret {
     display: inline-grid;
     place-items: center;
-    width: 20px;
-    height: 18px;
+    width: 19px;
+    height: 17px;
     margin-left: 3px;
-    vertical-align: -0.15em;
+    vertical-align: -0.14em;
     border-radius: var(--r-xs);
-    color: var(--live-2);
-    background: rgb(var(--live-rgb) / 0.16);
+    color: var(--text-2);
+    background: rgb(255 255 255 / 0.045);
+    box-shadow: inset 0 0 0 1px var(--border-control);
   }
   .edits {
-    line-height: 1.9;
+    line-height: 1.84;
   }
 
   /* ---------- the change the ledger points at ---------- */
-  .hl,
-  .pair.hl > * {
-    transition:
-      box-shadow var(--dur-panel) var(--ease-out),
-      background var(--dur-panel);
-  }
-  /* The ledger's spotlight: the wash deepens and one crisp ring closes round the edit. */
   .lit.hl {
     color: var(--text);
-    background: rgb(var(--live-rgb) / 0.26);
-    border-radius: var(--r-xs);
-    box-shadow: 0 0 0 2px rgb(var(--live-rgb) / 0.26);
+    background: rgb(var(--live-rgb) / 0.2);
+    border-radius: 3px;
+    box-shadow: 0 0 0 1px rgb(var(--live-rgb) / 0.45);
   }
   .seam.hl::before {
-    left: 2.5px;
-    width: 2.5px;
     background: var(--danger);
+    transform: scale(1.5);
   }
   del.hl,
   .pair.hl del {
-    box-shadow: inset 0 0 0 1px rgb(var(--danger-rgb) / 0.7);
-    background: rgb(var(--danger-rgb) / 0.22);
+    color: rgb(var(--text-rgb) / 0.78);
+    background: rgb(var(--danger-rgb) / 0.16);
+    box-shadow: inset 0 0 0 1px rgb(var(--danger-rgb) / 0.55);
   }
   ins.hl,
   .pair.hl ins,
   .ret.hl {
-    box-shadow: inset 0 0 0 1px rgb(var(--live-rgb) / 0.8);
-    background: rgb(var(--live-rgb) / 0.3);
+    color: var(--text);
+    background: rgb(var(--live-rgb) / 0.22);
+    box-shadow: inset 0 0 0 1px rgb(var(--live-rgb) / 0.65);
   }
 
   .tally {

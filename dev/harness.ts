@@ -86,6 +86,9 @@ const settings = {
   smartSpacing: true,
   launchAtLogin: true,
   overlayPosition: q.get("pos") === "top" || q.has("top") ? "topCenter" : "bottomCenter",
+  pillStyle: (q.get("style") as "dock" | "compact" | "minimal") || "dock",
+  answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || "withPill",
+  assistantPosition: (q.get("assistantPos") as "withPill" | "topCenter" | "bottomCenter") || "withPill",
   idlePill: "always",
   temperatureUnit: "fahrenheit",
   clockFormat: "12h",
@@ -1041,6 +1044,20 @@ if (overlayMode) {
   const state = (phase: string, mode = "dictate", extra = {}) =>
     emit("vellum://overlay", { phase, mode, handsFree: false, message: "", text: "", app: "", ms: 0, action: "", ...extra });
   setTimeout(async () => {
+    if (overlayMode === "edge-left" || overlayMode === "edge-right") {
+      const side = overlayMode === "edge-left" ? "left" : "right";
+      await state("idle");
+      await emit("vellum://edge-dock", side);
+      await emit("vellum://pill-menu", true);
+      return;
+    }
+    if (overlayMode === "answer-working") {
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", question: "Summarize my latest notes and check if I'm free at 3 PM.", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: "Read 3 recent notes", state: "ok" });
+      await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Checking Google Calendar", state: "running" });
+      return;
+    }
     if (overlayMode === "answer") {
       await state("answer", "ask");
       await emit("vellum://assistant", { kind: "start", question: "What's on my calendar tomorrow afternoon?", reminder: false, newThread: true });

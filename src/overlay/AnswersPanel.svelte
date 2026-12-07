@@ -13,6 +13,7 @@
     askKeys = ["Ctrl", "Win", "Shift"],
     closing = false,
     top = false,
+    dock = "none",
     stamp = 0,
     copiedId = null,
     savedIds = [],
@@ -32,6 +33,8 @@
     askKeys?: string[];
     closing?: boolean;
     top?: boolean;
+    /** When docked to the left or right screen edge, uses vertical edge-panel geometry and slide motion. */
+    dock?: "none" | "left" | "right";
     stamp?: number;
     copiedId?: number | null;
     /** Answers already kept as notes since the pill started: their button reads "Saved". */
@@ -84,6 +87,8 @@
   class="answers-panel"
   class:closing
   class:top
+  class:dock-left={dock === "left"}
+  class:dock-right={dock === "right"}
   aria-label={selected ? "Assistant answer" : "Recent assistant answers"}
   bind:this={el}
 >
@@ -249,6 +254,51 @@
   }
   .answers-panel.top.closing {
     animation: ans-close-top 110ms var(--ease-std) forwards;
+  }
+  .answers-panel.dock-left,
+  .answers-panel.dock-right {
+    width: 356px;
+    max-height: 416px;
+  }
+  .answers-panel.dock-left {
+    border-radius: 12px 14px 14px 12px;
+    transform-origin: left center;
+    animation: ans-open-left 180ms var(--ease-out) backwards;
+  }
+  .answers-panel.dock-right {
+    border-radius: 14px 12px 12px 14px;
+    transform-origin: right center;
+    animation: ans-open-right 180ms var(--ease-out) backwards;
+  }
+  .answers-panel.dock-left.closing {
+    animation: ans-close-left 110ms var(--ease-std) forwards;
+  }
+  .answers-panel.dock-right.closing {
+    animation: ans-close-right 110ms var(--ease-std) forwards;
+  }
+  @keyframes ans-open-left {
+    from {
+      opacity: 0;
+      transform: translateX(-14px) scale(0.98);
+    }
+  }
+  @keyframes ans-open-right {
+    from {
+      opacity: 0;
+      transform: translateX(14px) scale(0.98);
+    }
+  }
+  @keyframes ans-close-left {
+    to {
+      opacity: 0;
+      transform: translateX(-10px) scale(0.985);
+    }
+  }
+  @keyframes ans-close-right {
+    to {
+      opacity: 0;
+      transform: translateX(10px) scale(0.985);
+    }
   }
   @keyframes ans-open {
     from {
