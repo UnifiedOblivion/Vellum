@@ -78,6 +78,10 @@ export interface Settings {
   pillStyle: "dock" | "compact" | "minimal";
   answersPosition: "withPill" | "leftEdge" | "rightEdge" | "hidden";
   assistantPosition: "withPill" | "topCenter" | "bottomCenter";
+  /** Dictation animation visual in the pill / notch. */
+  voiceVisual: "aurora" | "bars" | "halftone";
+  /** Inner card atmosphere inside the top notch and assistant cards. */
+  notchSurface: "atmospheric" | "obsidian";
   /** Show live dictated text and real-time cleanup/editing directly in the overlay. */
   livePreview: boolean;
   /** When the pill shows while nothing is happening: always, when the pointer comes near, or never. */
@@ -552,6 +556,8 @@ export const api = {
   openUrl: (url: string) => invoke<void>("open_url", { url }),
   elevenStatus: () => invoke<VoiceKeyStatus>("eleven_status"),
   setElevenKey: (key: string) => invoke<VoiceKeyStatus>("set_eleven_key", { key }),
+  deepgramStatus: () => invoke<{ masked: string | null; fromEnv: boolean }>("deepgram_status"),
+  setDeepgramKey: (key: string) => invoke<{ masked: string | null; fromEnv: boolean }>("set_deepgram_key", { key }),
   elevenVoices: () => invoke<VoiceInfo[]>("eleven_voices"),
   speechModels: () => invoke<SpeechModel[]>("speech_models"),
   /** Resolves when the sample has finished playing or was stopped. */

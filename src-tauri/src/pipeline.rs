@@ -87,10 +87,6 @@ pub const TICK: Duration = Duration::from_micros(46_875);
 /// what the old 9 uneven 40 ms ticks averaged).
 const CHUNK_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 12;
 const QUIET_TICKS: u32 = 8;
-/// When Live dictation preview is enabled, cut earlier at natural pauses (4.5 s of speech + ~280 ms
-/// pause) so phrases appear in the overlay while the speaker keeps talking.
-const LIVE_CHUNK_MIN_SAMPLES: usize = (audio::TARGET_RATE as usize * 9) / 2;
-const LIVE_QUIET_TICKS: u32 = 6;
 const QUIET_LEVEL: f32 = 0.012;
 /// A chunked recording whose chunk or tail still failed after its own retry is sent again whole
 /// only up to this much speech: two chunks' worth (24 s, about 770 KB of WAV), close to what the
@@ -208,8 +204,8 @@ struct Recording {
     /// Loudest input level seen so far in this recording.
     peak_level: f32,
     chunks: Vec<ChunkTask>,
-    /// Completed chunk transcripts in order, used to update the live preview while speaking.
-    live_chunks: Arc<Mutex<Vec<Option<String>>>>,
+    /// Word-by-word live preview stream (Deepgram WebSocket or Windows native speech); stopped on release.
+    live_stt: Option<crate::live_stt::LiveSession>,
     /// Held while this Edit/Ask recording's selection is still to be copied.
     selection_hold: Option<insert::SelectionHold>,
     /// The window's names and terms, read while the user speaks (screen.rs).
@@ -525,7 +521,7 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 quiet_ticks: 0,
                 peak_level: 0.0,
                 chunks: vec![],
-                live_chunks: Arc::new(Mutex::new(vec![])),
+                live_stt: None,
                 selection_hold: None,
                 screen: None,
                 circles: None,
@@ -548,6 +544,40 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 cued.as_millis(),
                 shown.as_millis()
             );
+            if s.live_preview && matches!(r.mode, Action::Dictate | Action::Command) {
+                let app_live = app.clone();
+                let session = r.session;
+                let mode_str = mode_name(r.mode);
+                let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
+                let dg_key = crate::secrets::get_deepgram();
+                let s_live = s.clone();
+                let proc_live = r.ctx.process.clone();
+                r.live_stt = Some(crate::live_stt::start(
+                    state.audio.clone(),
+                    s.language.clone(),
+                    keyterms,
+                    dg_key,
+                    move |spoken| {
+                        let (c, _) = s_live.cleanup_for(&proc_live);
+                        let cleaned = cleanup::apply_dictionary(&spoken, &s_live.dictionary);
+                        let text = if c.fillers != settings::FillerMode::Keep {
+                            let light_c = settings::CleanupSettings {
+                                level: settings::CleanupLevel::Light,
+                                spoken_formatting: false,
+                                smart_formatting: false,
+                                ..c
+                            };
+                            cleanup::local_pass(&cleaned, &light_c, &s_live.dictionary, &[], &s_live.language)
+                        } else {
+                            cleaned
+                        };
+                        let trimmed = text.trim().trim_end_matches(|ch| matches!(ch, '.' | ',')).to_string();
+                        if !trimmed.is_empty() {
+                            emit_live_text(&app_live, session, "listening", mode_str, spoken, trimmed);
+                        }
+                    },
+                ));
+            }
             if s.screen_context && r.mode == Action::Dictate {
                 let mut known: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
                 known.extend(crate::vocab::terms().iter().map(|t| t.to_string()));
@@ -628,29 +658,16 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
     }
 
     // Chunked transcription at natural pauses (dictation only; commands need the whole utterance).
-    // "Quiet" is relative to how loud this speaker has been, so a quiet mic whose speech sits
-    // below the fixed level is not cut mid-sentence.
-    let live_preview = state.settings.read().live_preview;
-    let quiet_target = if live_preview { LIVE_QUIET_TICKS } else { QUIET_TICKS };
-    let min_chunk = if live_preview { LIVE_CHUNK_MIN_SAMPLES } else { CHUNK_MIN_SAMPLES };
+    // Always uses full 12 s+ chunks so pauses never split mid-sentence in the authoritative transcript.
     let quiet = QUIET_LEVEL.min(r.peak_level * 0.25).max(0.002);
     r.quiet_ticks = if level < quiet { r.quiet_ticks + 1 } else { 0 };
-    if r.mode == Action::Dictate && r.quiet_ticks == quiet_target {
+    if r.mode == Action::Dictate && r.quiet_ticks == QUIET_TICKS {
         let Some(key) = state.key() else { return };
         let cut = state.audio.len16().saturating_sub((audio::TARGET_RATE / 5) as usize); // keep 200 ms of the pause
-        if cut > r.chunk_start + min_chunk {
+        if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
             // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
             // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
             let (mic, from, s2, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len() + 1);
-            let slot_idx = {
-                let mut lc = r.live_chunks.lock();
-                lc.push(None);
-                lc.len() - 1
-            };
-            let live_chunks = r.live_chunks.clone();
-            let app_c = app.clone();
-            let session = r.session;
-            let process_name = r.ctx.process.clone();
             r.chunks.push(tokio::spawn(async move {
                 let prepared = tokio::task::spawn_blocking(move || {
                     // Normalize before trimming, as the whole-clip path does, so soft words are kept.
@@ -665,24 +682,7 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
                 };
                 let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
                 log::info!("chunk {n} sent ({dur} ms of speech)");
-                let res = transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await;
-                if let Ok(ref t) = res {
-                    if live_preview && !t.text.trim().is_empty() {
-                        let joined = {
-                            let mut lc = live_chunks.lock();
-                            if let Some(slot) = lc.get_mut(slot_idx) {
-                                *slot = Some(t.text.clone());
-                            }
-                            lc.iter().flatten().filter(|p| !p.trim().is_empty()).cloned().collect::<Vec<_>>().join(" ")
-                        };
-                        if !joined.is_empty() {
-                            let (c, _) = s2.cleanup_for(&process_name);
-                            let local = cleanup::local_pass(&joined, &c, &s2.dictionary, &s2.snippets, &s2.language);
-                            emit_live_text(&app_c, session, "listening", "dictate", joined, local);
-                        }
-                    }
-                }
-                res
+                transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await
             }));
             r.chunk_start = cut;
         }
@@ -706,6 +706,10 @@ async fn warm_mic(state: &Arc<AppState>) -> bool {
 /// the tap out of what is transcribed.
 async fn finish(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, key_at: Instant) -> JoinHandle<()> {
     let released = Instant::now();
+    // Stop live preview streaming immediately before closing the mic.
+    if let Some(mut live) = r.live_stt.take() {
+        live.stop();
+    }
     // Capture the circles now, before the answer card or anything else changes the screen.
     r.circles = crate::ink::end(app);
     state.audio.halt();

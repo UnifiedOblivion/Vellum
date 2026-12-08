@@ -4,6 +4,7 @@
 const SERVICE: &str = crate::sandbox::credential_service();
 const OPENROUTER: (&str, &str) = ("openrouter", "VELLUM_OPENROUTER_KEY");
 const ELEVENLABS: (&str, &str) = ("elevenlabs", "ELEVENLABS_API_KEY");
+const DEEPGRAM: (&str, &str) = ("deepgram", "DEEPGRAM_API_KEY");
 
 fn entry(user: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(SERVICE, user).ok()
@@ -64,4 +65,20 @@ pub fn eleven_masked() -> Option<String> {
 /// the stored one and can't be removed from inside Vellum.
 pub fn eleven_from_env() -> bool {
     from_env(ELEVENLABS.1).is_some()
+}
+
+pub fn get_deepgram() -> Option<String> {
+    get(DEEPGRAM)
+}
+
+pub fn set_deepgram(key: &str) -> anyhow::Result<()> {
+    set(DEEPGRAM, key)
+}
+
+pub fn deepgram_masked() -> Option<String> {
+    get_deepgram().map(|k| mask(&k))
+}
+
+pub fn deepgram_from_env() -> bool {
+    from_env(DEEPGRAM.1).is_some()
 }

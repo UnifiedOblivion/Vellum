@@ -14,6 +14,7 @@
     closing = false,
     top = false,
     dock = "none",
+    surface = "atmospheric",
     pinned = false,
     stamp = 0,
     copiedId = null,
@@ -37,6 +38,8 @@
     top?: boolean;
     /** When docked to the left or right screen edge, uses macOS side-notch arch geometry and slide motion. */
     dock?: "none" | "left" | "right";
+    /** Surface look matching Settings › Appearance › Notch surface. */
+    surface?: "atmospheric" | "obsidian";
     /** Pinned open: outside clicks pass through to the app underneath until unpinned or Esc. */
     pinned?: boolean;
     stamp?: number;
@@ -64,7 +67,7 @@
     return relTime(iso);
   }
 
-  /** Local calendar day header ("Today", "Yesterday", or "Mon, Dec 5") for VoiceOS-style day groups. */
+  /** Local calendar day header ("Today", "Yesterday", or "Mon, Dec 5") for day-grouped history. */
   function dayLabel(iso: string): string {
     void stamp;
     const d = new Date(iso);
@@ -118,18 +121,17 @@
   class:top
   class:dock-left={dock === "left"}
   class:dock-right={dock === "right"}
+  class:atmospheric={surface === "atmospheric"}
   class:pinned
   aria-label={selected ? "Assistant answer" : "Recent assistant answers"}
   bind:this={el}
 >
   {#if dock === "left" || dock === "right"}
-    <svg class="side-ear top" viewBox="0 0 16 16" aria-hidden="true">
-      <path class="ear-fill" d="M 0 0 A 16 16 0 0 0 16 16 L 0 16 Z" />
-      <path class="ear-rim" d="M 0.5 0 A 15.5 15.5 0 0 0 16 15.5" />
+    <svg class="side-ear top" viewBox="0 0 18 18" aria-hidden="true">
+      <path class="ear-fill" d="M 0 0 A 18 18 0 0 0 18 18 L 0 18 Z" />
     </svg>
-    <svg class="side-ear bot" viewBox="0 0 16 16" aria-hidden="true">
-      <path class="ear-fill" d="M 0 0 A 16 16 0 0 0 16 16 L 0 16 Z" />
-      <path class="ear-rim" d="M 0.5 0 A 15.5 15.5 0 0 0 16 15.5" />
+    <svg class="side-ear bot" viewBox="0 0 18 18" aria-hidden="true">
+      <path class="ear-fill" d="M 0 0 A 18 18 0 0 0 18 18 L 0 18 Z" />
     </svg>
   {/if}
   <div class="ans-surface">
@@ -335,77 +337,89 @@
   .answers-panel.top.closing {
     animation: ans-close-top 110ms var(--ease-std) forwards;
   }
-  /* Side-edge macOS notch drawer: hugs the display bezel with concave top/bottom shoulders. */
+  /* Side-edge macOS notch drawer: pure jet-black bezel-fused housing with sweeping 18px concave
+     top/bottom shoulders and optional subtle atmospheric sheen. */
   .answers-panel.dock-left,
   .answers-panel.dock-right {
     width: 344px;
     max-width: calc(100vw - 12px);
-    max-height: 398px;
-    background: #08080b;
+    max-height: 396px;
+    background: #000000;
   }
   .answers-panel.dock-left {
-    border-radius: 0 24px 24px 0;
+    border-radius: 0 26px 26px 0;
+    padding: 8px 8px 8px 0;
     box-shadow:
-      inset -1px 0 0 rgb(255 255 255 / 0.12),
-      inset 0 1px 0 rgb(255 255 255 / 0.11),
-      inset 0 -1px 0 rgb(255 255 255 / 0.08),
-      1px 0 0 rgb(0 0 0 / 0.7),
-      14px 18px 46px -8px rgb(0 0 0 / 0.85),
-      4px 6px 16px -4px rgb(0 0 0 / 0.52);
+      16px 20px 50px -8px rgb(0 0 0 / 0.88),
+      4px 6px 18px -4px rgb(0 0 0 / 0.6);
     transform-origin: left center;
-    animation: ans-open-left 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open-left 230ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .answers-panel.dock-right {
-    border-radius: 24px 0 0 24px;
+    border-radius: 26px 0 0 26px;
+    padding: 8px 0 8px 8px;
     box-shadow:
-      inset 1px 0 0 rgb(255 255 255 / 0.12),
-      inset 0 1px 0 rgb(255 255 255 / 0.11),
-      inset 0 -1px 0 rgb(255 255 255 / 0.08),
-      -1px 0 0 rgb(0 0 0 / 0.7),
-      -14px 18px 46px -8px rgb(0 0 0 / 0.85),
-      -4px 6px 16px -4px rgb(0 0 0 / 0.52);
+      -16px 20px 50px -8px rgb(0 0 0 / 0.88),
+      -4px 6px 18px -4px rgb(0 0 0 / 0.6);
     transform-origin: right center;
-    animation: ans-open-right 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open-right 230ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .answers-panel.dock-left .ans-surface {
+    border-radius: 0 18px 18px 0;
+    background: #0c0d12;
+    box-shadow:
+      inset -1px 0 0 rgb(255 255 255 / 0.08),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset 0 -1px 0 rgb(255 255 255 / 0.06);
+  }
+  .answers-panel.dock-right .ans-surface {
+    border-radius: 18px 0 0 18px;
+    background: #0c0d12;
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.08),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset 0 -1px 0 rgb(255 255 255 / 0.06);
+  }
+  /* Atmospheric: smoked obsidian with a breath of the main colour on the bottom horizon only. */
+  .answers-panel.atmospheric .ans-surface {
+    background:
+      radial-gradient(110% 56% at 50% 114%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb, 94 76 199) / 0.026) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
   }
   .answers-panel.dock-left.closing {
-    animation: ans-close-left 120ms var(--ease-std) forwards;
+    animation: ans-close-left 140ms var(--ease-std) forwards;
   }
   .answers-panel.dock-right.closing {
-    animation: ans-close-right 120ms var(--ease-std) forwards;
+    animation: ans-close-right 140ms var(--ease-std) forwards;
   }
   /* Concave bezel-blending shoulders on left/right side notch. Pure static SVG, zero filter cost. */
   .side-ear {
     position: absolute;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     pointer-events: none;
     overflow: visible;
   }
   .side-ear .ear-fill {
-    fill: #08080b;
-  }
-  .side-ear .ear-rim {
-    fill: none;
-    stroke: rgb(255 255 255 / 0.11);
-    stroke-width: 1;
+    fill: #000000;
   }
   .answers-panel.dock-left .side-ear.top {
     left: 0;
-    top: -15.5px;
+    top: -17.5px;
   }
   .answers-panel.dock-left .side-ear.bot {
     left: 0;
-    bottom: -15.5px;
+    bottom: -17.5px;
     transform: scaleY(-1);
   }
   .answers-panel.dock-right .side-ear.top {
     right: 0;
-    top: -15.5px;
+    top: -17.5px;
     transform: scaleX(-1);
   }
   .answers-panel.dock-right .side-ear.bot {
     right: 0;
-    bottom: -15.5px;
+    bottom: -17.5px;
     transform: scale(-1, -1);
   }
   @keyframes ans-open-left {
@@ -490,6 +504,7 @@
     letter-spacing: -0.005em;
     color: var(--text);
   }
+  /* Machined count badge: a fine rim, a razor top hairline and a shaded foot; pearl tabular figures. */
   .ans-count {
     display: inline-flex;
     align-items: center;
@@ -498,9 +513,15 @@
     height: 17px;
     padding: 0 5px;
     border-radius: var(--r-soft);
-    background: rgb(255 255 255 / 0.06);
-    color: var(--text-3);
-    font: 550 var(--t-2xs) / 1 var(--face-ui);
+    background: linear-gradient(180deg, #1c1c21 0%, #121215 54%, #0e0e11 100%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(0 0 0 / 0.45),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07);
+    color: var(--text-2);
+    font: 600 var(--t-2xs) / 1 var(--face-ui);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
   }
   .ans-head-end {
     margin-left: auto;
@@ -518,7 +539,8 @@
     color: var(--text-2);
     letter-spacing: 0.01em;
   }
-  /* Keep-open pin disc: VoiceOS-style frosted circle at rest, solid pearl disc with dark glyph when engaged. */
+  /* Keep-open pin disc: a machined obsidian disc at rest (rim, top hairline, shaded foot), a pearl
+     cap with a dark glyph when engaged. */
   .ans-pin {
     appearance: none;
     flex: none;
@@ -527,36 +549,43 @@
     padding: 0;
     border: 0;
     border-radius: var(--r-pill);
-    background: rgb(255 255 255 / 0.055);
+    background-color: rgb(255 255 255 / 0.035);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0) 62%);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.06),
-      inset 0 0 0 1px rgb(255 255 255 / 0.05);
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 -1px 0 rgb(0 0 0 / 0.4),
+      inset 0 0 0 1px rgb(255 255 255 / 0.065);
     color: var(--text-3);
     display: grid;
     place-items: center;
     cursor: pointer;
     transition:
-      background var(--dur-fast) var(--ease-std),
+      background-color var(--dur-fast) var(--ease-std),
       color var(--dur-fast) var(--ease-std),
       box-shadow var(--dur-fast) var(--ease-std),
       transform 110ms var(--ease-std);
   }
   .ans-pin:hover {
-    background: rgb(255 255 255 / 0.11);
+    background-color: rgb(255 255 255 / 0.075);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      inset 0 -1px 0 rgb(0 0 0 / 0.4),
+      inset 0 0 0 1px rgb(255 255 255 / 0.12);
     color: var(--text);
   }
   .ans-pin:active {
     transform: scale(0.93);
   }
   .ans-pin.on {
-    background: var(--primary-bg);
+    background-color: var(--primary-bg);
+    background-image: var(--sheen-pearl);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.9),
-      0 1px 4px rgb(0 0 0 / 0.35);
+      var(--lip-pearl),
+      0 1px 3px rgb(0 0 0 / 0.4);
     color: var(--text-inv);
   }
   .ans-pin.on:hover {
-    background: #fff;
+    background-color: #fff;
   }
   .ans-pin :global(svg) {
     width: 12px;
@@ -698,12 +727,23 @@
     mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
     -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
   }
+  /* Day head: a quiet label on a hairline rule that fades out across the list. */
   .ans-day {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 10px 8px 4px;
     font: 600 10.5px/1.2 var(--face-ui);
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0.015em;
-    color: rgb(255 255 255 / 0.4);
+    color: var(--text-3);
     user-select: none;
+  }
+  .ans-day::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, rgb(255 255 255 / 0.075), rgb(255 255 255 / 0) 85%);
   }
   .ans-day:first-child {
     padding-top: 3px;
@@ -1119,6 +1159,11 @@
     .b.go,
     .ans-pin.on {
       border-color: ButtonText;
+    }
+    .ans-count,
+    .ans-pin {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
     }
   }
 </style>

@@ -74,6 +74,7 @@
 
   /* ---------- 5. live: the main colour (accent.ts rebuilds these in OKLCH from the chosen hue) ---------- */
   --live-deep: #5e4cc7;
+  --live-deep-rgb: 94 76 199;
   --live: #8b7af0;
   --live-2: #b4a7ff;
   --live-pale: #ddd6ff;

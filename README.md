@@ -96,18 +96,21 @@ Vellum refuses a combination another action already uses, or one that would get 
 | **Connects to your tools** | 23 ready-made MCP connectors (Notion, Linear, GitHub, Jira, Figma, Stripe, and more), plus any remote or local MCP server. |
 | **Asks before acting** | Anything that sends, posts, deletes, pays, notifies guests, or shuts down waits for your yes. The check lives in the app's core, so the model can't talk its way past it. |
 
-### Pill overlay
+### Pill overlay & hardware notch widgets
+
+<p align="center">
+  <img src=".github/assets/widgets-showcase.svg" alt="Vellum's restyled widgets: pure jet-black hardware top notch with Parchment Wisp companion, Velvet Silk Ribbon wave, and live word-by-word preview; smoked-obsidian Assistant Notch with Celestial Meridian Globe, machined step cards, and confirmation controls; and the visible native side-edge sliver gliding open into the pinnable Answers drawer" width="100%">
+</p>
 
 <p align="center">
   <img src=".github/assets/demo-pill.gif" alt="Recording of the pill above the taskbar: at rest, opening into the ready pill with the Answers companion as the pointer comes near, its menu of recent dictations and switches, the Answers widget and reader, then one dictation through Dictating, Writing and Inserted" width="100%">
 </p>
 
-- **At rest:** choose **Dock** (58×14 capsule with voice reeds), **Compact**, or **Minimal** (hairline bar) in **Settings › Appearance**, place it at the top (as a flush macOS-style bezel notch) or bottom, hide it until you dictate, or reveal it on approach.
-- **Customizable assistant widgets:** open day-grouped **Answers** beside the pill or from a flush **Left edge** / **Right edge** side notch (with a **Pin** toggle to keep it open while working in other apps), and anchor live assistant responses at the top notch, bottom, or with the pill.
-- **Live dictation & edit preview:** optionally watch spoken phrases appear at pauses and see cleanup or **Edit** rewrite text live in an attached preview tray before insertion (toggle in **Settings › Appearance** or the pill menu).
-- **Halftone dotted voice:** while listening, the pill draws your voice as a single stepped halftone dot sheet rather than animated bars, keeping CPU and GPU usage low.
-- **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour**.
-- **It never steals focus.** The window you're typing in stays active the whole time.
+- **Pure-black hardware notch & floating pill:** choose **Dock**, **Compact**, or **Minimal** in **Settings › Appearance**, dock it flush at the top as a pure `#000000` hardware notch with sweeping concave shoulders (resting `• • • •` dots expanding to `Hold Ctrl Win to speak`), or float it above the taskbar.
+- **Customizable visuals & dark obsidian notch:** pick **Aurora** (living **Parchment Wisp** companion paired with a tapered luminous velvet silk ribbon wave), **Bars** (machined silver equalizer reeds), or **Halftone** (stepped dot sheet), and switch expanded notch cards between **Atmospheric** (dark smoked obsidian with a whisper-subtle accent horizon) and **Obsidian** (strictly matte dark). While web-searching or researching, the companion swaps into Vellum's sculpted **Celestial Meridian Globe**.
+- **Instant word-by-word live preview:** see words stream live as you speak via local Windows 11 speech (zero cost) or an optional Deepgram Nova-3 BYOK streaming key, then watch Vellum's authoritative OpenRouter pass refine and highlight rewritten words before insertion.
+- **Visible side-edge sliver & auto-close:** dock **Answers** to the **Left edge** or **Right edge** to show a slim native Win32 resting edge sliver (~32 KB RAM, 0% idle CPU, zero extra WebView2) that glides open on hover, stays open when pinned, and auto-closes cleanly when your pointer moves away.
+- **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour** — without ever stealing focus from the window you're typing in.
 
 ### Everything else
 
@@ -239,7 +242,7 @@ git tag -a v0.4.1 -m "macOS-style top and side notch widgets, pinnable day-group
 
 ```text
 Vellum/
-├── assets/                   # Dissolve V app icon
+├── assets/                   # Parchment Wisp app icon
 ├── dev/                      # Browser-only mocked IPC harness and automated UI checks
 ├── docs/
 │   ├── screens/              # App screenshots used in this README
@@ -249,10 +252,10 @@ Vellum/
 │   ├── lib/                  # IPC client, stores, shortcut capture, undo, updater, icons
 │   ├── overlay/              # Floating pill, pill menu, Answers panel, answer card
 │   └── pages/                # Home, History, Dictionary, Styles, Assistant, Notes, Connectors, Shortcuts, Settings, Tour
-├── src-tauri/src/            # Native Rust core (hotkey, audio, pipeline, openrouter, cleanup, vocab,
+├── src-tauri/src/            # Native Rust core (hotkey, audio, pipeline, live_stt, openrouter, cleanup, vocab,
 │                             # insert, screen, ink, assistant, tools, winsettings, operate, research,
 │                             # coding_agents, mcp, mail, calendar, speech, history, pending, recall,
-│                             # pill, memory, sandbox, update, secrets)
+│                             # pill, sliver, memory, sandbox, update, secrets)
 ├── DESIGN.md                 # Obsidian Press / Horizon design system
 └── PRODUCT.md                # Product scope and principles
 ```

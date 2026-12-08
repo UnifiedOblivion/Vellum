@@ -95,6 +95,8 @@ features = [
   # The Windows voice, the assistant's fallback without an ElevenLabs key.
   "Foundation",
   "Media_SpeechSynthesis",
+  # Native Windows local streaming speech preview (free, word-by-word while speaking).
+  "Media_SpeechRecognition",
   "Storage_Streams",
   # Screen context and circle to point: Windows' on-device OCR.
   "Media_Ocr",

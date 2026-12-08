@@ -15,6 +15,7 @@ mod history;
 mod hotkey;
 mod ink;
 mod insert;
+mod live_stt;
 mod logger;
 mod mail;
 mod mcp;
@@ -37,6 +38,7 @@ mod schedule;
 mod screen;
 mod secrets;
 mod settings;
+mod sliver;
 mod sounds;
 mod speech;
 mod sysinfo;
@@ -766,6 +768,24 @@ struct VoiceKeyStatus {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeepgramStatus {
+    masked: Option<String>,
+    from_env: bool,
+}
+
+#[tauri::command]
+fn deepgram_status() -> DeepgramStatus {
+    DeepgramStatus { masked: secrets::deepgram_masked(), from_env: secrets::deepgram_from_env() }
+}
+
+#[tauri::command]
+fn set_deepgram_key(key: String) -> Result<DeepgramStatus, String> {
+    secrets::set_deepgram(key.trim()).map_err(|e| e.to_string())?;
+    Ok(deepgram_status())
+}
+
 #[tauri::command]
 async fn eleven_status() -> VoiceKeyStatus {
     let masked = secrets::eleven_masked();
@@ -1306,6 +1326,8 @@ pub fn run() {
             builtin_terms,
             eleven_status,
             set_eleven_key,
+            deepgram_status,
+            set_deepgram_key,
             eleven_voices,
             speech_models,
             voice_preview,

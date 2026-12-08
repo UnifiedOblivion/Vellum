@@ -202,6 +202,30 @@ pub enum AnswersPosition {
     Hidden,
 }
 
+/// Visual animation shown while dictating in the overlay pill / notch.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceVisual {
+    /// Luminous accent voice orb paired with a three-layer harmonic silk wave.
+    #[default]
+    Aurora,
+    /// Luminous voice orb paired with symmetrical liquid precision bars.
+    Bars,
+    /// Vellum's classic stepped halftone dot matrix.
+    Halftone,
+}
+
+/// Inner surface material of the expanded top notch and assistant cards.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NotchSurface {
+    /// Pure jet-black hardware notch housing with a subtle ambient accent horizon glow inside cards.
+    #[default]
+    Atmospheric,
+    /// Pure jet-black notch housing with strictly neutral matte obsidian cards.
+    Obsidian,
+}
+
 /// Where the live Assistant response card appears.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -313,6 +337,10 @@ pub struct Settings {
     pub answers_position: AnswersPosition,
     #[serde(default)]
     pub assistant_position: AssistantPosition,
+    #[serde(default)]
+    pub voice_visual: VoiceVisual,
+    #[serde(default)]
+    pub notch_surface: NotchSurface,
     /// Show live dictated text and real-time cleanup/editing directly in the overlay while speaking
     /// and processing.
     pub live_preview: bool,
@@ -553,6 +581,8 @@ impl Default for Settings {
             pill_style: PillStyle::Dock,
             answers_position: AnswersPosition::WithPill,
             assistant_position: AssistantPosition::WithPill,
+            voice_visual: VoiceVisual::Aurora,
+            notch_surface: NotchSurface::Atmospheric,
             live_preview: true,
             show_idle_pill: None,
             // Visible by default: the resting pill above the taskbar shows Vellum is running.
@@ -958,23 +988,29 @@ mod tests {
         assert_eq!(s.pill_style, PillStyle::Dock);
         assert_eq!(s.answers_position, AnswersPosition::WithPill);
         assert_eq!(s.assistant_position, AssistantPosition::WithPill);
+        assert_eq!(s.voice_visual, VoiceVisual::Aurora);
+        assert_eq!(s.notch_surface, NotchSurface::Atmospheric);
         assert!(s.live_preview);
     }
 
     #[test]
     fn widget_settings_round_trip_camel_case() {
         let s: Settings = serde_json::from_str(
-            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter","livePreview":false}"#,
+            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter","voiceVisual":"bars","notchSurface":"obsidian","livePreview":false}"#,
         )
         .unwrap();
         assert_eq!(s.pill_style, PillStyle::Minimal);
         assert_eq!(s.answers_position, AnswersPosition::LeftEdge);
         assert_eq!(s.assistant_position, AssistantPosition::TopCenter);
+        assert_eq!(s.voice_visual, VoiceVisual::Bars);
+        assert_eq!(s.notch_surface, NotchSurface::Obsidian);
         assert!(!s.live_preview);
         let j = serde_json::to_string(&s).unwrap();
         assert!(j.contains(r#""pillStyle":"minimal""#));
         assert!(j.contains(r#""answersPosition":"leftEdge""#));
         assert!(j.contains(r#""assistantPosition":"topCenter""#));
+        assert!(j.contains(r#""voiceVisual":"bars""#));
+        assert!(j.contains(r#""notchSurface":"obsidian""#));
         assert!(j.contains(r#""livePreview":false"#));
     }
 

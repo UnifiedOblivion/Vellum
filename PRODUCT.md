@@ -48,7 +48,7 @@ A fast, light, open-source dictation app for Windows: a native Rust core instead
 ## Brand Commitments
 
 - Name: Vellum (fine writing parchment). A dark theme with an exceptionally polished, premium look and feel.
-- App icon: the "Dissolve V" mark on a dark squircle (`assets/icon.svg`).
+- App icon: the "Parchment Wisp" companion mark on a dark obsidian squircle (`assets/icon.svg`).
 
 ## Evidence on Hand
 

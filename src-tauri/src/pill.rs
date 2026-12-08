@@ -50,7 +50,7 @@ fn edge_hit(pos: AnswersPosition, px: i32, py: i32, (left, top, right, bottom): 
     if py < band_top || py > band_bot {
         return None;
     }
-    let strip = (6.0 * scale.max(1.0)).round() as i32;
+    let strip = (9.0 * scale.max(1.0)).round() as i32;
     match pos {
         AnswersPosition::LeftEdge if px >= left && px <= left + strip => Some(EdgeSide::Left),
         AnswersPosition::RightEdge if px <= right && px >= right - strip => Some(EdgeSide::Right),
@@ -130,6 +130,30 @@ fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, e
     menu_open && (esc || (!pinned && down && !was_down && !hover))
 }
 
+/// Grace window after the pointer leaves an unpinned side drawer or pill menu before it auto-closes.
+const LEAVE_CLOSE_GRACE: Duration = Duration::from_millis(320);
+/// If an edge drawer or menu opened and the pointer immediately pulled away before ever landing on
+/// the reported panel rect, close it after this initial settle grace.
+const INITIAL_LEAVE_GRACE: Duration = Duration::from_millis(750);
+
+fn should_auto_close(
+    menu_open: bool,
+    pinned: bool,
+    hover: bool,
+    had_hover: bool,
+    leave_elapsed: Option<Duration>,
+    open_elapsed: Option<Duration>,
+) -> bool {
+    if !menu_open || pinned || hover {
+        return false;
+    }
+    if had_hover {
+        leave_elapsed.is_some_and(|d| d >= LEAVE_CLOSE_GRACE)
+    } else {
+        open_elapsed.is_some_and(|d| d >= INITIAL_LEAVE_GRACE)
+    }
+}
+
 static ZONES: Mutex<Zones> = Mutex::new(Zones { hot: None, aside: None, menu: None });
 static MODE: Mutex<IdlePill> = Mutex::new(IdlePill::Always);
 static ANSWERS_POS: Mutex<AnswersPosition> = Mutex::new(AnswersPosition::WithPill);
@@ -184,6 +208,9 @@ pub fn set_mode(app: &AppHandle, mode: IdlePill) {
 
 pub fn set_answers_position(app: &AppHandle, pos: AnswersPosition) {
     *ANSWERS_POS.lock() = pos;
+    if !matches!(pos, AnswersPosition::LeftEdge | AnswersPosition::RightEdge) {
+        crate::sliver::hide(app);
+    }
     let mismatch = match *EDGE_DOCK.lock() {
         Some(EdgeSide::Left) => pos != AnswersPosition::LeftEdge,
         Some(EdgeSide::Right) => pos != AnswersPosition::RightEdge,
@@ -198,6 +225,7 @@ pub fn set_answers_position(app: &AppHandle, pos: AnswersPosition) {
 /// Dismiss any open edge-docked Answers panel immediately (e.g. when a dictation or live card
 /// takes over the single overlay window).
 pub fn clear_edge_dock(app: &AppHandle) {
+    crate::sliver::hide(app);
     if EDGE_DOCK.lock().take().is_some() {
         let _ = app.emit_to("overlay", "vellum://edge-dock", "none");
         let _ = app.emit_to("overlay", "vellum://edge-restored", ());
@@ -309,7 +337,7 @@ const NEAR: u64 = 33;
 
 /// How long the pointer must dwell on a screen edge before the Answers dock slides out, so
 /// crossing the seam between two monitors never triggers it accidentally.
-const EDGE_DWELL: Duration = Duration::from_millis(110);
+const EDGE_DWELL: Duration = Duration::from_millis(90);
 
 fn watch(app: AppHandle) {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -324,6 +352,10 @@ fn watch(app: AppHandle) {
     let mut was_down = false;
     let mut edge_dwell: Option<(EdgeSide, Instant)> = None;
     let mut near_edge = false;
+    let mut was_menu_open = false;
+    let mut menu_opened_at: Option<Instant> = None;
+    let mut menu_had_hover = false;
+    let mut menu_left_at: Option<Instant> = None;
     // The overlay lives all day: its handle is looked up once (Tauri's lookup and scale factor
     // each wait on the UI thread), and the scale comes straight from the window's DPI.
     let mut overlay: Option<HWND> = None;
@@ -342,6 +374,7 @@ fn watch(app: AppHandle) {
             // hovered, so sleep until set_zones, set_menu or set_answers_position changes that.
             edge_dwell = None;
             near_edge = false;
+            crate::sliver::hide(&app);
             std::thread::park();
         }
         // Read after the nap: a wake from set_menu must see the menu it just opened.
@@ -366,7 +399,7 @@ fn watch(app: AppHandle) {
             continue;
         }
 
-        // Side-edge Answers dock reveal (middle of left or right screen edge, idle only).
+        // Side-edge Answers dock reveal + visible resting native sliver (idle only).
         if edge_enabled && !menu_open && !card && EDGE_DOCK.lock().is_none() && !crate::hotkey::is_busy() {
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
             let (mut mdpi, mut mdpi_y) = (0u32, 0u32);
@@ -381,6 +414,12 @@ fn watch(app: AppHandle) {
                 let wa = mi.rcWork;
                 let work = (wa.left, wa.top, wa.right, wa.bottom);
                 let mscale = if mdpi == 0 { scale } else { f64::from(mdpi) / 96.0 };
+                let sliver_side = match ans_pos {
+                    AnswersPosition::LeftEdge => Some(crate::sliver::Side::Left),
+                    AnswersPosition::RightEdge => Some(crate::sliver::Side::Right),
+                    _ => None,
+                };
+                crate::sliver::sync(&app, sliver_side, work, mscale);
                 near_edge = near_edge_band(ans_pos, p.x, p.y, work, mscale);
                 if let Some(side) = edge_hit(ans_pos, p.x, p.y, work, mscale) {
                     let triggered = match edge_dwell {
@@ -392,6 +431,7 @@ fn watch(app: AppHandle) {
                     };
                     if triggered {
                         edge_dwell = None;
+                        crate::sliver::hide(&app);
                         crate::pipeline::position_overlay_at_point(&app, side.anchor(), p.x, p.y);
                         *EDGE_DOCK.lock() = Some(side);
                         let _ = app.emit_to("overlay", "vellum://edge-dock", side.as_str());
@@ -405,6 +445,7 @@ fn watch(app: AppHandle) {
         } else {
             edge_dwell = None;
             near_edge = false;
+            crate::sliver::hide(&app);
         }
 
         let (x, y) = (f64::from(p.x - r.left) / scale, f64::from(p.y - r.top) / scale);
@@ -416,19 +457,43 @@ fn watch(app: AppHandle) {
         // Taken every time, so an Esc that arrives as the menu closes is not left for the next one.
         let esc_pressed = ESC.swap(false, Ordering::AcqRel);
         if menu_open {
-            // A click anywhere else, or Esc, closes the menu; it never takes focus to hear either.
-            // Esc comes from the keyboard hook, which sees every press however short and keeps it
-            // from the app behind. Without the hook (a sandbox build, or a hook that failed to
-            // install) the key is polled as before.
+            if !was_menu_open {
+                was_menu_open = true;
+                menu_opened_at = Some(Instant::now());
+                menu_had_hover = hover;
+                menu_left_at = None;
+            }
+            let pinned = PINNED.load(Ordering::Relaxed);
+            if hover || pinned {
+                if hover {
+                    menu_had_hover = true;
+                }
+                menu_left_at = None;
+            } else if menu_had_hover && menu_left_at.is_none() {
+                menu_left_at = Some(Instant::now());
+            }
+            // A click anywhere else, Esc, or moving the pointer outside an unpinned menu/drawer
+            // closes it; the overlay never takes focus to hear any of them.
             let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
             let esc = esc_pressed || (!crate::hotkey::hooked() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 });
-            let pinned = PINNED.load(Ordering::Relaxed);
-            if should_close_menu(menu_open, down, was_down, hover, esc, pinned) {
+            let auto_close = should_auto_close(
+                menu_open,
+                pinned,
+                hover,
+                menu_had_hover,
+                menu_left_at.map(|t| t.elapsed()),
+                menu_opened_at.map(|t| t.elapsed()),
+            );
+            if should_close_menu(menu_open, down, was_down, hover, esc, pinned) || auto_close {
                 set_menu(&app, false);
             }
             was_down = down;
         } else {
             was_down = false;
+            was_menu_open = false;
+            menu_opened_at = None;
+            menu_had_hover = false;
+            menu_left_at = None;
         }
     }
 }
@@ -504,6 +569,19 @@ mod tests {
         // Right edge scales strip width at 150% DPI (9 px).
         assert_eq!(edge_hit(AnswersPosition::RightEdge, 1912, 520, work, 1.5), Some(EdgeSide::Right));
         assert_eq!(edge_hit(AnswersPosition::RightEdge, 1905, 520, work, 1.5), None);
+    }
+
+    #[test]
+    fn auto_closes_unpinned_menu_after_pointer_leaves() {
+        // Never closes while hovered or pinned.
+        assert!(!should_auto_close(true, false, true, true, Some(Duration::from_secs(2)), Some(Duration::from_secs(2))));
+        assert!(!should_auto_close(true, true, false, true, Some(Duration::from_secs(2)), Some(Duration::from_secs(2))));
+        // Respects the 320 ms grace after leaving.
+        assert!(!should_auto_close(true, false, false, true, Some(Duration::from_millis(200)), Some(Duration::from_secs(2))));
+        assert!(should_auto_close(true, false, false, true, Some(LEAVE_CLOSE_GRACE), Some(Duration::from_secs(2))));
+        // If opened and pointer pulled away before ever landing on the panel, closes after initial grace.
+        assert!(!should_auto_close(true, false, false, false, None, Some(Duration::from_millis(400))));
+        assert!(should_auto_close(true, false, false, false, None, Some(INITIAL_LEAVE_GRACE)));
     }
 
     #[test]

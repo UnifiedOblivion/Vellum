@@ -16,6 +16,7 @@
   import Loader from "../components/Loader.svelte";
   import Confirm from "../components/Confirm.svelte";
   import ActionGlyph from "../components/ActionGlyph.svelte";
+  import VoiceOrb from "../components/VoiceOrb.svelte";
   import PageActions from "../components/PageActions.svelte";
   import AccentPicker from "../components/AccentPicker.svelte";
   import { SECTIONS, SETTINGS, sectionFor, match, cut, type SettingRef } from "../lib/settings-index";
@@ -64,6 +65,11 @@
   let app = $state<AppInfo | null>(null);
   let measuring = $state(false);
   let confirmRemove = $state(false);
+  let dgMasked = $state<string | null>(null);
+  let dgFromEnv = $state(false);
+  let dgOpen = $state(false);
+  let dgInput = $state("");
+  let dgBusy = $state(false);
 
   /** One section at a time: the sub-nav switches the right pane, and links into Settings
    *  ("Settings → Account" on the overlay, the dock's credit) land on theirs at once. The list
@@ -195,6 +201,10 @@
     masked = ks.masked;
     fromEnv = ks.fromEnv;
     if (masked) credit.refresh();
+    api.deepgramStatus().then((r) => {
+      dgMasked = r.masked;
+      dgFromEnv = r.fromEnv;
+    }).catch(() => {});
     devices = await api.listDevices();
     devicesLoaded = true;
     app = await api.appInfo();
@@ -824,8 +834,8 @@
               <div>
                 <div class="row-label">Assistant history</div>
                 <div class="row-help">
-                  {#if s.answersPosition === "leftEdge"}Move the pointer to the middle of the left screen edge to slide out recent assistant answers.
-                  {:else if s.answersPosition === "rightEdge"}Move the pointer to the middle of the right screen edge to slide out recent assistant answers.
+                  {#if s.answersPosition === "leftEdge"}A slim tab rests on the left screen edge — hover to slide out day-grouped answers, and move away to auto-close (unless pinned).
+                  {:else if s.answersPosition === "rightEdge"}A slim tab rests on the right screen edge — hover to slide out day-grouped answers, and move away to auto-close (unless pinned).
                   {:else if s.answersPosition === "hidden"}Hidden from the desktop overlay. Past answers stay saved in History.
                   {:else}Appears as an Answers button beside the pill when you hover over it.{/if}
                 </div>
@@ -868,8 +878,52 @@
             </div>
             <div class="row">
               <div>
+                <div class="row-label">Dictation visual</div>
+                <div class="row-help">
+                  {#if s.voiceVisual === "bars"}Living accent orb paired with symmetrical liquid precision bars.
+                  {:else if s.voiceVisual === "halftone"}Vellum's classic stepped halftone dot wave.
+                  {:else}Living Parchment Wisp companion paired with a luminous velvet silk acoustic ribbon.{/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Dictation visual"
+                  bind:value={s.voiceVisual}
+                  onchange={save}
+                  options={[
+                    { value: "aurora", label: "Aurora" },
+                    { value: "bars", label: "Bars" },
+                    { value: "halftone", label: "Halftone" },
+                  ]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Notch surface</div>
+                <div class="row-help">
+                  {#if s.notchSurface === "obsidian"}Pure jet-black MacBook notch housing with strictly matte obsidian inner cards.
+                  {:else}Pure jet-black notch housing with a subtle ambient accent horizon glow inside expanded cards.{/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <Segmented
+                  label="Notch surface"
+                  bind:value={s.notchSurface}
+                  onchange={save}
+                  options={[
+                    { value: "atmospheric", label: "Atmospheric" },
+                    { value: "obsidian", label: "Obsidian" },
+                  ]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div>
                 <div class="row-label">Live dictation preview</div>
-                <div class="row-help">Show dictated words as you pause and watch cleanup or Edit rewrite text live in the overlay before it inserts.</div>
+                <div class="row-help">
+                  Streams words live as you speak ({dgMasked ? "Deepgram Nova-3" : "built-in Windows Speech, $0"}), then refines with OpenRouter STT &amp; live cleanup on release.
+                </div>
               </div>
               <div class="row-control">
                 <Switch
@@ -882,16 +936,142 @@
                 />
               </div>
             </div>
+            {#if s.livePreview}
+              <div class="row stack">
+                <div class="dg-head">
+                  <div>
+                    <div class="row-label">Deepgram streaming key <span class="dg-opt">(optional)</span></div>
+                    <div class="row-help">
+                      {#if dgMasked}Connected (<span class="mono">{dgMasked}</span>){dgFromEnv ? " via DEEPGRAM_API_KEY" : ""}. Used for sub-200 ms live word preview while speaking.
+                      {:else}Add your own Deepgram API key for studio-grade real-time Nova-3 streaming while speaking. Leave blank to use free local Windows Speech.{/if}
+                    </div>
+                  </div>
+                  {#if !dgFromEnv}
+                    <div class="dg-actions">
+                      <button class="btn sm" type="button" onclick={() => { dgOpen = !dgOpen; dgInput = ""; }}>
+                        {dgOpen ? "Cancel" : dgMasked ? "Replace key" : "Add key"}
+                      </button>
+                      {#if dgMasked && !dgOpen}
+                        <button
+                          class="btn sm danger"
+                          type="button"
+                          disabled={dgBusy}
+                          onclick={async () => {
+                            dgBusy = true;
+                            try {
+                              const r = await api.setDeepgramKey("");
+                              dgMasked = r.masked;
+                              dgFromEnv = r.fromEnv;
+                              toast("Deepgram key removed", "info");
+                            } catch (e) {
+                              toast(String(e), "error");
+                            } finally {
+                              dgBusy = false;
+                            }
+                          }}>Remove</button
+                        >
+                      {/if}
+                    </div>
+                  {/if}
+                </div>
+                {#if dgOpen && !dgFromEnv}
+                  <form
+                    class="dg-form"
+                    onsubmit={async (e) => {
+                      e.preventDefault();
+                      const v = dgInput.trim();
+                      if (!v) return;
+                      dgBusy = true;
+                      try {
+                        const r = await api.setDeepgramKey(v);
+                        dgMasked = r.masked;
+                        dgFromEnv = r.fromEnv;
+                        dgInput = "";
+                        dgOpen = false;
+                        toast("Deepgram streaming key saved");
+                      } catch (err) {
+                        toast(String(err), "error");
+                      } finally {
+                        dgBusy = false;
+                      }
+                    }}
+                  >
+                    <input class="input sm mono" type="password" placeholder="Deepgram API key" bind:value={dgInput} autocomplete="off" spellcheck="false" />
+                    <button class="btn sm primary" type="submit" disabled={dgBusy || !dgInput.trim()}>{dgBusy ? "Saving…" : "Save key"}</button>
+                  </form>
+                {/if}
+              </div>
+            {/if}
             <div class="row stack colour">
               <div class="colour-head">
                 <div>
                   <div class="row-label">Accent color</div>
-                  <div class="row-help">Highlights live activity: listening, cleanup, assistant work, and the Vellum mark.</div>
+                  <div class="row-help">Highlights live activity: the Parchment Wisp companion, waveform accents, and cleanup rewrites.</div>
                 </div>
-                <!-- The pick seen where it lives: a small copy of the listening pill. -->
+                <!-- The pick seen where it lives: a small copy of the listening pill/notch. -->
                 <span class="pill-preview" class:compact={s.pillStyle !== "dock"} aria-hidden="true">
-                  <span class="pp-lead"><ActionGlyph action="dictate" size={13} /></span>
-                  <span class="pp-voice" style:clip-path={VOICE}></span>
+                  {#if s.voiceVisual === "halftone"}
+                    <span class="pp-lead"><ActionGlyph action="dictate" size={13} /></span>
+                    <span class="pp-voice" style:clip-path={VOICE}></span>
+                  {:else}
+                    <VoiceOrb size={20} state="listening" level={0.45} />
+                    {#if s.voiceVisual === "bars"}
+                      <span class="pp-reeds">{#each [2, 5, 9, 13, 15, 11, 14, 8, 4, 2] as h, i (i)}<i style:height="{h}px"></i>{/each}</span>
+                    {:else}
+                      <svg class="pp-silk" viewBox="0 0 64 20">
+                        <defs>
+                          <linearGradient id="pp-silk-veil" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0" style:stop-color="var(--live-2)" stop-opacity="0.3" />
+                            <stop offset="0.5" style:stop-color="var(--live)" stop-opacity="0.18" />
+                            <stop offset="1" style:stop-color="var(--live-deep)" stop-opacity="0.04" />
+                          </linearGradient>
+                          <linearGradient id="pp-silk-fold" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0" style:stop-color="var(--live-pale)" stop-opacity="0.4" />
+                            <stop offset="0.42" style:stop-color="var(--live-2)" stop-opacity="0.16" />
+                            <stop offset="1" style:stop-color="var(--live-deep)" stop-opacity="0.02" />
+                          </linearGradient>
+                          <linearGradient id="pp-silk-echo" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0" style:stop-color="var(--live-2)" stop-opacity="0" />
+                            <stop offset="0.2" style:stop-color="var(--live-2)" stop-opacity="0.46" />
+                            <stop offset="0.5" style:stop-color="var(--live-pale)" stop-opacity="0.54" />
+                            <stop offset="0.82" style:stop-color="var(--live)" stop-opacity="0.42" />
+                            <stop offset="1" style:stop-color="var(--live)" stop-opacity="0" />
+                          </linearGradient>
+                          <linearGradient id="pp-silk-crest" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0" stop-color="#ffffff" stop-opacity="0" />
+                            <stop offset="0.12" style:stop-color="var(--live-pale)" stop-opacity="0.55" />
+                            <stop offset="0.32" stop-color="#ffffff" stop-opacity="0.92" />
+                            <stop offset="0.5" stop-color="#fff8ec" stop-opacity="1" />
+                            <stop offset="0.7" stop-color="#ffffff" stop-opacity="0.9" />
+                            <stop offset="0.9" style:stop-color="var(--live-pale)" stop-opacity="0.5" />
+                            <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
+                          </linearGradient>
+                          <linearGradient id="pp-silk-glint" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0.26" stop-color="#ffffff" stop-opacity="0" />
+                            <stop offset="0.48" stop-color="#fffdf6" stop-opacity="0.9" />
+                            <stop offset="0.7" stop-color="#ffffff" stop-opacity="0" />
+                          </linearGradient>
+                        </defs>
+                        <path
+                          d="M 0 10 C 10 9.6, 16 4.6, 26 5.2 C 36 5.8, 42 9.2, 50 7.6 C 56 6.6, 60 9.2, 64 10 C 58 11, 54 12.6, 47 12.4 C 38 12.2, 32 15.6, 22 14.8 C 13 14.2, 7 10.6, 0 10 Z"
+                          fill="url(#pp-silk-veil)"
+                        />
+                        <path
+                          d="M 4 10 C 12 9, 20 7.4, 30 8.4 C 40 9.4, 46 6, 54 7.2 C 58 7.8, 61 9.4, 62 10 C 56 10.8, 50 11.2, 42 10.8 C 32 10.4, 22 12.6, 12 11.6 C 8 11.2, 6 10.4, 4 10 Z"
+                          fill="url(#pp-silk-fold)"
+                        />
+                        <path class="s-line" d="M 3 10 C 12 12.6, 20 13.4, 30 11 C 40 8.6, 48 12.2, 61 10" stroke="url(#pp-silk-echo)" stroke-width="0.8" />
+                        <path class="s-line" d="M 2 10 C 12 8.6, 18 5.4, 28 7.4 C 38 9.4, 44 11.6, 52 9 C 56 7.8, 59 9.2, 62 10" stroke="url(#pp-silk-crest)" stroke-width="1.2" />
+                        <path
+                          class="s-line"
+                          d="M 2 10 C 12 8.6, 18 5.4, 28 7.4 C 38 9.4, 44 11.6, 52 9 C 56 7.8, 59 9.2, 62 10"
+                          stroke="url(#pp-silk-glint)"
+                          stroke-width="0.5"
+                          transform="translate(0 -0.45)"
+                        />
+                      </svg>
+                    {/if}
+                  {/if}
                   <span class="pp-word">Listening</span>
                 </span>
               </div>
@@ -1170,6 +1350,34 @@
       padding: 0 10px 0 12px;
     }
   }
+  .dg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+  }
+  .dg-opt {
+    font-weight: 450;
+    color: var(--text-3);
+  }
+  .dg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .dg-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin-top: 8px;
+  }
+  .dg-form .input {
+    flex: 1;
+    min-width: 0;
+  }
   @media (forced-colors: active) {
     .models,
     .m {
@@ -1216,6 +1424,34 @@
     border-radius: 3px;
     background: rgb(255 255 255 / 0.14);
     color: var(--text);
+  }
+  .dg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+  }
+  .dg-opt {
+    font-weight: 450;
+    color: var(--text-3);
+  }
+  .dg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .dg-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin-top: 8px;
+  }
+  .dg-form .input {
+    flex: 1;
+    min-width: 0;
   }
   @media (forced-colors: active) {
     .hit mark {
@@ -1782,6 +2018,33 @@
     color: var(--text);
     font: 500 12px / 1 var(--face-ui);
   }
+  /* The Aurora visual held still: the overlay's silk layers (veil, fold, accent echo, pearl crest
+     and its glint) drawn once at this size. */
+  .pp-silk {
+    flex: none;
+    width: 64px;
+    height: 20px;
+    overflow: visible;
+  }
+  .pp-silk .s-line {
+    fill: none;
+    stroke-linecap: round;
+  }
+  /* The Bars visual held still: machined pearl reeds with tips catching the main colour. */
+  .pp-reeds {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 20px;
+    padding: 0 2px;
+  }
+  .pp-reeds i {
+    display: block;
+    width: 2px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, var(--live-2) 0%, #f1f1f5 24%, #ffffff 50%, #c4c4ce 76%, var(--live) 100%);
+  }
 
   /* ---------- narrow: a row with a wide control puts it under its words; a switch and a short
      two-option segmented control stay beside them ---------- */
@@ -1910,6 +2173,34 @@
   }
   .upd-md :global(a:hover) {
     text-decoration-color: currentColor;
+  }
+  .dg-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+  }
+  .dg-opt {
+    font-weight: 450;
+    color: var(--text-3);
+  }
+  .dg-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .dg-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin-top: 8px;
+  }
+  .dg-form .input {
+    flex: 1;
+    min-width: 0;
   }
   @media (forced-colors: active) {
     .pill-preview,

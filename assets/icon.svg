@@ -1,41 +1,104 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- Vellum app icon: the Dissolve V. The left arm is one solid stroke (the writing); the right
-       arm breaks into violet slats (the voice).
-       Drawn with the mark's bold geometry so the slats still read at small sizes. -->
+  <!-- Vellum app icon: "Parchment Wisp" — a luminous domed parchment-scroll companion whose right
+       edge dissolves into OblivionForge horizontal acoustic slats on pure dark obsidian (#09090b). -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1a1926"/>
-      <stop offset="1" stop-color="#07070a"/>
+      <stop offset="0" stop-color="#0f0f14"/>
+      <stop offset="1" stop-color="#060608"/>
     </linearGradient>
-    <radialGradient id="lamp" cx="0.62" cy="0.22" r="0.7">
-      <stop offset="0" stop-color="#7a68e0" stop-opacity="0.28"/>
-      <stop offset="1" stop-color="#7a68e0" stop-opacity="0"/>
+    <radialGradient id="aura" cx="0.54" cy="0.46" r="0.56">
+      <stop offset="0" stop-color="#8266ff" stop-opacity="0.26"/>
+      <stop offset="0.55" stop-color="#533bc4" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#09090b" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="slat" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="90">
-      <stop offset="0" stop-color="#b3a6f7"/>
-      <stop offset="0.55" stop-color="#7a68e0"/>
-      <stop offset="1" stop-color="#6655d2"/>
+    <path id="wisp-body" d="
+      M 21 72 C 23 64, 23 54, 23.5 46 C 24.5 27, 36.5 17, 51 17
+      C 63 17, 71.5 23, 74.5 31 C 75.3 33, 73.9 34.8, 71.6 34.8
+      L 64.5 34.8 C 61.9 34.8, 61.9 39.0, 64.5 39.0
+      L 73.2 39.0 C 75.8 39.0, 75.8 43.4, 73.2 43.4
+      L 61.5 43.4 C 58.8 43.4, 58.8 48.0, 61.5 48.0
+      L 78.0 48.0 C 80.7 48.0, 80.7 52.8, 78.0 52.8
+      L 61.5 52.8 C 58.8 52.8, 58.8 57.4, 61.5 57.4
+      L 71.5 57.4 C 74.1 57.4, 74.1 61.8, 71.5 61.8
+      L 63.5 61.8 C 61.0 61.8, 61.0 66.0, 63.5 66.0
+      L 68.2 66.0 C 70.6 66.0, 70.6 70.2, 68.2 70.2
+      L 62.8 70.2 C 60.4 70.2, 59.6 74.8, 57.2 78.8
+      C 54.4 83.2, 49.8 85.2, 44.5 85.2 L 24 85.2 Z
+    "/>
+    <clipPath id="body-clip"><use href="#wisp-body"/></clipPath>
+    <linearGradient id="mesh" gradientUnits="userSpaceOnUse" x1="18" y1="84" x2="76" y2="18">
+      <stop offset="0" stop-color="#3422b4"/>
+      <stop offset="0.34" stop-color="#8266ff"/>
+      <stop offset="0.68" stop-color="#d4b0ff"/>
+      <stop offset="0.92" stop-color="#fff0d9"/>
+      <stop offset="1" stop-color="#fff9ec"/>
     </linearGradient>
-    <linearGradient id="arm" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#dcdae8"/>
+    <radialGradient id="cream" cx="68%" cy="27%" r="44%">
+      <stop offset="0" stop-color="#fff4d6" stop-opacity="0.98"/>
+      <stop offset="0.46" stop-color="#f9e4ff" stop-opacity="0.62"/>
+      <stop offset="1" stop-color="#8266ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spec" cx="38%" cy="25%" r="30%">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.68"/>
+      <stop offset="0.55" stop-color="#e8d8ff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="deep" cx="28%" cy="76%" r="44%">
+      <stop offset="0" stop-color="#2a1b96" stop-opacity="0.92"/>
+      <stop offset="0.52" stop-color="#5f44e8" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#8266ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="crease" cx="30%" cy="74%" r="22%">
+      <stop offset="0" stop-color="#14094c" stop-opacity="0.46"/>
+      <stop offset="0.65" stop-color="#14094c" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#14094c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lip" gradientUnits="userSpaceOnUse" x1="12" y1="72" x2="43" y2="72">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.06"/>
+      <stop offset="0.6" stop-color="#e8d8ff" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#fff8ec" stop-opacity="0.72"/>
     </linearGradient>
-    <clipPath id="right"><path d="M50 66 L70 12 H92 L60 90 H50 Z"/></clipPath>
+    <linearGradient id="curl" gradientUnits="userSpaceOnUse" x1="12" y1="79" x2="54" y2="79">
+      <stop offset="0" stop-color="#281990"/>
+      <stop offset="0.34" stop-color="#4a34ce"/>
+      <stop offset="0.68" stop-color="#8a6eff"/>
+      <stop offset="0.88" stop-color="#dec9ff"/>
+      <stop offset="1" stop-color="#fff7ea"/>
+    </linearGradient>
+    <linearGradient id="dash" gradientUnits="userSpaceOnUse" x1="74" y1="36" x2="90" y2="66">
+      <stop offset="0" stop-color="#fff0dd"/>
+      <stop offset="0.28" stop-color="#d4b0ff"/>
+      <stop offset="0.72" stop-color="#8d72ff"/>
+      <stop offset="1" stop-color="#6b52e8"/>
+    </linearGradient>
   </defs>
+
   <rect width="512" height="512" rx="116" fill="url(#bg)"/>
-  <rect width="512" height="512" rx="116" fill="url(#lamp)"/>
-  <rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#c9befa" stroke-opacity="0.14" stroke-width="3"/>
-  <g transform="translate(256 262) scale(3.35) translate(-50 -51)">
-    <path fill="url(#arm)" d="M8 12 H30 L50 66 V90 H40 Z"/>
-    <g clip-path="url(#right)" fill="url(#slat)">
-      <rect x="40" y="54" width="60" height="36"/>
-      <rect x="40" y="12" width="46.5" height="6.3"/>
-      <rect x="89.7" y="12" width="10.3" height="6.3"/>
-      <rect x="40" y="22.5" width="42.19" height="6.7"/>
-      <rect x="85.14" y="22.5" width="14.86" height="6.7"/>
-      <rect x="40" y="33" width="37.88" height="7.1"/>
-      <rect x="80.58" y="33" width="19.42" height="7.1"/>
-      <rect x="40" y="43.5" width="60" height="7.5"/>
+  <rect width="512" height="512" rx="116" fill="url(#aura)"/>
+  <rect x="3" y="3" width="506" height="506" rx="113" fill="none" stroke="#d8c8ff" stroke-opacity="0.14" stroke-width="3"/>
+
+  <g transform="translate(256 260) scale(4.7) translate(-50.5 -52)">
+    <g clip-path="url(#body-clip)">
+      <rect x="14" y="14" width="74" height="76" fill="url(#mesh)"/>
+      <rect x="14" y="14" width="74" height="76" fill="url(#deep)"/>
+      <rect x="14" y="14" width="74" height="76" fill="url(#cream)"/>
+      <rect x="14" y="14" width="74" height="76" fill="url(#spec)"/>
+      <rect x="14" y="14" width="74" height="76" fill="url(#crease)"/>
+    </g>
+    <path fill="url(#curl)" d="
+      M 11.8 72.2 L 43.2 72.2 C 43.2 79.5, 46.8 83.4, 51.6 83.8
+      C 49.0 85.6, 45.6 86.4, 41.6 86.4 L 24.2 86.4
+      C 16.5 86.4, 11.8 80.2, 11.8 72.2 Z
+    "/>
+    <path d="M 12.6 72.5 L 43.0 72.5" stroke="url(#lip)" stroke-width="0.9" stroke-linecap="round"/>
+    <g fill="#09090b">
+      <rect x="31.1" y="38.2" width="6.2" height="14.4" rx="3.1" transform="rotate(11 34.2 45.4)"/>
+      <rect x="42.9" y="38.2" width="6.2" height="14.4" rx="3.1" transform="rotate(11 46.0 45.4)"/>
+    </g>
+    <g fill="url(#dash)">
+      <rect x="76.8" y="39.0" width="7.4" height="4.4" rx="2.2"/>
+      <rect x="81.8" y="48.0" width="7.8" height="4.8" rx="2.4"/>
+      <rect x="75.2" y="57.4" width="9.2" height="4.4" rx="2.2"/>
     </g>
   </g>
 </svg>

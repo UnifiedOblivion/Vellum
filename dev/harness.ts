@@ -89,6 +89,8 @@ const settings = {
   pillStyle: (q.get("style") as "dock" | "compact" | "minimal") || "dock",
   answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || "withPill",
   assistantPosition: (q.get("assistantPos") as "withPill" | "topCenter" | "bottomCenter") || "withPill",
+  voiceVisual: (q.get("visual") as "aurora" | "bars" | "halftone") || "aurora",
+  notchSurface: (q.get("surface") as "atmospheric" | "obsidian") || "atmospheric",
   livePreview: q.get("livePreview") !== "0",
   idlePill: "always",
   temperatureUnit: "fahrenheit",
@@ -1015,6 +1017,8 @@ function answer(cmd: string, args: Args): unknown {
       return null;
     }
     if (cmd === "pill_pin") return null;
+    if (cmd === "deepgram_status") return { masked: null, fromEnv: false };
+    if (cmd === "set_deepgram_key") return { masked: null, fromEnv: false };
     if (cmd === "pill_paste") {
       const { copy = false } = (args ?? {}) as { copy?: boolean };
       if (!copy) void emit("vellum://pill-menu", false);

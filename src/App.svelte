@@ -806,8 +806,9 @@
     inset: 0;
     pointer-events: auto; /* nothing hidden behind the intro can be clicked by accident */
     background:
-      radial-gradient(ellipse 60% 46% at 50% 100%, rgb(255 255 255 / 0.06), transparent 72%),
-      radial-gradient(ellipse 40% 34% at 50% 40%, rgb(255 255 255 / 0.04), transparent 70%),
+      radial-gradient(ellipse 60% 46% at 50% 100%, rgb(255 255 255 / 0.055), transparent 72%),
+      radial-gradient(ellipse 38% 34% at 50% 40%, rgb(var(--live-rgb) / 0.16), transparent 68%),
+      radial-gradient(ellipse 22% 20% at 52% 36%, rgb(255 244 214 / 0.07), transparent 70%),
       #050506;
   }
   /* The voice horizon rises under the lockup: a halftone ridge in cobalt and ice. */

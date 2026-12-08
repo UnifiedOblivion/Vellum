@@ -88,7 +88,7 @@ export function swatch(hue: number | null): string {
   return hue == null ? "#8b7af0" : hex(palette(hue).live);
 }
 
-const VARS = ["--live", "--live-2", "--live-pale", "--live-deep", "--live-rgb", "--live-2-rgb", "--mark-1", "--mark-2", "--mark-3"];
+const VARS = ["--live", "--live-2", "--live-pale", "--live-deep", "--live-rgb", "--live-2-rgb", "--live-deep-rgb", "--mark-1", "--mark-2", "--mark-3"];
 
 /** Point the `--live*` tokens at a hue, or back at tokens.css's violet for `null`. */
 export function applyAccent(hue: number | null | undefined, root: HTMLElement = document.documentElement) {
@@ -103,6 +103,7 @@ export function applyAccent(hue: number | null | undefined, root: HTMLElement = 
   root.style.setProperty("--live-deep", hex(p.deep));
   root.style.setProperty("--live-rgb", rgbVar(p.live));
   root.style.setProperty("--live-2-rgb", rgbVar(p.live2));
+  root.style.setProperty("--live-deep-rgb", rgbVar(p.deep));
   root.style.setProperty("--mark-1", hex(p.mark1));
   root.style.setProperty("--mark-2", hex(p.mark2));
   root.style.setProperty("--mark-3", hex(p.mark3));

@@ -12,6 +12,7 @@
   import Mark from "../components/Mark.svelte";
   import Loader from "../components/Loader.svelte";
   import ActionGlyph from "../components/ActionGlyph.svelte";
+  import VoiceOrb from "../components/VoiceOrb.svelte";
   import AnswersPanel from "./AnswersPanel.svelte";
 
   // 32 precision reeds of 2px with 2px gaps: 126px of voice, whole pixels so every reed is crisp.
@@ -24,6 +25,9 @@
   let pillStyle = $state<Settings["pillStyle"]>("dock");
   let answersPosition = $state<Settings["answersPosition"]>("withPill");
   let assistantPosition = $state<Settings["assistantPosition"]>("withPill");
+  let voiceVisual = $state<Settings["voiceVisual"]>("aurora");
+  let notchSurface = $state<Settings["notchSurface"]>("atmospheric");
+  let waveTick = $state(0);
   let livePreview = $state(true);
   let liveText = $state<LiveTextEvent | null>(null);
   let liveScroll: HTMLElement | undefined = $state();
@@ -39,6 +43,98 @@
   const env = new VoiceEnvelope({ ceiling: 0.09, curve: 0.58, attack: 0.78, release: 0.68, gate: 0.004 });
   // Bars feather towards the mic well and the label, so the row reads as one voice shape.
   const taper = Array.from({ length: BARS }, (_, i) => 0.76 + 0.24 * Math.sin((Math.PI * i) / (BARS - 1)));
+  /** 18 symmetrical indices for the Liquid Bars visual (mapped across the latest readings). */
+  const LIQUID_BARS = 18;
+  const liquidTaper = Array.from({ length: LIQUID_BARS }, (_, i) => {
+    const u = i / (LIQUID_BARS - 1);
+    return 0.34 + 0.66 * Math.sin(Math.PI * u);
+  });
+  const currentLevel = $derived(levels[levels.length - 1] ?? 0);
+  /* Velvet Silk Ribbon: 23 points across a 128 × 28 track. Every shape it draws keeps the same
+     commands at any level, flat (writing) included, so the paths' CSS `d` transition can carry
+     the silk from one reading to the next and settle it onto the horizon when writing starts. */
+  const SILK_W = 128;
+  const SILK_MID = 14;
+  const SILK_STEPS = 22;
+  /** The voice under a point of the ribbon: the nearest readings, lightly smoothed, so one loud
+   *  reading swells the silk instead of kinking it. */
+  function silkEnergy(ls: number[], u: number, floor: number) {
+    const n = ls.length;
+    const i = Math.min(n - 1, Math.floor(u * n));
+    const a = ls[Math.max(0, i - 1)] ?? floor;
+    const b = ls[i] ?? floor;
+    const c = ls[Math.min(n - 1, i + 1)] ?? floor;
+    return Math.max(floor, (a + 2 * b + c) / 4);
+  }
+  /** Quadratic curves through the points' midpoints: one M, then Qs, then an L to the last point. */
+  function silkCurve(pts: [number, number][], move: boolean) {
+    let s = `${move ? "M" : " L"} ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(2)}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+      const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+      s += ` Q ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(2)} ${mx.toFixed(1)} ${my.toFixed(2)}`;
+    }
+    const lp = pts[pts.length - 1];
+    return `${s} L ${lp[0].toFixed(1)} ${lp[1].toFixed(2)}`;
+  }
+  /** A closed silk sheet that tapers to nothing at both ends; `under` sets how far it falls below
+   *  its crest. Flat, it is a hairline lens on the horizon. */
+  function auroraEnvelope(ls: number[], tickNo: number, phaseOffset: number, freq: number, ampScale: number, flat: boolean, under = 0.72): string {
+    const topPts: [number, number][] = [];
+    const botPts: [number, number][] = [];
+    for (let i = 0; i <= SILK_STEPS; i++) {
+      const u = i / SILK_STEPS;
+      const x = u * SILK_W;
+      const envWin = Math.sin(Math.PI * u) ** 1.45;
+      if (flat) {
+        topPts.push([x, SILK_MID - 0.85 * envWin]);
+        botPts.push([x, SILK_MID + 0.85 * envWin * under]);
+        continue;
+      }
+      const energy = silkEnergy(ls, u, 0.09);
+      const carrier =
+        0.58 +
+        0.42 * Math.sin(u * Math.PI * freq + tickNo * 0.38 + phaseOffset) +
+        0.24 * Math.sin(u * Math.PI * (freq * 1.65) - tickNo * 0.26 + phaseOffset * 1.35);
+      const lift = Math.max(0.4, carrier) * envWin * energy * 10.6 * ampScale;
+      const skew = Math.sin(u * Math.PI * (freq * 0.85) + tickNo * 0.31 + phaseOffset) * envWin * energy * 3.0;
+      topPts.push([x, SILK_MID - lift + skew]);
+      botPts.push([x, SILK_MID + lift * under + skew]);
+    }
+    return `${silkCurve(topPts, true)}${silkCurve(botPts.reverse(), false)} Z`;
+  }
+  /** A filament along the silk (the crest, or its accent echo); flat, the horizon itself. */
+  function auroraPath(ls: number[], tickNo: number, phaseOffset: number, freq: number, ampScale: number, flat: boolean): string {
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= SILK_STEPS; i++) {
+      const u = i / SILK_STEPS;
+      const x = u * SILK_W;
+      if (flat) {
+        pts.push([x, SILK_MID]);
+        continue;
+      }
+      const envWin = Math.sin(Math.PI * u) ** 1.35;
+      const energy = silkEnergy(ls, u, 0.08);
+      const wave =
+        Math.sin(u * Math.PI * freq + tickNo * 0.4 + phaseOffset) * 0.72 +
+        Math.sin(u * Math.PI * (freq * 1.7) - tickNo * 0.29 + phaseOffset * 1.4) * 0.28;
+      pts.push([x, SILK_MID + wave * envWin * energy * 11.4 * ampScale]);
+    }
+    return silkCurve(pts, true);
+  }
+  /** The ribbon's layers for the latest reading, deep veil to crest. Read only while the Aurora
+   *  visual is on screen, so nothing is built for the other visuals. */
+  const silk = $derived.by(() => {
+    const flat = phase === "processing";
+    const css = (d: string) => `path("${d}")`;
+    const crest = css(auroraPath(levels, waveTick, 0, 3.25, 0.96, flat));
+    return {
+      veil: css(auroraEnvelope(levels, waveTick, 0.2, 2.1, 1.08, flat, 0.82)),
+      fold: css(auroraEnvelope(levels, waveTick, 1.85, 3.1, 0.78, flat, 0.56)),
+      echo: css(auroraPath(levels, waveTick, 1.45, 2.55, 0.9, flat)),
+      crest,
+    };
+  });
   /** How many rows of dots a level lights on each side of the middle row: none under 0.2 (a quiet
    *  room: the envelope's carrier ripple stays between 0.1 and 0.17, so silence is one still line
    *  and writes nothing), then one, two or three. Whole rows only, so a dot is never cut. */
@@ -81,6 +177,12 @@
   /** A research result: its card is headed as one, with the note glyph instead of the voice. */
   const research = $derived(!!last && (!!last.heading || !!last.offer?.action.startsWith("openNote:")));
   const lastRunningTool = $derived(last?.tools.find((t) => t.state === "running") ?? null);
+  /** True while the assistant is actively searching the web or researching pages — swaps the
+   *  Parchment Wisp indicator to Vellum's sculpted Celestial Meridian Globe. */
+  const searchingWeb = $derived(
+    !!lastRunningTool &&
+      (/^Searching "/i.test(lastRunningTool.label) || /\b(research|web|pages?|browsing|fetching)\b/i.test(lastRunningTool.label)),
+  );
   const lastToolCount = $derived(last?.tools.length ?? 0);
   const lastToolsDone = $derived(last?.tools.filter((t) => t.state === "ok").length ?? 0);
   const stageTop = $derived(phase === "answer" ? (assistantPosition === "topCenter" || (assistantPosition === "withPill" && top)) : top);
@@ -238,6 +340,8 @@
       pillStyle = s.pillStyle ?? "dock";
       answersPosition = s.answersPosition ?? "withPill";
       assistantPosition = s.assistantPosition ?? "withPill";
+      voiceVisual = s.voiceVisual ?? "aurora";
+      notchSurface = s.notchSurface ?? "atmospheric";
       livePreview = s.livePreview ?? true;
       idleMode = s.idlePill;
       historyEnabled = s.historyEnabled;
@@ -315,6 +419,7 @@
         // Every reading shifts the row; the envelope keeps it moving through pauses. A little
         // grain per bar keeps loud stretches from looking like a flat plateau.
         const v = env.next(l);
+        waveTick = (waveTick + 1) % 10000;
         levels = [...levels.slice(1), v > 0.2 ? v * (0.84 + Math.random() * 0.16) : v];
       }),
       on<OverlayState>("vellum://overlay", (s) => {
@@ -692,6 +797,8 @@
       answersLoading,
       answersSelectedId,
       answersPinned,
+      voiceVisual,
+      notchSurface,
       livePreview,
       showLiveTray,
       historyEnabled,
@@ -740,6 +847,7 @@
     <section
       class="card answer"
       class:notch-top={stageTop}
+      class:atmospheric={notchSurface === "atmospheric"}
       class:live={speaking || thinking || !!alert?.ringing}
       class:alarm={!!alert?.alarm}
       role="group"
@@ -749,51 +857,56 @@
       out:leave
     >
       {#if stageTop}
-        <svg class="top-ear left" viewBox="0 0 16 16" aria-hidden="true">
-          <path class="ear-fill" d="M 0 0 A 16 16 0 0 1 16 16 L 16 0 Z" />
-          <path class="ear-rim" d="M 0 0.5 A 15.5 15.5 0 0 1 15.5 16" />
+        <svg class="top-ear left" viewBox="0 0 18 18" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 18 18 0 0 1 18 18 L 18 0 Z" />
         </svg>
-        <svg class="top-ear right" viewBox="0 0 16 16" aria-hidden="true">
-          <path class="ear-fill" d="M 0 0 A 16 16 0 0 1 16 16 L 16 0 Z" />
-          <path class="ear-rim" d="M 0 0.5 A 15.5 15.5 0 0 1 15.5 16" />
+        <svg class="top-ear right" viewBox="0 0 18 18" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 18 18 0 0 1 18 18 L 18 0 Z" />
         </svg>
       {/if}
-      <div class="card-surface">
       <!-- Screen readers hear the finished answer (or the error), not every streamed word. -->
       <p class="sr" aria-live="polite">{thinking ? "" : last.error || last.a.trim()}</p>
-      <header>
+      <header class="notch-bar">
         {#if alert?.alarm}
           <span class="bell" class:ringing={alert.ringing} aria-hidden="true">{@html icons.alarm}</span>
-        {:else if research && !speaking && !thinking}
+        {:else if research && !speaking && !thinking && !searchingWeb}
           <span class="glyph" aria-hidden="true">{@html icons.note}</span>
         {:else}
-          <span class="voice" class:on={speaking || !!lastRunningTool} class:lit={speaking || thinking} aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <VoiceOrb size={21} state={searchingWeb ? "searching" : speaking ? "speaking" : thinking || !!lastRunningTool ? "thinking" : "idle"} />
         {/if}
         <span class="title"
           >{alert?.alarm
             ? alert.ringing
               ? "Alarm ringing"
               : "Alarm"
-            : research
-              ? last.heading || "Research"
-              : last.reminder
-                ? "Reminder"
-                : speaking
-                  ? "Speaking"
-                  : lastRunningTool
-                    ? "Working"
-                    : thinking
-                      ? "Thinking"
-                      : "Vellum"}</span
+            : searchingWeb
+              ? /research|page/i.test(lastRunningTool?.label ?? "")
+                ? "Researching"
+                : "Searching"
+              : research
+                ? last.heading || "Research"
+                : last.reminder
+                  ? "Reminder"
+                  : speaking
+                    ? "Speaking"
+                    : lastRunningTool
+                      ? "Working"
+                      : thinking
+                        ? "Thinking"
+                        : "Vellum"}</span
         >
         {#if lastToolCount > 0 && !alert}
           <span class="step-pill num" class:live={!!lastRunningTool}>
-            {#if lastRunningTool}{lastToolsDone + 1}/{lastToolCount}{:else}{lastToolCount} {lastToolCount === 1 ? "step" : "steps"}{/if}
+            <i class="sp-dot" aria-hidden="true"></i>
+            <span class="sp-txt"
+              >{#if lastRunningTool}<b>{lastToolsDone + 1}</b><span class="sp-of">/{lastToolCount}</span>{:else}<b>{lastToolCount}</b> {lastToolCount === 1 ? "step" : "steps"}{/if}</span
+            >
           </span>
         {/if}
         {#if speaking}<button class="b slim pill-act" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
         <button class="b quiet round-act" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
       </header>
+      <div class="card-surface">
       {#if last.q && turns.length === 1 && !alert}
         <button
           class="prompt-band"
@@ -856,8 +969,8 @@
       </div>
       <footer>
         {#if waiting}
-          <button class="b go" onclick={() => answer(true)}>{@html icons.check}Confirm</button>
-          <button class="b" onclick={() => answer(false)}>Cancel</button>
+          <button class="b pill-btn cancel-pill" onclick={() => answer(false)}>Cancel</button>
+          <button class="b pill-btn go confirm-pill" onclick={() => answer(true)}>{@html icons.check}Confirm</button>
         {:else if alert}
           <button class="b go" onclick={() => act("dismiss")}>{@html icons.check}Dismiss</button>
           {#if alert.snooze}<button class="b" onclick={() => act("snooze")}>{@html icons.alarm}Snooze 10 min</button>{/if}
@@ -1032,6 +1145,7 @@
       closing={surfaceClosing}
       top={stageTop}
       dock={edgeDock}
+      surface={notchSurface}
       pinned={answersPinned}
       stamp={answersStamp}
       {copiedId}
@@ -1046,10 +1160,10 @@
       onopenprivacy={() => api.pillAction("openPrivacy")}
       onopenhistory={() => api.pillAction("openHistory")}
     />
-  {:else if showLiveTray && liveText}
+  {:else if showLiveTray && liveText && !top}
     <section
       class="live-tray"
-      class:top={stageTop}
+      class:atmospheric={notchSurface === "atmospheric"}
       class:active={liveText.stage !== "done"}
       class:editing={liveText.stage === "editing"}
       aria-live="polite"
@@ -1105,19 +1219,21 @@
         </button>
       {/if}
     </div>
-    <div class="pill-wrap" class:notch-top={top && phase !== "answer"} class:hidden={look === "hidden"}>
+    <div class="pill-wrap" class:notch-top={top && phase !== "answer"} class:notch-expanded={top && showLiveTray && phase !== "answer"} class:hidden={look === "hidden"}>
       {#if top && phase !== "answer" && look !== "hidden"}
-        <svg class="pill-ear left" viewBox="0 0 12 12" aria-hidden="true">
-          <path class="ear-fill" d="M 0 0 A 12 12 0 0 1 12 12 L 12 0 Z" />
+        <svg class="pill-ear left" viewBox="0 0 18 18" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 18 18 0 0 1 18 18 L 18 0 Z" />
         </svg>
-        <svg class="pill-ear right" viewBox="0 0 12 12" aria-hidden="true">
-          <path class="ear-fill" d="M 0 0 A 12 12 0 0 1 12 12 L 12 0 Z" />
+        <svg class="pill-ear right" viewBox="0 0 18 18" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 18 18 0 0 1 18 18 L 18 0 Z" />
         </svg>
       {/if}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
         class="pill {look} style-{pillStyle}"
         class:notch-top={top && phase !== "answer"}
+        class:with-live={top && showLiveTray && phase !== "answer"}
+        class:atmospheric={notchSurface === "atmospheric"}
         class:processing={phase === "processing"}
         class:listening={phase === "listening"}
         class:paused={paused && look === "resting"}
@@ -1133,9 +1249,18 @@
         oncontextmenu={(e) => (look === "ready" || look === "resting" || look === "menu") && togglePill(e)}
         onkeydown={() => {}}
       >
+      <div class="pill-row">
       {#if look === "resting"}
         {#if pillStyle === "minimal"}
           <span class="min-bar" class:paused aria-hidden="true"></span>
+        {:else if top}
+          <span class="notch-dots" aria-hidden="true">
+            {#if paused}
+              <i class="pbar"></i><i class="pbar"></i>
+            {:else}
+              <i></i><i></i><i></i><i></i>
+            {/if}
+          </span>
         {:else}
           <span class="rest-mark" aria-hidden="true">
             {#if paused}
@@ -1146,14 +1271,88 @@
           </span>
         {/if}
       {:else if look === "ready" || look === "menu"}
-        <span class="ready-lead" class:paused>{#if paused}{@html icons.pause}{:else}<ActionGlyph action="dictate" size={13} />{/if}</span>
-        {#if paused}<span class="ready-hint">Paused</span>{:else}<span class="ready-hint">{@render caps(keys.dictate)}{#if pillStyle === "dock"}<span>to dictate</span>{/if}</span>{/if}
+        {#if paused}
+          <span class="ready-lead paused">{@html icons.pause}</span>
+          <span class="ready-hint">Paused</span>
+        {:else}
+          {#if voiceVisual !== "halftone" || top}
+            <VoiceOrb size={19} state="idle" />
+          {:else}
+            <span class="ready-lead"><ActionGlyph action="dictate" size={13} /></span>
+          {/if}
+          <span class="ready-hint">{#if top && pillStyle === "dock"}<span>Hold</span>{/if}{@render caps(keys.dictate)}{#if pillStyle === "dock"}<span>{top ? "to speak" : "to dictate"}</span>{/if}</span>
+        {/if}
         <span class="ready-chev" aria-hidden="true">{@html icons.chevron}</span>
       {:else if phase === "listening" || phase === "processing"}
-        <span class="lead" class:lock={st?.handsFree}>
-          {#if phase === "processing"}<Mark size={18} mode="loop" />{:else if st?.handsFree}{@html icons.lock}{:else}<ActionGlyph action={st?.mode === "command" ? "edit" : st?.mode === "ask" ? "ask" : "dictate"} size={15} />{/if}
-        </span>
-        <span class="wave" aria-hidden="true"><b style:clip-path={outline(levels, phase === "processing")}></b></span>
+        {#if voiceVisual === "halftone"}
+          <span class="lead" class:lock={st?.handsFree}>
+            {#if phase === "processing"}<Mark size={18} mode="loop" />{:else if st?.handsFree}{@html icons.lock}{:else}<ActionGlyph action={st?.mode === "command" ? "edit" : st?.mode === "ask" ? "ask" : "dictate"} size={15} />{/if}
+          </span>
+          <span class="wave" aria-hidden="true"><b style:clip-path={outline(levels, phase === "processing")}></b></span>
+        {:else}
+          <span class="orb-slot" class:lock={st?.handsFree && phase === "listening"}>
+            {#if st?.handsFree && phase === "listening"}
+              <span class="lead lock">{@html icons.lock}</span>
+            {:else}
+              <VoiceOrb size={21} state={phase === "processing" ? "thinking" : "listening"} level={currentLevel} />
+            {/if}
+          </span>
+          {#if voiceVisual === "bars"}
+            <span class="liquid-bars" class:processing={phase === "processing"} aria-hidden="true">
+              {#each liquidTaper as weight, i (i)}
+                {@const rawL = levels[Math.min(levels.length - 1, Math.floor(((i + 0.5) / LIQUID_BARS) * levels.length))] ?? 0.1}
+                {@const h = phase === "processing" ? 2 : Math.max(2, Math.round((0.12 + rawL * 0.92) * weight * 22))}
+                <i style:height="{h}px"></i>
+              {/each}
+            </span>
+          {:else}
+            <span class="aurora-wave" class:processing={phase === "processing"} aria-hidden="true">
+              <svg viewBox="0 0 128 28" preserveAspectRatio="none">
+                <defs>
+                  <!-- Silk sheets are lit from above: pale at the crest, the main colour through
+                       the body, falling to its deep shade underneath. No pearl in the fills, so
+                       the overlapping layers stay clear instead of greying. -->
+                  <linearGradient id="ov-aw-veil" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.26" />
+                    <stop offset="0.5" style:stop-color="var(--live, #8b7af0)" stop-opacity="0.16" />
+                    <stop offset="1" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0.04" />
+                  </linearGradient>
+                  <linearGradient id="ov-aw-fold" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.38" />
+                    <stop offset="0.42" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.15" />
+                    <stop offset="1" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0.02" />
+                  </linearGradient>
+                  <linearGradient id="ov-aw-echo" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0" />
+                    <stop offset="0.16" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.44" />
+                    <stop offset="0.5" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.52" />
+                    <stop offset="0.84" style:stop-color="var(--live, #8b7af0)" stop-opacity="0.4" />
+                    <stop offset="1" style:stop-color="var(--live, #8b7af0)" stop-opacity="0" />
+                  </linearGradient>
+                  <linearGradient id="ov-aw-spine" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="0.1" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.5" />
+                    <stop offset="0.3" stop-color="#ffffff" stop-opacity="0.9" />
+                    <stop offset="0.5" stop-color="#fff8ec" stop-opacity="1" />
+                    <stop offset="0.7" stop-color="#ffffff" stop-opacity="0.9" />
+                    <stop offset="0.9" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.5" />
+                    <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
+                  </linearGradient>
+                  <linearGradient id="ov-aw-glint" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0.26" stop-color="#ffffff" stop-opacity="0" />
+                    <stop offset="0.5" stop-color="#fffdf6" stop-opacity="0.9" />
+                    <stop offset="0.74" stop-color="#ffffff" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path class="aw-veil" style:d={silk.veil} fill="url(#ov-aw-veil)" />
+                <path class="aw-fold" style:d={silk.fold} fill="url(#ov-aw-fold)" />
+                <path class="aw-echo" style:d={silk.echo} stroke="url(#ov-aw-echo)" />
+                <path class="aw-front" style:d={silk.crest} stroke="url(#ov-aw-spine)" />
+                <path class="aw-glint" style:d={silk.crest} stroke="url(#ov-aw-glint)" transform="translate(0 -0.5)" />
+              </svg>
+            </span>
+          {/if}
+        {/if}
         <span class="label">{phase === "processing" ? (st?.mode === "ask" ? "Thinking" : "Writing") : modeLabel(st?.mode ?? "")}</span>
         {#if look === "handsfree"}
           <span class="hf-sep" aria-hidden="true"></span>
@@ -1168,6 +1367,36 @@
       {:else if phase === "cancelled"}
         <span class="glyph-state" aria-hidden="true">{@html icons.x}</span>
         <span class="label">{st?.message || "Canceled"}</span>
+      {/if}
+      </div>
+      {#if top && showLiveTray && liveText && phase !== "answer"}
+        <div
+          class="notch-live-inner"
+          class:atmospheric={notchSurface === "atmospheric"}
+          class:active={liveText.stage !== "done"}
+          class:editing={liveText.stage === "editing"}
+          aria-live="polite"
+          aria-label="Live dictation preview"
+        >
+          <div class="lt-head">
+            <span class="lt-ico" aria-hidden="true">
+              {#if liveText.stage === "done"}{@html icons.check}{:else if liveText.stage === "editing"}{@html icons.pencil}{:else}{@html icons.voice}{/if}
+            </span>
+            <span class="lt-stage">{liveStageLabel}</span>
+            {#if liveWords > 0}
+              <span class="lt-words num">{liveWords} {liveWords === 1 ? "word" : "words"}</span>
+            {/if}
+          </div>
+          <div class="lt-body" bind:this={liveScroll}>
+            <p class="lt-text">
+              {#if liveDiff}
+                {#each liveDiff as p, idx (idx)}{#if p.kind === "same"}{idx > 0 ? " " : ""}{p.text}{:else if p.kind === "changed"}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.to}</span>{:else if p.kind === "added"}{#if p.text === "\n"}<br />{:else}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.text}</span>{/if}{/if}{/each}
+              {:else}
+                {liveText.text.trim()}
+              {/if}{#if liveText.stage !== "done"}<span class="caret" aria-hidden="true"></span>{/if}
+            </p>
+          </div>
+        </div>
       {/if}
       </div>
     </div>
@@ -1247,24 +1476,24 @@
   .ans-trigger {
     pointer-events: auto;
   }
-  /* Concave macOS top-bezel shoulders on the top-anchored dictation pill. */
+  /* Concave macOS top-bezel shoulders on the top-anchored dictation notch. */
   .pill-ear {
     position: absolute;
     top: 0;
-    width: 12px;
-    height: 12px;
+    width: 18px;
+    height: 18px;
     pointer-events: none;
     overflow: visible;
     transition: opacity 180ms var(--ease-std);
   }
   .pill-ear .ear-fill {
-    fill: #08080b;
+    fill: #000000;
   }
   .pill-ear.left {
-    left: -11.5px;
+    left: -17.5px;
   }
   .pill-ear.right {
-    right: -11.5px;
+    right: -17.5px;
     transform: scaleX(-1);
   }
   .pill-wrap.hidden .pill-ear {
@@ -1361,10 +1590,12 @@
     interpolate-size: allow-keywords;
     height: 38px;
     min-width: 176px;
-    padding: 0 14px 0 6px;
+    padding: 0 14px 0 8px;
     display: flex;
-    align-items: center;
-    gap: 10px;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 0;
     border-radius: var(--r-pill);
     /* The resting capsule's machined fill in every state, so the material never changes as the
        pill opens, listens or folds; only its size does. A solid colour sits under the gradient. */
@@ -1381,12 +1612,48 @@
       width 300ms var(--ease-tactile),
       height 300ms var(--ease-tactile),
       padding 300ms var(--ease-out),
+      border-radius 260ms var(--ease-out),
       opacity 200ms,
       transform 300ms var(--ease-out),
       background-color 160ms var(--ease-std),
       box-shadow 220ms var(--ease-std);
     overflow: hidden;
     white-space: nowrap;
+  }
+  .pill-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 100%;
+    width: 100%;
+  }
+  .pill.resting .pill-row,
+  .pill.hidden .pill-row {
+    gap: 0;
+  }
+  .pill.ready .pill-row,
+  .pill.menu .pill-row {
+    gap: 7px;
+  }
+  .pill.style-compact.ready .pill-row,
+  .pill.style-compact.menu .pill-row,
+  .pill.style-minimal.ready .pill-row,
+  .pill.style-minimal.menu .pill-row {
+    gap: 6px;
+  }
+  .pill.style-compact.listening .pill-row,
+  .pill.style-compact.processing .pill-row,
+  .pill.style-compact.handsfree .pill-row,
+  .pill.style-minimal.listening .pill-row,
+  .pill.style-minimal.processing .pill-row,
+  .pill.style-minimal.handsfree .pill-row,
+  .pill.done .pill-row,
+  .pill.cancelled .pill-row {
+    gap: 8px;
+  }
+  .pill.handsfree .pill-row {
+    gap: 9px;
   }
   /* Resting: the live dictation pill folded down to rest. 58x14 machined obsidian holding seven
      still 2px reeds (matching the live wave's reed pitch). Dual-contrast edge (inset pearl rim +
@@ -1475,6 +1742,12 @@
   .pill.style-compact .wave {
     width: 102px;
   }
+  .pill.style-compact .aurora-wave {
+    width: 104px;
+  }
+  .pill.style-compact .liquid-bars {
+    width: 98px;
+  }
   /* Minimal pill style: whisper-thin obsidian bar at rest, unfolding smoothly on hover or dictation. */
   .pill.style-minimal.resting,
   .pill.style-minimal.hidden {
@@ -1513,6 +1786,12 @@
   }
   .pill.style-minimal .wave {
     width: 98px;
+  }
+  .pill.style-minimal .aurora-wave {
+    width: 98px;
+  }
+  .pill.style-minimal .liquid-bars {
+    width: 94px;
   }
   .min-bar {
     display: block;
@@ -1566,44 +1845,58 @@
     cursor: default;
     pointer-events: none;
   }
-  /* Top-anchored macOS Hardware Notch profile: flush against y = 0 with curved bottom corners
-     matching the concave bezel ears, breathing cleanly downward when approached or live. */
+  /* Top-anchored pure jet-black (#000000) hardware notch: seamless against y = 0 with sweeping
+     18px concave shoulders, minimal resting dots, pill keycaps on hover, and unified expanded card
+     housing while live dictation preview streams. */
+  .notch-dots {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    animation: fade-in 200ms var(--ease-out) 80ms backwards;
+  }
+  .notch-dots i:not(.pbar) {
+    display: block;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.46);
+  }
   .pill.notch-top {
     border-radius: 0 0 18px 18px;
-    background: #08080b;
+    background: #000000;
     box-shadow:
-      inset 1px 0 0 rgb(255 255 255 / 0.12),
-      inset -1px 0 0 rgb(255 255 255 / 0.12),
-      inset 0 -1px 0 rgb(255 255 255 / 0.14),
-      0 1px 0 rgb(0 0 0 / 0.7),
-      0 12px 30px -6px rgb(0 0 0 / 0.86);
+      0 12px 32px -6px rgb(0 0 0 / 0.72),
+      0 3px 10px -2px rgb(0 0 0 / 0.48);
   }
   .pill.notch-top.resting,
   .pill.notch-top.hidden {
-    min-width: 82px;
-    width: 82px;
-    height: 14px;
-    border-radius: 0 0 11px 11px;
-    background: #08080b;
+    min-width: 112px;
+    width: 112px;
+    height: 20px;
+    border-radius: 0 0 14px 14px;
+    background: #000000;
     box-shadow:
-      inset 1px 0 0 rgb(255 255 255 / 0.16),
-      inset -1px 0 0 rgb(255 255 255 / 0.16),
-      inset 0 -1px 0 rgb(255 255 255 / 0.2),
-      0 1px 0 rgb(0 0 0 / 0.72),
-      0 4px 12px -2px rgb(0 0 0 / 0.62);
+      0 6px 18px -4px rgb(0 0 0 / 0.56),
+      0 1px 4px rgb(0 0 0 / 0.42);
+  }
+  .pill.notch-top.resting.paused {
+    box-shadow:
+      inset 0 -1.5px 0 rgb(var(--warn-rgb) / 0.52),
+      0 6px 18px -4px rgb(0 0 0 / 0.56);
   }
   .pill.notch-top.style-compact.resting,
   .pill.notch-top.style-compact.hidden {
-    min-width: 64px;
-    width: 64px;
-    height: 12px;
-    border-radius: 0 0 10px 10px;
+    min-width: 84px;
+    width: 84px;
+    height: 15px;
+    border-radius: 0 0 11px 11px;
   }
   .pill.notch-top.style-minimal.resting,
   .pill.notch-top.style-minimal.hidden {
-    min-width: 56px;
-    width: 56px;
-    height: 6px;
+    min-width: 62px;
+    width: 62px;
+    height: 7px;
     border-radius: 0 0 7px 7px;
   }
   .pill.notch-top.hidden {
@@ -1611,42 +1904,121 @@
   }
   .pill.notch-top.ready,
   .pill.notch-top.menu {
-    height: 36px;
-    padding: 0 12px 0 7px;
-    border-radius: 0 0 16px 16px;
+    height: 38px;
+    padding: 0 14px 0 11px;
+    border-radius: 0 0 18px 18px;
+    background: #000000;
+    box-shadow:
+      0 14px 36px -6px rgb(0 0 0 / 0.76),
+      0 4px 12px -2px rgb(0 0 0 / 0.48);
+  }
+  .pill.notch-top.ready:hover,
+  .pill.notch-top.menu {
+    background: #000000;
+    box-shadow:
+      0 16px 40px -6px rgb(0 0 0 / 0.82),
+      0 4px 14px -2px rgb(0 0 0 / 0.54);
+  }
+  .pill.notch-top .ready-hint {
+    color: rgb(255 255 255 / 0.62);
+    gap: 6px;
+  }
+  .pill.notch-top .kc {
+    height: 22px;
+    min-width: 24px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: rgb(255 255 255 / 0.11);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+    color: #f4f4f6;
+    font: 600 10.5px/1 var(--face-ui);
   }
   .pill.notch-top.listening,
   .pill.notch-top.handsfree {
     height: 40px;
-    padding: 0 14px 0 8px;
-    border-radius: 0 0 18px 18px;
+    padding: 0 16px 0 11px;
+    border-radius: 0 0 19px 19px;
+    background: #000000;
     box-shadow:
-      inset 1px 0 0 rgb(var(--live-rgb) / 0.52),
-      inset -1px 0 0 rgb(var(--live-rgb) / 0.52),
-      inset 0 -1px 0 rgb(var(--live-rgb) / 0.62),
-      0 1px 0 rgb(0 0 0 / 0.72),
-      0 12px 30px -6px rgb(0 0 0 / 0.88);
+      0 14px 36px -6px rgb(0 0 0 / 0.82),
+      0 6px 20px -10px rgb(var(--live-rgb) / 0.1);
   }
   .pill.notch-top.processing {
     height: 40px;
-    padding: 0 14px 0 8px;
-    border-radius: 0 0 18px 18px;
+    padding: 0 16px 0 11px;
+    border-radius: 0 0 19px 19px;
+    background: #000000;
+    box-shadow:
+      0 14px 36px -6px rgb(0 0 0 / 0.82),
+      0 4px 16px -10px rgb(255 255 255 / 0.1);
   }
   .pill.notch-top.done,
   .pill.notch-top.cancelled {
-    height: 34px;
-    padding: 0 14px;
-    border-radius: 0 0 16px 16px;
+    height: 36px;
+    padding: 0 15px;
+    border-radius: 0 0 17px 17px;
+    background: #000000;
+  }
+  .pill.notch-top.with-live {
+    width: 456px;
+    max-width: calc(100vw - 32px);
+    height: auto;
+    padding: 0 10px 10px;
+    border-radius: 0 0 26px 26px;
+    background: #000000;
+    box-shadow:
+      0 22px 54px -10px rgb(0 0 0 / 0.88),
+      0 6px 20px -10px rgb(var(--live-rgb) / 0.085);
+  }
+  .pill.notch-top.with-live .pill-row {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 4px;
+    justify-content: flex-start;
+  }
+  .pill.notch-top.with-live .label {
+    margin-left: auto;
+  }
+  .notch-live-inner {
+    width: 100%;
+    border-radius: 17px;
+    background: #09090c;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.08);
+    overflow: hidden;
+    white-space: normal;
+    animation: notch-inner-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .notch-live-inner.atmospheric {
+    background:
+      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.07) 0%, rgb(var(--live-deep-rgb) / 0.028) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.09),
+      inset 0 1px 0 rgb(255 255 255 / 0.08);
+  }
+  .notch-live-inner.active .lt-ico {
+    color: var(--live-2);
+  }
+  .notch-live-inner.editing .lt-stage {
+    color: var(--live-pale);
+  }
+  @keyframes notch-inner-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+    }
   }
 
-  /* ---------- live dictation & live editing preview tray ----------
-     Expands smoothly beside the pill/notch when Live dictation preview is enabled: shows spoken
-     phrases as you pause, streams cleanup/Edit tokens live, and lights rewritten words in --live-2. */
+  /* ---------- live dictation & live editing preview tray (bottom pill) ----------
+     Expands smoothly above the floating pill when Live dictation preview is enabled. */
   .live-tray {
     flex: none;
     width: 444px;
     max-width: calc(100vw - 24px);
-    border-radius: 16px;
+    border-radius: 17px;
     background: linear-gradient(180deg, #0e0e12 0%, #08080b 100%);
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.12),
@@ -1659,26 +2031,22 @@
     animation: live-tray-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
     transition: box-shadow 220ms var(--ease-std);
   }
-  .live-tray.top {
-    animation: live-tray-in-top 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  .live-tray.atmospheric {
+    background:
+      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.07) 0%, rgb(var(--live-deep-rgb) / 0.028) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
   }
   .live-tray.active {
     box-shadow:
-      inset 0 0 0 1px rgb(var(--live-rgb) / 0.44),
-      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.16),
-      0 0 0 1px rgb(0 0 0 / 0.7),
-      0 18px 44px -10px rgb(0 0 0 / 0.88);
+      inset 0 0 0 1px rgb(255 255 255 / 0.13),
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 0 0 1px rgb(0 0 0 / 0.72),
+      0 18px 44px -10px rgb(0 0 0 / 0.9);
   }
   @keyframes live-tray-in {
     from {
       opacity: 0;
       transform: translateY(6px) scale(0.975);
-    }
-  }
-  @keyframes live-tray-in-top {
-    from {
-      opacity: 0;
-      transform: translateY(-6px) scale(0.975);
     }
   }
   .lt-head {
@@ -2462,6 +2830,142 @@
     }
   }
 
+  /* Living Parchment Wisp badge slot + Luminous Velvet Ribbon & Machined Silver Bars visuals. */
+  .orb-slot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .aurora-wave {
+    position: relative;
+    display: block;
+    width: 128px;
+    height: 28px;
+    flex: none;
+    overflow: hidden;
+  }
+  .aurora-wave svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    overflow: visible;
+  }
+  /* Five layers, deep to bright: the atmospheric veil, the silk fold, the accent echo, the pearl
+     crest and its specular glint. A reading rewrites each path's `d`; the transition, a little
+     longer than the 47ms between readings, keeps the silk gliding between them, and nothing runs
+     once readings stop. Writing settles every layer onto the horizon (same commands, flat). */
+  .aurora-wave path {
+    transition:
+      d 94ms linear,
+      opacity 260ms var(--ease-std);
+  }
+  .aurora-wave .aw-veil,
+  .aurora-wave .aw-fold {
+    stroke: none;
+  }
+  .aurora-wave .aw-echo,
+  .aurora-wave .aw-front,
+  .aurora-wave .aw-glint {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .aurora-wave .aw-echo {
+    stroke-width: 0.85;
+  }
+  .aurora-wave .aw-front {
+    stroke-width: 1.25;
+  }
+  .aurora-wave .aw-glint {
+    stroke-width: 0.55;
+  }
+  .aurora-wave.processing path {
+    transition:
+      d 420ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 420ms var(--ease-std);
+  }
+  .aurora-wave.processing .aw-veil {
+    opacity: 0.55;
+  }
+  .aurora-wave.processing .aw-fold {
+    opacity: 0.7;
+  }
+  .aurora-wave.processing .aw-echo {
+    opacity: 0.3;
+  }
+  .aurora-wave.processing .aw-front {
+    opacity: 0.42;
+  }
+  .aurora-wave.processing .aw-glint {
+    opacity: 0;
+  }
+  /* Writing: one pearl light glides along the hushed silk, fading in and out at its tapered ends
+     (transform and opacity only). The bars visual shares it. */
+  .aurora-wave.processing::after,
+  .liquid-bars.processing::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 44px;
+    height: 6px;
+    margin-top: -3px;
+    pointer-events: none;
+    background:
+      linear-gradient(90deg, transparent, rgb(var(--live-2-rgb) / 0.42) 36%, rgb(255 248 236 / 0.95) 72%, #ffffff 80%, transparent) center / 100% 1.5px no-repeat,
+      radial-gradient(closest-side, rgb(var(--live-2-rgb) / 0.2), transparent) 74% 50% / 56% 100% no-repeat;
+    animation: silk-glide 1300ms cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  }
+  @keyframes silk-glide {
+    0% {
+      transform: translateX(-44px);
+      opacity: 0;
+    }
+    20%,
+    80% {
+      opacity: 1;
+    }
+    100% {
+      transform: translateX(128px);
+      opacity: 0;
+    }
+  }
+  /* Machined pearl-silver reeds: a polished pearl shaft whose tips catch the main colour. Layout
+     stays inside the row (contain), so a reading reflows 18 reeds and nothing else. */
+  .liquid-bars {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 118px;
+    height: 26px;
+    flex: none;
+    contain: layout paint;
+  }
+  .liquid-bars i {
+    display: block;
+    width: 2px;
+    min-height: 2px;
+    border-radius: 999px;
+    background: linear-gradient(
+      180deg,
+      rgb(var(--live-2-rgb) / 0.92) 0%,
+      #f1f1f5 24%,
+      #ffffff 50%,
+      #c4c4ce 76%,
+      rgb(var(--live-rgb) / 0.88) 100%
+    );
+    transition:
+      height 96ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 260ms var(--ease-std);
+  }
+  .liquid-bars.processing i {
+    height: 2px !important;
+    background: rgb(244 244 246 / 0.32);
+  }
+
   /* The voice as halftone: a 126 x 28 px sheet of 2px dots on a 4px pitch, 32 columns by seven
      rows; whole pixels keep every dot crisp at 100%. The middle row is pearl, the next pair the
      pale main colour, the outer two pairs the main colour. */
@@ -2562,18 +3066,19 @@
     }
   }
 
-  /* ---------- cards & macOS top Assistant Notch ----------
-     Deep obsidian surface (#08080b), crisp dual-contrast edge, concave bezel ears when top-docked,
-     VoiceOS-inspired prompt strip and horizontal shimmering activity step pills. */
+  /* ---------- cards & pure jet-black Assistant Notch ----------
+     Top-docked: pure #000000 hardware outer housing with 18px concave shoulders and a pure-black
+     bezel header wrapping a rounded 17px inner .card-surface (matte obsidian or subtle atmospheric
+     accent horizon glow). Bottom-docked: floating obsidian card with the same crisp structure. */
   .card {
     position: relative;
     width: 456px;
     max-width: calc(100vw - 24px);
     border-radius: 18px;
-    background: linear-gradient(180deg, #0d0d11 0%, #08080b 100%);
+    background: #0a0a0d;
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.12),
-      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
       0 0 0 1px rgb(0 0 0 / 0.68),
       0 22px 54px -10px rgb(0 0 0 / 0.88),
       0 6px 18px -4px rgb(0 0 0 / 0.55);
@@ -2581,26 +3086,49 @@
     overflow: visible;
     animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
+  .card.answer:not(.notch-top) {
+    overflow: hidden;
+  }
   .card-surface {
     display: flex;
     flex-direction: column;
-    border-radius: inherit;
+    border-radius: 0 0 18px 18px;
     overflow: hidden;
   }
+  /* Atmospheric: smoked obsidian with the main colour as a breath on the bottom horizon only
+     (7.5% at its source, fading by three quarters of the way up). */
+  .card.answer:not(.notch-top).atmospheric .card-surface {
+    background:
+      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.075) 0%, rgb(var(--live-deep-rgb) / 0.03) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+  }
   .card.notch-top {
-    width: 460px;
+    width: 468px;
     max-width: calc(100vw - 32px);
-    border-radius: 0 0 22px 22px;
-    background: #08080b;
+    padding: 0 10px 10px;
+    border-radius: 0 0 26px 26px;
+    background: #000000;
     box-shadow:
-      inset 1px 0 0 rgb(255 255 255 / 0.12),
-      inset -1px 0 0 rgb(255 255 255 / 0.12),
-      inset 0 -1px 0 rgb(255 255 255 / 0.13),
-      0 1px 0 rgb(0 0 0 / 0.72),
-      0 22px 52px -10px rgb(0 0 0 / 0.88),
-      0 6px 18px -4px rgb(0 0 0 / 0.56);
+      0 24px 58px -10px rgb(0 0 0 / 0.88),
+      0 6px 20px -4px rgb(0 0 0 / 0.58);
     transform-origin: top center;
     animation: notch-drop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card.notch-top .card-surface {
+    border-radius: 17px;
+    background: #09090c;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.08);
+  }
+  .card.notch-top.atmospheric .card-surface {
+    background:
+      radial-gradient(110% 60% at 50% 116%, rgb(var(--live-rgb) / 0.08) 0%, rgb(var(--live-deep-rgb) / 0.032) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 -1px 0 rgb(255 255 255 / 0.025);
   }
   @keyframes notch-drop {
     from {
@@ -2612,27 +3140,19 @@
   .top-ear {
     position: absolute;
     top: 0;
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     pointer-events: none;
     overflow: visible;
   }
   .top-ear .ear-fill {
-    fill: #08080b;
-  }
-  .top-ear .ear-rim {
-    fill: none;
-    stroke: rgb(255 255 255 / 0.12);
-    stroke-width: 1;
-  }
-  .card.answer.live .top-ear .ear-rim {
-    stroke: rgb(var(--live-rgb) / 0.48);
+    fill: #000000;
   }
   .top-ear.left {
-    left: -15.5px;
+    left: -17.5px;
   }
   .top-ear.right {
-    right: -15.5px;
+    right: -17.5px;
     transform: scaleX(-1);
   }
   .answer {
@@ -2641,32 +3161,36 @@
   /* the rim lights only while it is thinking, working or speaking */
   .answer.live {
     box-shadow:
-      inset 0 0 0 1px rgb(var(--live-rgb) / 0.52),
-      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.18),
-      0 0 0 1px rgb(0 0 0 / 0.7),
-      0 22px 54px -10px rgb(0 0 0 / 0.9);
+      inset 0 0 0 1px rgb(255 255 255 / 0.16),
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 0 0 1px rgb(0 0 0 / 0.72),
+      0 22px 54px -10px rgb(0 0 0 / 0.92);
   }
   .answer.notch-top.live {
     box-shadow:
-      inset 1px 0 0 rgb(var(--live-rgb) / 0.52),
-      inset -1px 0 0 rgb(var(--live-rgb) / 0.52),
-      inset 0 -1px 0 rgb(var(--live-rgb) / 0.58),
-      0 1px 0 rgb(0 0 0 / 0.72),
-      0 22px 54px -10px rgb(0 0 0 / 0.9);
+      0 24px 58px -10px rgb(0 0 0 / 0.92),
+      0 8px 22px -10px rgb(var(--live-rgb) / 0.11);
   }
   /* One 15px inset down the card's left edge: header, prompt strip, thread and footer line up. */
-  .answer header {
+  .answer header.notch-bar {
     display: flex;
     align-items: center;
     gap: 8px;
     height: 38px;
-    padding: 0 10px 0 15px;
+    padding: 0 10px 0 14px;
     border-bottom: 1px solid var(--border-subtle);
     color: var(--text-2);
     font: 600 12.5px/1 var(--face-ui);
     letter-spacing: -0.008em;
   }
-  /* VoiceOS-style top-lit spoken prompt strip directly below the notch band. */
+  .answer.notch-top header.notch-bar {
+    height: 38px;
+    padding: 0 2px 0 4px;
+    border-bottom: 0;
+    background: transparent;
+  }
+  /* The prompt strip at the top of .card-surface: a raised plate that catches the light on its
+     top edge and meets the thread on a machined seam (a dark line over a faint light one). */
   .prompt-band {
     appearance: none;
     position: relative;
@@ -2676,16 +3200,26 @@
     gap: 8px;
     padding: 10px 15px;
     border: 0;
-    border-bottom: 1px solid rgb(255 255 255 / 0.075);
-    background: linear-gradient(180deg, rgb(255 255 255 / 0.055) 0%, rgb(255 255 255 / 0.015) 100%);
-    color: rgb(244 244 246 / 0.86);
-    font: 500 13px/1.38 var(--face-ui);
+    border-bottom: 1px solid rgb(0 0 0 / 0.55);
+    background-color: rgb(255 255 255 / 0.05);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.03), rgb(255 255 255 / 0) 70%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      0 1px 0 rgb(255 255 255 / 0.045);
+    color: rgb(244 244 246 / 0.92);
+    font: 550 13px/1.38 var(--face-ui);
     text-align: left;
     cursor: pointer;
-    transition: background var(--dur-fast) var(--ease-std);
+    transition:
+      background-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
   }
   .prompt-band:hover {
-    background: linear-gradient(180deg, rgb(255 255 255 / 0.075) 0%, rgb(255 255 255 / 0.025) 100%);
+    background-color: rgb(255 255 255 / 0.075);
+    color: var(--text);
+  }
+  .prompt-band:focus-visible {
+    outline-offset: -2px;
   }
   .prompt-band-text {
     flex: 1;
@@ -2719,59 +3253,86 @@
     margin-right: auto;
     color: var(--text);
   }
+  /* Telemetry capsule in the bezel header, machined from obsidian: a face that falls off from a
+     razor top hairline to a shaded foot, inside a fine rim; the count in pearl tabular figures.
+     Its bead is graphite-pearl once the steps are done; while a step runs it is a lit pearl core
+     inside a ring of the main colour that breathes (transform and opacity, only while live). */
   .step-pill {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     height: 20px;
-    padding: 0 7px;
-    border-radius: var(--r-soft);
-    background: rgb(255 255 255 / 0.045);
-    border: 1px solid var(--border-subtle);
+    padding: 0 8px 0 6px;
+    border-radius: var(--r-pill);
+    background: linear-gradient(180deg, #1c1c21 0%, #121215 54%, #0e0e11 100%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.11),
+      inset 0 -1px 0 rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07),
+      0 0 0 0.5px rgb(0 0 0 / 0.9);
     color: var(--text-3);
     font: 550 10.5px/1 var(--face-ui);
-    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.012em;
     white-space: nowrap;
+    transition:
+      box-shadow 220ms var(--ease-std),
+      color 220ms var(--ease-std);
+  }
+  .sp-txt b {
+    font-weight: 650;
+    color: var(--text-2);
+    transition: color 220ms var(--ease-std);
+  }
+  .sp-of {
+    color: var(--text-3);
+  }
+  .sp-dot {
+    position: relative;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: radial-gradient(circle at 36% 30%, #f4f4f6 0, #a8a8b2 36%, #4a4a52 100%);
+    box-shadow:
+      0 0 0 1px rgb(0 0 0 / 0.6),
+      0 0 0 1.5px rgb(255 255 255 / 0.06);
   }
   .step-pill.live {
-    border-color: rgb(var(--live-rgb) / 0.34);
-    background: rgb(var(--live-rgb) / 0.1);
-    color: var(--live-pale);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.14),
+      inset 0 -1px 0 rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      0 0 0 0.5px rgb(0 0 0 / 0.9);
+    color: var(--text-2);
   }
-  /* The voice: five bars that speak while Vellum talks. At rest they are a quiet grey voice shape,
-     violet only while it thinks or speaks. */
-  .voice {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 16px;
+  .step-pill.live .sp-txt b {
+    color: var(--text);
   }
-  .voice i {
-    display: block;
-    width: 2.5px;
-    height: 16px;
-    border-radius: 2px;
-    background: var(--text-3);
-    transform: scaleY(0.32);
-    transition:
-      transform 240ms var(--ease-out),
-      background-color 240ms;
+  .step-pill.live .sp-dot {
+    background: radial-gradient(circle at 38% 32%, #ffffff 0, #fff6ea 26%, var(--live-2) 64%, var(--live) 100%);
+    box-shadow: 0 0 0 1px rgb(var(--live-deep-rgb) / 0.55);
   }
-  .voice i:nth-child(2) {
-    transform: scaleY(0.62);
+  .step-pill.live .sp-dot::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, rgb(var(--live-rgb) / 0.26), rgb(var(--live-rgb) / 0.08) 70%, transparent);
+    box-shadow: inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.4);
+    animation: sp-breathe 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
   }
-  .voice i:nth-child(3) {
-    transform: scaleY(0.44);
+  @keyframes sp-breathe {
+    from {
+      transform: scale(0.8);
+      opacity: 0.5;
+    }
+    to {
+      transform: scale(1.08);
+      opacity: 1;
+    }
   }
-  .voice i:nth-child(4) {
-    transform: scaleY(0.75);
-  }
-  .voice i:nth-child(5) {
-    transform: scaleY(0.38);
-  }
-  .voice.lit i {
-    background: var(--live-2);
-  }
-  /* A research result: the note it saved, in place of the voice. */
+  /* A research result: the note it saved, in place of the orb. */
   .glyph {
     display: grid;
     place-items: center;
@@ -2782,35 +3343,6 @@
   .glyph :global(svg) {
     width: 15px;
     height: 15px;
-  }
-  .voice.on i {
-    animation: talk 820ms var(--ease-in-out) infinite alternate;
-  }
-  .voice.on i:nth-child(2) {
-    animation-delay: -560ms;
-  }
-  .voice.on i:nth-child(3) {
-    animation-delay: -240ms;
-  }
-  .voice.on i:nth-child(4) {
-    animation-delay: -680ms;
-  }
-  .voice.on i:nth-child(5) {
-    animation-delay: -120ms;
-  }
-  @keyframes talk {
-    0% {
-      transform: scaleY(0.25);
-    }
-    40% {
-      transform: scaleY(0.9);
-    }
-    70% {
-      transform: scaleY(0.45);
-    }
-    100% {
-      transform: scaleY(0.75);
-    }
   }
   /* An alarm's clock: still once it has stopped, a small swing while it rings. */
   .bell {
@@ -2932,8 +3464,8 @@
     height: 22px;
     align-items: center;
   }
-  /* VoiceOS-inspired activity step pills: quiet frosted capsules directly beneath the prompt;
-     running tools carry a compositor-only sweeping light sheen, settled tools calm down with a check. */
+  /* Machined obsidian activity micro-cards: top-lit dark slate with a dedicated 16px recessed
+     glyph well, subtle status tinting, and a quiet compositor shimmer beam while running. */
   .tools-pills {
     list-style: none;
     margin: 0 0 10px;
@@ -2947,34 +3479,52 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     height: 26px;
     max-width: 100%;
-    padding: 0 10px 0 8px;
-    border-radius: var(--r-pill);
-    background: rgb(255 255 255 / 0.06);
+    padding: 0 10px 0 5px;
+    border-radius: 8px;
+    background-color: rgb(255 255 255 / 0.03);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.035) 0%, rgb(255 255 255 / 0) 62%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.085),
+      inset 0 -1px 0 rgb(0 0 0 / 0.38),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07);
     color: var(--text-2);
     font: 500 11.5px/1 var(--face-ui);
+    letter-spacing: -0.005em;
     animation: settle-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
     transition:
       background-color 220ms var(--ease-std),
+      box-shadow 220ms var(--ease-std),
       color 220ms var(--ease-std);
   }
   .tools-pills li.running {
     overflow: hidden;
-    background: rgb(var(--live-rgb) / 0.14);
-    box-shadow: inset 0 0 0 1px rgb(var(--live-rgb) / 0.28);
+    background-color: rgb(var(--live-rgb) / 0.065);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      inset 0 -1px 0 rgb(0 0 0 / 0.36),
+      inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.26);
     color: var(--text);
   }
+  /* One understated pass of pearl light across the running card, then a rest. */
   .tools-pills li.running::after {
     content: "";
     position: absolute;
     inset: 0;
-    width: 55%;
+    width: 60%;
     pointer-events: none;
-    background: linear-gradient(100deg, transparent 0%, rgb(255 255 255 / 0.14) 50%, transparent 100%);
+    background: linear-gradient(
+      100deg,
+      transparent 15%,
+      rgb(255 255 255 / 0.045) 40%,
+      rgb(255 248 236 / 0.1) 50%,
+      rgb(255 255 255 / 0.045) 60%,
+      transparent 85%
+    );
     transform: translateX(-180%);
-    animation: pill-shimmer 2.2s ease-in-out infinite;
+    animation: pill-shimmer 2.4s cubic-bezier(0.45, 0, 0.25, 1) infinite;
   }
   @keyframes pill-shimmer {
     0% {
@@ -2986,44 +3536,70 @@
     }
   }
   .tools-pills li.ok {
-    background: rgb(255 255 255 / 0.048);
-    color: var(--text-3);
-  }
-  .tools-pills li.ok .tool-ico {
+    background-color: rgb(255 255 255 / 0.024);
     color: var(--text-2);
   }
+  .tools-pills li.ok .tool-ico {
+    background-color: rgb(255 255 255 / 0.05);
+    color: var(--text);
+  }
   .tools-pills li.failed {
-    background: rgb(var(--danger-rgb) / 0.12);
+    background-color: rgb(var(--danger-rgb) / 0.065);
+    box-shadow:
+      inset 0 1px 0 rgb(var(--danger-rgb) / 0.18),
+      inset 0 -1px 0 rgb(0 0 0 / 0.34),
+      inset 0 0 0 1px rgb(var(--danger-rgb) / 0.26);
     color: var(--danger);
   }
   .tools-pills li.failed .tool-ico {
+    background-color: rgb(var(--danger-rgb) / 0.14);
     color: var(--danger);
   }
   .tools-pills li.ask {
-    background: rgb(var(--warn-rgb) / 0.12);
-    box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.36);
-    color: var(--warn);
+    background-color: rgb(var(--warn-rgb) / 0.055);
+    box-shadow:
+      inset 0 1px 0 rgb(var(--warn-rgb) / 0.18),
+      inset 0 -1px 0 rgb(0 0 0 / 0.34),
+      inset 0 0 0 1px rgb(var(--warn-rgb) / 0.24);
+    color: #f6cf84;
   }
   .tools-pills li.ask .tool-ico {
+    background-color: rgb(var(--warn-rgb) / 0.15);
     color: var(--warn);
   }
   .tools-pills li.asked {
-    background: rgb(255 255 255 / 0.04);
+    background-color: rgb(255 255 255 / 0.018);
+    background-image: none;
+    box-shadow:
+      inset 0 -1px 0 rgb(0 0 0 / 0.3),
+      inset 0 0 0 1px rgb(255 255 255 / 0.06);
     color: var(--text-3);
   }
+  /* The glyph sits in a finely recessed well: shaded under its top edge, light caught along its
+     foot, over the card's tint. */
   .tool-ico {
     position: relative;
     z-index: 1;
-    width: 13px;
-    height: 13px;
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    background-color: rgb(255 255 255 / 0.03);
+    background-image: linear-gradient(180deg, rgb(0 0 0 / 0.36), rgb(0 0 0 / 0) 70%);
+    box-shadow:
+      inset 0 1px 1px rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(255 255 255 / 0.05),
+      0 1px 0 rgb(255 255 255 / 0.05);
     flex: none;
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--text-2);
+  }
+  .tools-pills li.running .tool-ico {
+    background-color: rgb(var(--live-rgb) / 0.1);
   }
   .tool-ico :global(svg) {
-    width: 11px;
-    height: 11px;
+    width: 10px;
+    height: 10px;
   }
   .tool-lbl {
     position: relative;
@@ -3040,20 +3616,38 @@
     gap: 6px;
     height: 24px;
     margin: 0 0 9px;
-    padding: 0 10px 0 8px;
+    padding: 0 9px 0 5px;
     border-radius: var(--r-pill);
     border: 0;
-    background: rgb(255 255 255 / 0.055);
+    background-color: rgb(255 255 255 / 0.035);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.04), rgb(255 255 255 / 0) 62%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.085),
+      inset 0 -1px 0 rgb(0 0 0 / 0.38),
+      inset 0 0 0 1px rgb(255 255 255 / 0.07);
     color: var(--text-3);
     font: 500 11px/1 var(--face-ui);
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-std),
-      color var(--dur-fast) var(--ease-std);
+      box-shadow var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std),
+      transform var(--dur-fast) var(--ease-std);
   }
   .tools-fold:hover {
-    background: rgb(255 255 255 / 0.09);
+    background-color: rgb(255 255 255 / 0.065);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.11),
+      inset 0 -1px 0 rgb(0 0 0 / 0.38),
+      inset 0 0 0 1px rgb(255 255 255 / 0.12);
     color: var(--text-2);
+  }
+  .tools-fold:active {
+    transform: translateY(0.5px);
+    box-shadow:
+      inset 0 1px 1px rgb(0 0 0 / 0.4),
+      inset 0 0 0 1px rgb(255 255 255 / 0.08);
   }
   .tf-ico,
   .tf-chev {
@@ -3062,18 +3656,39 @@
     width: 11px;
     height: 11px;
   }
-  .tf-ico :global(svg),
+  /* The check in a small recessed well, like the micro-cards' glyph wells. */
+  .tf-ico {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+    background: linear-gradient(180deg, rgb(0 0 0 / 0.36), rgb(255 255 255 / 0.04));
+    box-shadow:
+      inset 0 1px 1px rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(255 255 255 / 0.06);
+    color: var(--text-2);
+  }
+  .tf-ico :global(svg) {
+    width: 9px;
+    height: 9px;
+  }
   .tf-chev :global(svg) {
     width: 11px;
     height: 11px;
+  }
+  .tf-chev {
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+  .tools-fold:hover .tf-chev {
+    transform: translateX(1px);
   }
   .spin {
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    border: 1.5px solid rgb(var(--live-rgb) / 0.3);
+    border: 1.25px solid rgb(255 255 255 / 0.12);
     border-top-color: var(--live-2);
-    animation: spin 700ms linear infinite;
+    border-right-color: rgb(var(--live-2-rgb) / 0.45);
+    animation: spin 760ms linear infinite;
   }
   @keyframes spin {
     to {
@@ -3095,21 +3710,37 @@
     appearance: none;
     height: 21px;
     padding: 0 8px;
-    border: 1px solid var(--border-subtle);
+    border: 0;
     border-radius: var(--r-soft);
-    background: rgb(255 255 255 / 0.03);
+    background-color: rgb(255 255 255 / 0.03);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.035), rgb(255 255 255 / 0) 65%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.075),
+      inset 0 -1px 0 rgb(0 0 0 / 0.32),
+      inset 0 0 0 1px rgb(255 255 255 / 0.065);
     color: var(--text-2);
     font: 500 11px/1 var(--face-ui);
+    letter-spacing: 0.004em;
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-std),
-      border-color var(--dur-fast) var(--ease-std),
-      color var(--dur-fast) var(--ease-std);
+      box-shadow var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std),
+      transform var(--dur-fast) var(--ease-std);
   }
   .sources button:hover {
-    background: rgb(255 255 255 / 0.07);
-    border-color: var(--border-control);
+    background-color: rgb(255 255 255 / 0.06);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(0 0 0 / 0.32),
+      inset 0 0 0 1px rgb(255 255 255 / 0.12);
     color: var(--text);
+  }
+  .sources button:active {
+    transform: translateY(0.5px);
+    box-shadow:
+      inset 0 1px 1px rgb(0 0 0 / 0.4),
+      inset 0 0 0 1px rgb(255 255 255 / 0.08);
   }
   /* The footer is part of the card, not a slab bolted under it: a hairline and a breath of light. */
   .answer footer {
@@ -3260,6 +3891,34 @@
   .b.go:hover {
     background: #fff;
   }
+  /* Confirmation full-pill buttons: crisp outlined Cancel + pearl primary Confirm with accent halo. */
+  .b.pill-btn {
+    height: 30px;
+    padding: 0 15px;
+    border-radius: var(--r-pill);
+    font-size: 12px;
+  }
+  .b.cancel-pill {
+    background: rgb(255 255 255 / 0.04);
+    border-color: rgb(255 255 255 / 0.18);
+    box-shadow: none;
+    color: var(--text-2);
+  }
+  .b.cancel-pill:hover {
+    background: rgb(255 255 255 / 0.09);
+    border-color: rgb(255 255 255 / 0.28);
+    color: var(--text);
+  }
+  .b.confirm-pill {
+    box-shadow:
+      0 0 0 2px #09090c,
+      0 0 0 3px rgb(255 255 255 / 0.24);
+  }
+  .b.confirm-pill:hover {
+    box-shadow:
+      0 0 0 2px #09090c,
+      0 0 0 3.2px rgb(var(--live-2-rgb) / 0.56);
+  }
   /* The close cross: no plate and no edge light, a wash only under the pointer. */
   .b.quiet {
     border-color: transparent;
@@ -3292,16 +3951,22 @@
     animation: breathe 1600ms ease-in-out infinite;
     transform: none;
   }
-  :global(:root.calm) .voice.on i,
   :global(:root.calm) .bell.ringing {
     animation: breathe 1600ms ease-in-out infinite;
   }
-  :global(:root.calm) .processing .wave::after {
+  :global(:root.calm) .processing .wave::after,
+  :global(:root.calm) .aurora-wave.processing::after,
+  :global(:root.calm) .liquid-bars.processing::after {
     animation: none;
     opacity: 0;
   }
-  :global(:root.calm) .processing .wave {
+  :global(:root.calm) .processing .wave,
+  :global(:root.calm) .aurora-wave.processing,
+  :global(:root.calm) .liquid-bars.processing {
     animation: breathe 1600ms ease-in-out infinite;
+  }
+  :global(:root.calm) .aurora-wave path {
+    transition: none;
   }
   :global(:root.calm) .spin {
     animation: breathe 1600ms ease-in-out infinite;
@@ -3312,17 +3977,20 @@
   }
   :global(:root.calm) .card,
   :global(:root.calm) .live-tray,
+  :global(:root.calm) .notch-live-inner,
   :global(:root.calm) .pill-menu,
   :global(:root.calm) .pm-mic-list,
   :global(:root.calm) .hf-controls,
   :global(:root.calm) .hide-notice,
   :global(:root.calm) .rest-mark,
+  :global(:root.calm) .notch-dots,
   :global(:root.calm) .min-bar,
   :global(:root.calm) .ready-lead,
   :global(:root.calm) .ready-hint,
   :global(:root.calm) .ready-chev,
   :global(:root.calm) .tools-pills li,
   :global(:root.calm) .tools-pills li.running::after,
+  :global(:root.calm) .step-pill.live .sp-dot::after,
   :global(:root.calm) .done .label {
     animation: none;
   }
@@ -3378,8 +4046,31 @@
       background-image: none !important;
     }
     .rbar,
-    .pbar {
+    .pbar,
+    .notch-dots i:not(.pbar),
+    .liquid-bars i {
       background: CanvasText;
+    }
+    .aurora-wave path {
+      stroke: CanvasText;
+    }
+    .aurora-wave .aw-veil,
+    .aurora-wave .aw-fold,
+    .aurora-wave .aw-glint {
+      display: none;
+    }
+    .step-pill,
+    .tools-pills li,
+    .tools-fold,
+    .sources button {
+      border: 1px solid CanvasText;
+    }
+    .sp-dot {
+      forced-color-adjust: none;
+      background: CanvasText;
+    }
+    .step-pill.live .sp-dot::after {
+      display: none;
     }
     /* the voice's dots in the system's text colour; its clip is unchanged */
     .wave b,
