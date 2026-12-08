@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { emitTo } from "@tauri-apps/api/event";
-  import { api, on, type AssistantEvent, type Entry, type OverlayState, type Rect, type Settings, type Source } from "../lib/api";
+  import { api, on, type AssistantEvent, type Entry, type LiveTextEvent, type OverlayState, type Rect, type Settings, type Source } from "../lib/api";
   import { relTime } from "../lib/store.svelte";
   import { icons } from "../lib/icons";
+  import { wordDiff } from "../lib/diff";
   import { VoiceEnvelope, restingBars } from "../lib/level";
   import { applyMotion, isCalm } from "../lib/motion";
   import { applyAccent } from "../lib/accent";
@@ -23,6 +24,11 @@
   let pillStyle = $state<Settings["pillStyle"]>("dock");
   let answersPosition = $state<Settings["answersPosition"]>("withPill");
   let assistantPosition = $state<Settings["assistantPosition"]>("withPill");
+  let livePreview = $state(true);
+  let liveText = $state<LiveTextEvent | null>(null);
+  let liveScroll: HTMLElement | undefined = $state();
+  let answersPinned = $state(false);
+  let promptExpanded = $state(false);
   let edgeDock = $state<"none" | "left" | "right">("none");
   let edgeRestoring = $state(false);
   let edgeRestoreTimer: number | undefined;
@@ -78,9 +84,35 @@
   const lastToolCount = $derived(last?.tools.length ?? 0);
   const lastToolsDone = $derived(last?.tools.filter((t) => t.state === "ok").length ?? 0);
   const stageTop = $derived(phase === "answer" ? (assistantPosition === "topCenter" || (assistantPosition === "withPill" && top)) : top);
+  const showLiveTray = $derived(
+    livePreview &&
+      !!liveText &&
+      liveText.stage !== "clear" &&
+      !!liveText.text.trim() &&
+      (phase === "listening" || phase === "processing" || phase === "done"),
+  );
+  const liveDiff = $derived.by(() => {
+    if (!liveText || liveText.mode !== "dictate" || (liveText.stage !== "done" && liveText.stage !== "editing")) return null;
+    if (!liveText.raw.trim() || liveText.raw.trim() === liveText.text.trim()) return null;
+    return wordDiff(liveText.raw, liveText.text, 400);
+  });
+  const liveWords = $derived(liveText?.text.trim() ? liveText.text.trim().split(/\s+/).length : 0);
+  const liveStageLabel = $derived.by(() => {
+    if (!liveText) return "";
+    if (liveText.stage === "listening") return "Live dictation";
+    if (liveText.stage === "transcribed") return liveText.mode === "command" ? "Instruction heard" : "Polishing";
+    if (liveText.stage === "editing") return liveText.mode === "command" ? "Editing live" : "Cleaning up";
+    if (liveText.stage === "done") return liveText.mode === "command" ? "Edited" : "Inserted";
+    return "";
+  });
 
   function toggleTurnSteps(idx: number) {
     expandedTurns = expandedTurns.includes(idx) ? expandedTurns.filter((x) => x !== idx) : [...expandedTurns, idx];
+  }
+
+  function setAnswersPinned(next: boolean) {
+    answersPinned = next;
+    api.pillPin(next).catch(() => {});
   }
 
   /** The card leaves quickly (opacity and a small drop) before the window settles; none when calm. */
@@ -125,6 +157,7 @@
         turns = [];
         expandedTurns = [];
       }
+      promptExpanded = false;
       turns.push({ q: e.question, a: "", tools: [], sources: [], reminder: e.reminder, error: "" });
       thinking = !e.reminder;
       follow();
@@ -205,6 +238,7 @@
       pillStyle = s.pillStyle ?? "dock";
       answersPosition = s.answersPosition ?? "withPill";
       assistantPosition = s.assistantPosition ?? "withPill";
+      livePreview = s.livePreview ?? true;
       idleMode = s.idlePill;
       historyEnabled = s.historyEnabled;
       sounds = s.sounds;
@@ -267,6 +301,16 @@
         else answers = [];
       }),
       on<AssistantEvent>("vellum://assistant", onAssistant),
+      on<LiveTextEvent>("vellum://live-text", (ev) => {
+        if (ev.stage === "clear") {
+          liveText = null;
+          return;
+        }
+        liveText = ev;
+        requestAnimationFrame(() => {
+          if (liveScroll) liveScroll.scrollTop = liveScroll.scrollHeight;
+        });
+      }),
       on<number>("vellum://level", (l) => {
         // Every reading shifts the row; the envelope keeps it moving through pauses. A little
         // grain per bar keeps loud stretches from looking like a flat plateau.
@@ -282,6 +326,7 @@
           clearTimeout(edgeRestoreTimer);
           edgeDock = "none";
           edgeRestoring = false;
+          answersPinned = false;
           surface = "none";
           surfaceClosing = false;
           menuView = "main";
@@ -291,6 +336,10 @@
         if (s.phase === "listening" && phase !== "listening") {
           env.reset();
           levels = restingBars(BARS);
+          liveText = null;
+        }
+        if (s.phase === "idle" || s.phase === "cancelled" || s.phase === "error" || s.phase === "answer") {
+          liveText = null;
         }
         phase = s.phase;
         copied = false;
@@ -452,6 +501,7 @@
     const [s, p, d, h] = await Promise.allSettled([api.getSettings(), api.getPaused(), api.listDevices(), api.historyRecent(false, RECENT)]);
     if (s.status === "fulfilled") {
       sounds = s.value.sounds;
+      livePreview = s.value.livePreview ?? true;
       device = s.value.inputDevice;
       historyEnabled = s.value.historyEnabled;
     }
@@ -496,6 +546,7 @@
   function menuClosed() {
     if (surface === "none") return;
     clearTimeout(closeTimer);
+    answersPinned = false;
     surfaceClosing = true;
     closeTimer = window.setTimeout(
       () => {
@@ -640,6 +691,9 @@
       answers.length,
       answersLoading,
       answersSelectedId,
+      answersPinned,
+      livePreview,
+      showLiveTray,
       historyEnabled,
       paused,
       showAnswersTrigger,
@@ -685,6 +739,7 @@
     {@const alert = last.alert}
     <section
       class="card answer"
+      class:notch-top={stageTop}
       class:live={speaking || thinking || !!alert?.ringing}
       class:alarm={!!alert?.alarm}
       role="group"
@@ -693,6 +748,17 @@
       onpointerleave={() => (hovered = false)}
       out:leave
     >
+      {#if stageTop}
+        <svg class="top-ear left" viewBox="0 0 16 16" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 16 16 0 0 1 16 16 L 16 0 Z" />
+          <path class="ear-rim" d="M 0 0.5 A 15.5 15.5 0 0 1 15.5 16" />
+        </svg>
+        <svg class="top-ear right" viewBox="0 0 16 16" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 16 16 0 0 1 16 16 L 16 0 Z" />
+          <path class="ear-rim" d="M 0 0.5 A 15.5 15.5 0 0 1 15.5 16" />
+        </svg>
+      {/if}
+      <div class="card-surface">
       <!-- Screen readers hear the finished answer (or the error), not every streamed word. -->
       <p class="sr" aria-live="polite">{thinking ? "" : last.error || last.a.trim()}</p>
       <header>
@@ -725,15 +791,29 @@
             {#if lastRunningTool}{lastToolsDone + 1}/{lastToolCount}{:else}{lastToolCount} {lastToolCount === 1 ? "step" : "steps"}{/if}
           </span>
         {/if}
-        {#if speaking}<button class="b slim" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
-        <button class="b quiet" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
+        {#if speaking}<button class="b slim pill-act" onclick={() => act("stop")}>{@html icons.pause}Stop</button>{/if}
+        <button class="b quiet round-act" onclick={() => act("dismiss")} aria-label="Close">{@html icons.x}</button>
       </header>
+      {#if last.q && turns.length === 1 && !alert}
+        <button
+          class="prompt-band"
+          class:expanded={promptExpanded}
+          type="button"
+          title={promptExpanded ? "Collapse prompt" : "Expand prompt"}
+          onclick={() => (promptExpanded = !promptExpanded)}
+        >
+          <span class="prompt-band-text">{last.q}</span>
+          {#if last.q.length > 52}
+            <span class="prompt-band-chev" aria-hidden="true">{@html icons.chevron}</span>
+          {/if}
+        </button>
+      {/if}
       <div class="thread" class:clipped bind:this={thread} onscroll={() => (clipped = !!thread && thread.scrollTop > 1)}>
         {#each turns as t, i (i)}
           {@const foldable = t.tools.length > 2 && !!t.a.trim() && !t.tools.some((x) => x.state === "running" || x.state === "ask" || x.state === "failed")}
           {@const collapsed = foldable && !expandedTurns.includes(i)}
           <article class="turn" class:past={i < turns.length - 1}>
-            {#if t.q}<p class="q">{t.q}</p>{/if}
+            {#if t.q && (turns.length > 1 || !!alert)}<p class="q">{t.q}</p>{/if}
             {#if t.tools.length}
               {#if collapsed}
                 <button class="tools-fold" type="button" onclick={() => toggleTurnSteps(i)}>
@@ -742,7 +822,7 @@
                   <span class="tf-chev" aria-hidden="true">{@html icons.chevron}</span>
                 </button>
               {:else}
-                <ul class="tools" class:multi={t.tools.length > 1}>
+                <ul class="tools-pills">
                   {#each t.tools as tool (tool.id)}
                     <!-- A question the next turn answered is settled: it stops asking in amber. -->
                     {@const asked = tool.state === "ask" && i < turns.length - 1}
@@ -785,10 +865,10 @@
           <!-- The offer is the card's next step, so it is the white primary; the answer stays copyable. -->
           <button class="b go" onclick={() => act(last.offer!.action)}>{@html last.offer.action.startsWith("openNote:") ? icons.note : icons.gear}{last.offer.label}</button>
           {#if last.a.trim()}
-            <button class="b" class:ok={copied} disabled={thinking} onclick={() => act("copy")}>{@html copied ? icons.check : icons.copy}{copied ? "Copied" : "Copy"}</button>
+            <button class="b copy-btn" class:ok={copied} disabled={thinking} onclick={() => act("copy")}><span class="b-ico" aria-hidden="true">{@html copied ? icons.check : icons.copy}</span><span>{copied ? "Copied" : "Copy"}</span></button>
           {/if}
         {:else if !last.reminder}
-          <button class="b" class:ok={copied} disabled={thinking || !last.a} onclick={() => act("copy")}>{@html copied ? icons.check : icons.copy}{copied ? "Copied" : "Copy"}</button>
+          <button class="b copy-btn" class:ok={copied} disabled={thinking || !last.a} onclick={() => act("copy")}><span class="b-ico" aria-hidden="true">{@html copied ? icons.check : icons.copy}</span><span>{copied ? "Copied" : "Copy"}</span></button>
           <button class="b" disabled={thinking || !last.a} onclick={() => act("insert")}>{@html icons.insert}Insert</button>
           {#if keptTurn === last}
             <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
@@ -812,6 +892,7 @@
             > to reply{/if}
         </span>
       </footer>
+      </div>
     </section>
   {:else if phase === "error" && st}
     <section class="card error" role="alert">
@@ -882,6 +963,22 @@
             <span class="pm-row-val">{device ?? "Windows default"}{device && device === unplugged ? " (disconnected)" : ""}</span>
             <span class="pm-row-chev">{@html icons.chevron}</span>
           </button>
+          <div class="pm-row" title="Show dictated words and live cleanup or editing right in the overlay">
+            <span class="pm-row-ico">{@html icons.eye}</span>
+            <span class="pm-row-lbl">Live preview</span>
+            <button
+              class="switch"
+              class:on={livePreview}
+              type="button"
+              role="switch"
+              aria-checked={livePreview}
+              aria-label="Live preview"
+              onclick={() => {
+                livePreview = !livePreview;
+                changeSettings({ livePreview });
+              }}><span class="thumb"></span></button
+            >
+          </div>
           <div class="pm-row" title="Play a chime when recording starts and stops">
             <span class="pm-row-ico">{@html icons.bell}</span>
             <span class="pm-row-lbl">Sounds</span>
@@ -935,11 +1032,13 @@
       closing={surfaceClosing}
       top={stageTop}
       dock={edgeDock}
+      pinned={answersPinned}
       stamp={answersStamp}
       {copiedId}
       bind:selectedId={answersSelectedId}
       bind:el={panelEl}
       onclose={() => api.pillMenu(false)}
+      onpin={setAnswersPinned}
       onpaste={(text) => api.pillPaste(text)}
       oncopy={copyRecent}
       savedIds={savedNotes}
@@ -947,6 +1046,34 @@
       onopenprivacy={() => api.pillAction("openPrivacy")}
       onopenhistory={() => api.pillAction("openHistory")}
     />
+  {:else if showLiveTray && liveText}
+    <section
+      class="live-tray"
+      class:top={stageTop}
+      class:active={liveText.stage !== "done"}
+      class:editing={liveText.stage === "editing"}
+      aria-live="polite"
+      aria-label="Live dictation preview"
+    >
+      <div class="lt-head">
+        <span class="lt-ico" aria-hidden="true">
+          {#if liveText.stage === "done"}{@html icons.check}{:else if liveText.stage === "editing"}{@html icons.pencil}{:else}{@html icons.voice}{/if}
+        </span>
+        <span class="lt-stage">{liveStageLabel}</span>
+        {#if liveWords > 0}
+          <span class="lt-words num">{liveWords} {liveWords === 1 ? "word" : "words"}</span>
+        {/if}
+      </div>
+      <div class="lt-body" bind:this={liveScroll}>
+        <p class="lt-text">
+          {#if liveDiff}
+            {#each liveDiff as p, idx (idx)}{#if p.kind === "same"}{idx > 0 ? " " : ""}{p.text}{:else if p.kind === "changed"}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.to}</span>{:else if p.kind === "added"}{#if p.text === "\n"}<br />{:else}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.text}</span>{/if}{/if}{/each}
+          {:else}
+            {liveText.text.trim()}
+          {/if}{#if liveText.stage !== "done"}<span class="caret" aria-hidden="true"></span>{/if}
+        </p>
+      </div>
+    </section>
   {:else if notice}
     <section class="hide-notice" role="status" bind:this={noticeEl}>
       <span class="glyph-state" aria-hidden="true">{@html icons.info}</span>
@@ -957,8 +1084,8 @@
     </section>
   {/if}
 
-  {#if edgeDock === "none" && !edgeRestoring}
-  <div class="pill-dock" class:compact={pillStyle !== "dock"}>
+  {#if edgeDock === "none" && !edgeRestoring && !(phase === "answer" && stageTop)}
+  <div class="pill-dock" class:compact={pillStyle !== "dock"} class:notch-top={top && phase !== "answer"}>
     <div class="dock-left">
       {#if showAnswersTrigger}
         <button
@@ -978,24 +1105,34 @@
         </button>
       {/if}
     </div>
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="pill {look} style-{pillStyle}"
-      class:processing={phase === "processing"}
-      class:listening={phase === "listening"}
-      class:paused={paused && look === "resting"}
-      role={look === "ready" || look === "resting" || look === "menu" ? "button" : undefined}
-      aria-label={look === "ready" || look === "resting" || look === "menu"
-        ? paused
-          ? "Vellum pill. Shortcuts paused. Click to open menu"
-          : `Vellum pill. Hold ${keys.dictate.join("+")} to dictate, or click to open menu`
-        : undefined}
-      aria-hidden={look === "hidden"}
-      bind:this={pillEl}
-      onclick={(e) => (look === "ready" || look === "resting" || look === "menu") && togglePill(e)}
-      oncontextmenu={(e) => (look === "ready" || look === "resting" || look === "menu") && togglePill(e)}
-      onkeydown={() => {}}
-    >
+    <div class="pill-wrap" class:notch-top={top && phase !== "answer"} class:hidden={look === "hidden"}>
+      {#if top && phase !== "answer" && look !== "hidden"}
+        <svg class="pill-ear left" viewBox="0 0 12 12" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 12 12 0 0 1 12 12 L 12 0 Z" />
+        </svg>
+        <svg class="pill-ear right" viewBox="0 0 12 12" aria-hidden="true">
+          <path class="ear-fill" d="M 0 0 A 12 12 0 0 1 12 12 L 12 0 Z" />
+        </svg>
+      {/if}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div
+        class="pill {look} style-{pillStyle}"
+        class:notch-top={top && phase !== "answer"}
+        class:processing={phase === "processing"}
+        class:listening={phase === "listening"}
+        class:paused={paused && look === "resting"}
+        role={look === "ready" || look === "resting" || look === "menu" ? "button" : undefined}
+        aria-label={look === "ready" || look === "resting" || look === "menu"
+          ? paused
+            ? "Vellum pill. Shortcuts paused. Click to open menu"
+            : `Vellum pill. Hold ${keys.dictate.join("+")} to dictate, or click to open menu`
+          : undefined}
+        aria-hidden={look === "hidden"}
+        bind:this={pillEl}
+        onclick={(e) => (look === "ready" || look === "resting" || look === "menu") && togglePill(e)}
+        oncontextmenu={(e) => (look === "ready" || look === "resting" || look === "menu") && togglePill(e)}
+        onkeydown={() => {}}
+      >
       {#if look === "resting"}
         {#if pillStyle === "minimal"}
           <span class="min-bar" class:paused aria-hidden="true"></span>
@@ -1032,6 +1169,7 @@
         <span class="glyph-state" aria-hidden="true">{@html icons.x}</span>
         <span class="label">{st?.message || "Canceled"}</span>
       {/if}
+      </div>
     </div>
   </div>
   {/if}
@@ -1061,17 +1199,17 @@
   .stage.top {
     flex-direction: column-reverse;
     justify-content: flex-end;
-    padding: 10px 12px 12px;
+    padding: 0 12px 12px;
   }
   .stage.edge-left {
     align-items: flex-start;
     justify-content: center;
-    padding: 12px 12px 12px 4px;
+    padding: 12px 12px 12px 0;
   }
   .stage.edge-right {
     align-items: flex-end;
     justify-content: center;
-    padding: 12px 4px 12px 12px;
+    padding: 12px 0 12px 12px;
   }
 
   /* Twin companion dock: keeps the main pill mathematically centred in every state while letting
@@ -1086,19 +1224,51 @@
     gap: 6px;
     pointer-events: none;
   }
+  .pill-dock.notch-top {
+    align-items: start;
+  }
   .dock-left {
     display: flex;
     justify-content: flex-end;
     align-items: center;
   }
-  .pill-dock > .pill,
+  .pill-dock.notch-top .dock-left {
+    padding-top: 3px;
+  }
+  .pill-wrap {
+    position: relative;
+    justify-self: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+  .pill-wrap > .pill,
   .ans-trigger {
     pointer-events: auto;
   }
-  /* Its column takes the ready width as soon as the new contents are in; centred in it, the
-     growing pill opens evenly from the middle instead of sliding 13px left and back. */
-  .pill-dock > .pill {
-    justify-self: center;
+  /* Concave macOS top-bezel shoulders on the top-anchored dictation pill. */
+  .pill-ear {
+    position: absolute;
+    top: 0;
+    width: 12px;
+    height: 12px;
+    pointer-events: none;
+    overflow: visible;
+    transition: opacity 180ms var(--ease-std);
+  }
+  .pill-ear .ear-fill {
+    fill: #08080b;
+  }
+  .pill-ear.left {
+    left: -11.5px;
+  }
+  .pill-ear.right {
+    right: -11.5px;
+    transform: scaleX(-1);
+  }
+  .pill-wrap.hidden .pill-ear {
+    opacity: 0;
   }
   /* Answers companion capsule: matches the ready pill's 34px obsidian machining, dual-contrast
      rim and 24px neutral glyph well, unfolding quietly out to the left of the pill on approach. */
@@ -1395,6 +1565,184 @@
     transform: translateY(8px) scale(0.92);
     cursor: default;
     pointer-events: none;
+  }
+  /* Top-anchored macOS Hardware Notch profile: flush against y = 0 with curved bottom corners
+     matching the concave bezel ears, breathing cleanly downward when approached or live. */
+  .pill.notch-top {
+    border-radius: 0 0 18px 18px;
+    background: #08080b;
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.12),
+      inset -1px 0 0 rgb(255 255 255 / 0.12),
+      inset 0 -1px 0 rgb(255 255 255 / 0.14),
+      0 1px 0 rgb(0 0 0 / 0.7),
+      0 12px 30px -6px rgb(0 0 0 / 0.86);
+  }
+  .pill.notch-top.resting,
+  .pill.notch-top.hidden {
+    min-width: 82px;
+    width: 82px;
+    height: 14px;
+    border-radius: 0 0 11px 11px;
+    background: #08080b;
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.16),
+      inset -1px 0 0 rgb(255 255 255 / 0.16),
+      inset 0 -1px 0 rgb(255 255 255 / 0.2),
+      0 1px 0 rgb(0 0 0 / 0.72),
+      0 4px 12px -2px rgb(0 0 0 / 0.62);
+  }
+  .pill.notch-top.style-compact.resting,
+  .pill.notch-top.style-compact.hidden {
+    min-width: 64px;
+    width: 64px;
+    height: 12px;
+    border-radius: 0 0 10px 10px;
+  }
+  .pill.notch-top.style-minimal.resting,
+  .pill.notch-top.style-minimal.hidden {
+    min-width: 56px;
+    width: 56px;
+    height: 6px;
+    border-radius: 0 0 7px 7px;
+  }
+  .pill.notch-top.hidden {
+    transform: translateY(-6px) scale(0.94);
+  }
+  .pill.notch-top.ready,
+  .pill.notch-top.menu {
+    height: 36px;
+    padding: 0 12px 0 7px;
+    border-radius: 0 0 16px 16px;
+  }
+  .pill.notch-top.listening,
+  .pill.notch-top.handsfree {
+    height: 40px;
+    padding: 0 14px 0 8px;
+    border-radius: 0 0 18px 18px;
+    box-shadow:
+      inset 1px 0 0 rgb(var(--live-rgb) / 0.52),
+      inset -1px 0 0 rgb(var(--live-rgb) / 0.52),
+      inset 0 -1px 0 rgb(var(--live-rgb) / 0.62),
+      0 1px 0 rgb(0 0 0 / 0.72),
+      0 12px 30px -6px rgb(0 0 0 / 0.88);
+  }
+  .pill.notch-top.processing {
+    height: 40px;
+    padding: 0 14px 0 8px;
+    border-radius: 0 0 18px 18px;
+  }
+  .pill.notch-top.done,
+  .pill.notch-top.cancelled {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 0 0 16px 16px;
+  }
+
+  /* ---------- live dictation & live editing preview tray ----------
+     Expands smoothly beside the pill/notch when Live dictation preview is enabled: shows spoken
+     phrases as you pause, streams cleanup/Edit tokens live, and lights rewritten words in --live-2. */
+  .live-tray {
+    flex: none;
+    width: 444px;
+    max-width: calc(100vw - 24px);
+    border-radius: 16px;
+    background: linear-gradient(180deg, #0e0e12 0%, #08080b 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      0 0 0 1px rgb(0 0 0 / 0.68),
+      0 18px 44px -10px rgb(0 0 0 / 0.86);
+    color: var(--text);
+    overflow: hidden;
+    pointer-events: none;
+    animation: live-tray-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition: box-shadow 220ms var(--ease-std);
+  }
+  .live-tray.top {
+    animation: live-tray-in-top 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .live-tray.active {
+    box-shadow:
+      inset 0 0 0 1px rgb(var(--live-rgb) / 0.44),
+      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.16),
+      0 0 0 1px rgb(0 0 0 / 0.7),
+      0 18px 44px -10px rgb(0 0 0 / 0.88);
+  }
+  @keyframes live-tray-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.975);
+    }
+  }
+  @keyframes live-tray-in-top {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.975);
+    }
+  }
+  .lt-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.01));
+    font: 550 11px/1 var(--face-ui);
+    color: var(--text-3);
+  }
+  .lt-ico {
+    display: grid;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    flex: none;
+    color: var(--text-2);
+  }
+  .live-tray.active .lt-ico {
+    color: var(--live-2);
+  }
+  .lt-ico :global(svg) {
+    width: 12px;
+    height: 12px;
+  }
+  .lt-stage {
+    color: var(--text-2);
+    letter-spacing: 0.005em;
+  }
+  .live-tray.editing .lt-stage {
+    color: var(--live-pale);
+  }
+  .lt-words {
+    margin-left: auto;
+    font: 500 10.5px/1 var(--face-ui);
+    color: var(--text-3);
+  }
+  .lt-body {
+    max-height: 112px;
+    overflow-y: auto;
+    padding: 10px 14px 12px;
+    scrollbar-width: none;
+    mask-image: linear-gradient(180deg, transparent 0, #000 8px, #000 100%);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 8px, #000 100%);
+  }
+  .lt-body::-webkit-scrollbar {
+    display: none;
+  }
+  .lt-text {
+    margin: 0;
+    font: 400 14.5px/1.52 var(--face-book);
+    font-optical-sizing: auto;
+    color: rgb(244 244 246 / 0.94);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .lt-rewritten {
+    color: var(--live-pale);
+    background: rgb(var(--live-rgb) / 0.14);
+    border-radius: 3px;
+    padding: 0 2px;
   }
   /* Ready: the pointer came near. A 34px pill that teaches the shortcut; a click opens the menu.
      It keeps the same height while the menu is open, so nothing jumps. */
@@ -2214,45 +2562,158 @@
     }
   }
 
-  /* ---------- cards ----------
-     The answer card: obsidian, a hairline rim (the main colour while it thinks or speaks, and
-     nothing more: no bloom), the top lip and a deep shadow. */
+  /* ---------- cards & macOS top Assistant Notch ----------
+     Deep obsidian surface (#08080b), crisp dual-contrast edge, concave bezel ears when top-docked,
+     VoiceOS-inspired prompt strip and horizontal shimmering activity step pills. */
   .card {
-    width: 448px;
+    position: relative;
+    width: 456px;
     max-width: calc(100vw - 24px);
-    border-radius: 14px;
-    background: #0d0d10;
+    border-radius: 18px;
+    background: linear-gradient(180deg, #0d0d11 0%, #08080b 100%);
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.115),
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
-      0 0 0 1px rgb(0 0 0 / 0.58),
-      var(--shadow-dialog);
+      inset 0 0 0 1px rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      0 0 0 1px rgb(0 0 0 / 0.68),
+      0 22px 54px -10px rgb(0 0 0 / 0.88),
+      0 6px 18px -4px rgb(0 0 0 / 0.55);
     color: var(--text);
+    overflow: visible;
+    animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card-surface {
+    display: flex;
+    flex-direction: column;
+    border-radius: inherit;
     overflow: hidden;
-    animation: rise 240ms var(--ease-out);
+  }
+  .card.notch-top {
+    width: 460px;
+    max-width: calc(100vw - 32px);
+    border-radius: 0 0 22px 22px;
+    background: #08080b;
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.12),
+      inset -1px 0 0 rgb(255 255 255 / 0.12),
+      inset 0 -1px 0 rgb(255 255 255 / 0.13),
+      0 1px 0 rgb(0 0 0 / 0.72),
+      0 22px 52px -10px rgb(0 0 0 / 0.88),
+      0 6px 18px -4px rgb(0 0 0 / 0.56);
+    transform-origin: top center;
+    animation: notch-drop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes notch-drop {
+    from {
+      opacity: 0;
+      transform: translateY(-10px) scale(0.975);
+    }
+  }
+  /* Concave outward-flaring top shoulders ("ears") that blend the Assistant Notch into y = 0. */
+  .top-ear {
+    position: absolute;
+    top: 0;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .top-ear .ear-fill {
+    fill: #08080b;
+  }
+  .top-ear .ear-rim {
+    fill: none;
+    stroke: rgb(255 255 255 / 0.12);
+    stroke-width: 1;
+  }
+  .card.answer.live .top-ear .ear-rim {
+    stroke: rgb(var(--live-rgb) / 0.48);
+  }
+  .top-ear.left {
+    left: -15.5px;
+  }
+  .top-ear.right {
+    right: -15.5px;
+    transform: scaleX(-1);
   }
   .answer {
     transition: box-shadow 220ms var(--ease-std);
   }
-  /* the rim lights only while it is thinking or speaking */
+  /* the rim lights only while it is thinking, working or speaking */
   .answer.live {
     box-shadow:
-      inset 0 0 0 1px rgb(var(--live-rgb) / 0.48),
-      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.14),
-      0 0 0 1px rgb(0 0 0 / 0.62),
-      var(--shadow-dialog);
+      inset 0 0 0 1px rgb(var(--live-rgb) / 0.52),
+      inset 0 1px 0 rgb(var(--live-2-rgb) / 0.18),
+      0 0 0 1px rgb(0 0 0 / 0.7),
+      0 22px 54px -10px rgb(0 0 0 / 0.9);
   }
-  /* One 14px inset down the card's left edge: header, thread and footer line up. */
+  .answer.notch-top.live {
+    box-shadow:
+      inset 1px 0 0 rgb(var(--live-rgb) / 0.52),
+      inset -1px 0 0 rgb(var(--live-rgb) / 0.52),
+      inset 0 -1px 0 rgb(var(--live-rgb) / 0.58),
+      0 1px 0 rgb(0 0 0 / 0.72),
+      0 22px 54px -10px rgb(0 0 0 / 0.9);
+  }
+  /* One 15px inset down the card's left edge: header, prompt strip, thread and footer line up. */
   .answer header {
     display: flex;
     align-items: center;
     gap: 8px;
     height: 38px;
-    padding: 0 8px 0 14px;
+    padding: 0 10px 0 15px;
     border-bottom: 1px solid var(--border-subtle);
     color: var(--text-2);
-    font: 600 12px/1 var(--face-ui);
-    letter-spacing: -0.005em;
+    font: 600 12.5px/1 var(--face-ui);
+    letter-spacing: -0.008em;
+  }
+  /* VoiceOS-style top-lit spoken prompt strip directly below the notch band. */
+  .prompt-band {
+    appearance: none;
+    position: relative;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 15px;
+    border: 0;
+    border-bottom: 1px solid rgb(255 255 255 / 0.075);
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.055) 0%, rgb(255 255 255 / 0.015) 100%);
+    color: rgb(244 244 246 / 0.86);
+    font: 500 13px/1.38 var(--face-ui);
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease-std);
+  }
+  .prompt-band:hover {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.075) 0%, rgb(255 255 255 / 0.025) 100%);
+  }
+  .prompt-band-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .prompt-band.expanded .prompt-band-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .prompt-band-chev {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+    transform: rotate(90deg);
+    transition: transform var(--dur-std) var(--ease-out);
+  }
+  .prompt-band.expanded .prompt-band-chev {
+    transform: rotate(-90deg);
+  }
+  .prompt-band-chev :global(svg) {
+    width: 11px;
+    height: 11px;
   }
   .answer header .title {
     margin-right: auto;
@@ -2388,16 +2849,20 @@
     }
   }
   .thread {
-    max-height: 204px;
+    max-height: 212px;
     overflow-y: auto;
-    padding: 10px 14px 14px;
-    scrollbar-width: thin;
-    scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+    padding: 12px 15px 14px;
+    scrollbar-width: none;
     user-select: text;
+    mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 10px), transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, #000 0, #000 calc(100% - 10px), transparent 100%);
+  }
+  .thread::-webkit-scrollbar {
+    display: none;
   }
   .thread.clipped {
-    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22px);
-    mask-image: linear-gradient(to bottom, transparent, #000 22px);
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 10px), transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 10px), transparent 100%);
   }
   /* A ringing alarm's label is the card's headline, not a sentence. */
   .answer.alarm .thread {
@@ -2467,48 +2932,93 @@
     height: 22px;
     align-items: center;
   }
-  /* Structured tool step timeline: calm vertical rail so live actions stay clear without noisy chip walls. */
-  .tools {
-    position: relative;
+  /* VoiceOS-inspired activity step pills: quiet frosted capsules directly beneath the prompt;
+     running tools carry a compositor-only sweeping light sheen, settled tools calm down with a check. */
+  .tools-pills {
     list-style: none;
-    margin: 0 0 9px;
+    margin: 0 0 10px;
     padding: 0;
     display: flex;
-    flex-direction: column;
-    gap: 3px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
   }
-  .tools.multi::before {
+  .tools-pills li {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    max-width: 100%;
+    padding: 0 10px 0 8px;
+    border-radius: var(--r-pill);
+    background: rgb(255 255 255 / 0.06);
+    color: var(--text-2);
+    font: 500 11.5px/1 var(--face-ui);
+    animation: settle-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition:
+      background-color 220ms var(--ease-std),
+      color 220ms var(--ease-std);
+  }
+  .tools-pills li.running {
+    overflow: hidden;
+    background: rgb(var(--live-rgb) / 0.14);
+    box-shadow: inset 0 0 0 1px rgb(var(--live-rgb) / 0.28);
+    color: var(--text);
+  }
+  .tools-pills li.running::after {
     content: "";
     position: absolute;
-    left: 7px;
-    top: 11px;
-    bottom: 11px;
-    width: 1px;
-    background: var(--border-subtle);
+    inset: 0;
+    width: 55%;
     pointer-events: none;
+    background: linear-gradient(100deg, transparent 0%, rgb(255 255 255 / 0.14) 50%, transparent 100%);
+    transform: translateX(-180%);
+    animation: pill-shimmer 2.2s ease-in-out infinite;
   }
-  .tools li {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 22px;
-    padding: 2px 6px 2px 0;
-    border-radius: var(--r-sm);
+  @keyframes pill-shimmer {
+    0% {
+      transform: translateX(-180%);
+    }
+    55%,
+    100% {
+      transform: translateX(360%);
+    }
+  }
+  .tools-pills li.ok {
+    background: rgb(255 255 255 / 0.048);
     color: var(--text-3);
-    font: 500 11.5px/1.35 var(--face-ui);
-    animation: settle-in 200ms var(--ease-out);
+  }
+  .tools-pills li.ok .tool-ico {
+    color: var(--text-2);
+  }
+  .tools-pills li.failed {
+    background: rgb(var(--danger-rgb) / 0.12);
+    color: var(--danger);
+  }
+  .tools-pills li.failed .tool-ico {
+    color: var(--danger);
+  }
+  .tools-pills li.ask {
+    background: rgb(var(--warn-rgb) / 0.12);
+    box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.36);
+    color: var(--warn);
+  }
+  .tools-pills li.ask .tool-ico {
+    color: var(--warn);
+  }
+  .tools-pills li.asked {
+    background: rgb(255 255 255 / 0.04);
+    color: var(--text-3);
   }
   .tool-ico {
     position: relative;
     z-index: 1;
-    width: 15px;
-    height: 15px;
+    width: 13px;
+    height: 13px;
     flex: none;
     display: grid;
     place-items: center;
-    border-radius: var(--r-soft-sm);
-    background: #0d0d10;
     color: var(--text-3);
   }
   .tool-ico :global(svg) {
@@ -2516,58 +3026,33 @@
     height: 11px;
   }
   .tool-lbl {
+    position: relative;
+    z-index: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .tools li.running {
-    color: var(--text);
-  }
-  .tools li.ok .tool-ico {
-    color: var(--text-2);
-  }
-  .tools li.failed {
-    color: var(--danger);
-  }
-  .tools li.failed .tool-ico {
-    color: var(--danger);
-  }
-  .tools li.ask {
-    padding: 3px 8px 3px 4px;
-    background: rgb(var(--warn-rgb) / 0.08);
-    box-shadow: inset 0 0 0 1px rgb(var(--warn-rgb) / 0.32);
-    color: var(--warn);
-  }
-  .tools li.ask .tool-ico {
-    background: transparent;
-    color: var(--warn);
-  }
-  .tools li.asked .tool-ico {
-    color: var(--text-3);
   }
   .tools-fold {
     appearance: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 22px;
-    margin: 0 0 8px;
-    padding: 0 8px 0 6px;
-    border-radius: var(--r-soft);
-    border: 1px solid var(--border-subtle);
-    background: rgb(255 255 255 / 0.025);
+    height: 24px;
+    margin: 0 0 9px;
+    padding: 0 10px 0 8px;
+    border-radius: var(--r-pill);
+    border: 0;
+    background: rgb(255 255 255 / 0.055);
     color: var(--text-3);
     font: 500 11px/1 var(--face-ui);
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-std),
-      border-color var(--dur-fast) var(--ease-std),
       color var(--dur-fast) var(--ease-std);
   }
   .tools-fold:hover {
-    background: rgb(255 255 255 / 0.055);
-    border-color: var(--border-control);
+    background: rgb(255 255 255 / 0.09);
     color: var(--text-2);
   }
   .tf-ico,
@@ -2676,8 +3161,42 @@
   }
   .b.slim {
     height: 24px;
-    padding: 0 8px;
-    font-size: 12px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+  .b.pill-act {
+    border-radius: var(--r-pill);
+    border-color: transparent;
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: none;
+  }
+  .b.pill-act:hover {
+    background: rgb(255 255 255 / 0.14);
+  }
+  .b.round-act {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--r-pill);
+  }
+  .b.round-act:hover {
+    background: rgb(255 255 255 / 0.1);
+  }
+  .b-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+  }
+  .copy-btn.ok {
+    background: rgb(255 255 255 / 0.09);
+    border-color: rgb(255 255 255 / 0.16);
+    color: var(--text);
+  }
+  .copy-btn.ok .b-ico :global(path) {
+    stroke-dasharray: 20;
+    stroke-dashoffset: 20;
+    animation: draw 220ms var(--ease-out) forwards;
   }
   .error {
     display: grid;
@@ -2792,6 +3311,7 @@
     animation: none;
   }
   :global(:root.calm) .card,
+  :global(:root.calm) .live-tray,
   :global(:root.calm) .pill-menu,
   :global(:root.calm) .pm-mic-list,
   :global(:root.calm) .hf-controls,
@@ -2801,11 +3321,13 @@
   :global(:root.calm) .ready-lead,
   :global(:root.calm) .ready-hint,
   :global(:root.calm) .ready-chev,
-  :global(:root.calm) .tools li,
+  :global(:root.calm) .tools-pills li,
+  :global(:root.calm) .tools-pills li.running::after,
   :global(:root.calm) .done .label {
     animation: none;
   }
-  :global(:root.calm) .glyph-state.good :global(path) {
+  :global(:root.calm) .glyph-state.good :global(path),
+  :global(:root.calm) .copy-btn.ok .b-ico :global(path) {
     animation: none;
     stroke-dashoffset: 0;
   }
@@ -2843,8 +3365,13 @@
     .pill,
     .ans-trigger,
     .pill-menu,
+    .live-tray,
     .card {
       border: 1px solid CanvasText;
+    }
+    .pill-ear,
+    .top-ear {
+      display: none;
     }
     .pill,
     .ans-trigger {

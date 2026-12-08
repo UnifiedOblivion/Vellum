@@ -89,6 +89,7 @@ const settings = {
   pillStyle: (q.get("style") as "dock" | "compact" | "minimal") || "dock",
   answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || "withPill",
   assistantPosition: (q.get("assistantPos") as "withPill" | "topCenter" | "bottomCenter") || "withPill",
+  livePreview: q.get("livePreview") !== "0",
   idlePill: "always",
   temperatureUnit: "fahrenheit",
   clockFormat: "12h",
@@ -1013,6 +1014,7 @@ function answer(cmd: string, args: Args): unknown {
       void emit("vellum://pill-menu", open);
       return null;
     }
+    if (cmd === "pill_pin") return null;
     if (cmd === "pill_paste") {
       const { copy = false } = (args ?? {}) as { copy?: boolean };
       if (!copy) void emit("vellum://pill-menu", false);
@@ -1049,6 +1051,16 @@ if (overlayMode) {
       await state("idle");
       await emit("vellum://edge-dock", side);
       await emit("vellum://pill-menu", true);
+      return;
+    }
+    if (overlayMode === "live-preview") {
+      await state("processing", "dictate");
+      await emit("vellum://live-text", {
+        stage: "editing",
+        mode: "dictate",
+        raw: "uh send the updated release notes to the team before uh 3 pm",
+        text: "Send the updated release notes to the team before 3 PM.",
+      });
       return;
     }
     if (overlayMode === "answer-working") {

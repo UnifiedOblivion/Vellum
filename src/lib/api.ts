@@ -78,6 +78,8 @@ export interface Settings {
   pillStyle: "dock" | "compact" | "minimal";
   answersPosition: "withPill" | "leftEdge" | "rightEdge" | "hidden";
   assistantPosition: "withPill" | "topCenter" | "bottomCenter";
+  /** Show live dictated text and real-time cleanup/editing directly in the overlay. */
+  livePreview: boolean;
   /** When the pill shows while nothing is happening: always, when the pointer comes near, or never. */
   idlePill: "always" | "hover" | "never";
   /** Which default idlePill was saved under (Rust moves old "hover" files to "always" once). */
@@ -487,6 +489,13 @@ export interface OverlayState {
   action: string;
 }
 
+export interface LiveTextEvent {
+  stage: "clear" | "listening" | "transcribed" | "editing" | "done";
+  mode: string;
+  raw: string;
+  text: string;
+}
+
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
@@ -518,6 +527,7 @@ export const api = {
   /** The pill's pointer areas in CSS px of the overlay window (pill.rs); null for none. */
   pillZones: (hot: Rect | null, aside: Rect | null, menu: Rect | null) => invoke<void>("pill_zones", { hot, aside, menu }),
   pillMenu: (open: boolean) => invoke<void>("pill_menu", { open }),
+  pillPin: (pinned: boolean) => invoke<void>("pill_pin", { pinned }),
   /** Paste a recent dictation into the app you are in, or copy it. */
   pillPaste: (text: string, copy = false) => invoke<void>("pill_paste", { text, copy }),
   getPaused: () => invoke<boolean>("get_paused"),

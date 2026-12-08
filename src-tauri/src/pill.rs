@@ -115,8 +115,8 @@ impl Zones {
     }
 }
 
-fn should_take_clicks(card: bool, hover: bool, menu: bool) -> bool {
-    card || hover || menu
+fn should_take_clicks(card: bool, hover: bool, menu: bool, pinned: bool) -> bool {
+    card || hover || (menu && !pinned)
 }
 
 /// Whether the pointer watcher has anything to look at. With no zone reported, no menu open,
@@ -126,8 +126,8 @@ fn should_watch(zones: bool, menu: bool, hover: bool, edge_enabled: bool, card: 
     zones || menu || hover || (edge_enabled && !card)
 }
 
-fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, esc: bool) -> bool {
-    menu_open && ((down && !was_down && !hover) || esc)
+fn should_close_menu(menu_open: bool, down: bool, was_down: bool, hover: bool, esc: bool, pinned: bool) -> bool {
+    menu_open && (esc || (!pinned && down && !was_down && !hover))
 }
 
 static ZONES: Mutex<Zones> = Mutex::new(Zones { hot: None, aside: None, menu: None });
@@ -138,6 +138,9 @@ static EDGE_DOCK: Mutex<Option<EdgeSide>> = Mutex::new(None);
 static CARD: AtomicBool = AtomicBool::new(false);
 static HOVER: AtomicBool = AtomicBool::new(false);
 static MENU: AtomicBool = AtomicBool::new(false);
+/// The open Answers sheet is pinned open: outside clicks pass through to the app underneath
+/// instead of dismissing the sheet, while Esc or a new dictation still closes it.
+static PINNED: AtomicBool = AtomicBool::new(false);
 /// What the window was last told, so `set_ignore_cursor_events` runs only on a change.
 static TAKING: AtomicBool = AtomicBool::new(false);
 static SENDER: Mutex<Option<UnboundedSender<HotkeyEvent>>> = Mutex::new(None);
@@ -227,7 +230,16 @@ pub fn menu_open() -> bool {
     MENU.load(Ordering::Relaxed)
 }
 
+pub fn set_pinned(app: &AppHandle, pinned: bool) {
+    PINNED.store(pinned && MENU.load(Ordering::Relaxed), Ordering::Relaxed);
+    apply(app);
+    wake();
+}
+
 pub fn set_menu(app: &AppHandle, open: bool) {
+    if !open {
+        PINNED.store(false, Ordering::Relaxed);
+    }
     if MENU.swap(open, Ordering::Relaxed) != open {
         if open {
             // An Esc meant for an earlier menu must not close this one.
@@ -272,7 +284,12 @@ pub fn set_menu(app: &AppHandle, open: bool) {
 fn apply(app: &AppHandle) {
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let take = should_take_clicks(CARD.load(Ordering::Relaxed), HOVER.load(Ordering::Relaxed), MENU.load(Ordering::Relaxed));
+        let take = should_take_clicks(
+            CARD.load(Ordering::Relaxed),
+            HOVER.load(Ordering::Relaxed),
+            MENU.load(Ordering::Relaxed),
+            PINNED.load(Ordering::Relaxed),
+        );
         if TAKING.swap(take, Ordering::Relaxed) != take {
             if let Some(w) = h.get_webview_window("overlay") {
                 let _ = w.set_ignore_cursor_events(!take);
@@ -405,7 +422,8 @@ fn watch(app: AppHandle) {
             // install) the key is polled as before.
             let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 };
             let esc = esc_pressed || (!crate::hotkey::hooked() && unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 });
-            if should_close_menu(menu_open, down, was_down, hover, esc) {
+            let pinned = PINNED.load(Ordering::Relaxed);
+            if should_close_menu(menu_open, down, was_down, hover, esc, pinned) {
                 set_menu(&app, false);
             }
             was_down = down;
@@ -440,16 +458,19 @@ mod tests {
 
     #[test]
     fn menu_closes_on_fresh_outside_click_or_esc() {
-        // Fresh outside press closes.
-        assert!(should_close_menu(true, true, false, false, false));
+        // Fresh outside press closes when unpinned.
+        assert!(should_close_menu(true, true, false, false, false, false));
         // Held button outside does not re-fire.
-        assert!(!should_close_menu(true, true, true, false, false));
+        assert!(!should_close_menu(true, true, true, false, false, false));
         // Click inside hot zone or open panel keeps it open.
-        assert!(!should_close_menu(true, true, false, true, false));
-        // Esc closes even while hovered inside.
-        assert!(should_close_menu(true, false, false, true, true));
+        assert!(!should_close_menu(true, true, false, true, false, false));
+        // Esc closes even while hovered inside or pinned.
+        assert!(should_close_menu(true, false, false, true, true, false));
+        assert!(should_close_menu(true, false, false, false, true, true));
+        // Outside click does not close when pinned.
+        assert!(!should_close_menu(true, true, false, false, false, true));
         // Never closes when already closed.
-        assert!(!should_close_menu(false, true, false, false, true));
+        assert!(!should_close_menu(false, true, false, false, true, false));
     }
 
     #[test]
@@ -487,9 +508,12 @@ mod tests {
 
     #[test]
     fn takes_clicks_only_when_interactive() {
-        assert!(!should_take_clicks(false, false, false));
-        assert!(should_take_clicks(true, false, false));
-        assert!(should_take_clicks(false, true, false));
-        assert!(should_take_clicks(false, false, true));
+        assert!(!should_take_clicks(false, false, false, false));
+        assert!(should_take_clicks(true, false, false, false));
+        assert!(should_take_clicks(false, true, false, false));
+        assert!(should_take_clicks(false, false, true, false));
+        // Pinned menu stays click-through outside its hovered rect so other apps stay usable.
+        assert!(!should_take_clicks(false, false, true, true));
+        assert!(should_take_clicks(false, true, true, true));
     }
 }

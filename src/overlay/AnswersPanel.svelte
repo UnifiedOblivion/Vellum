@@ -14,12 +14,14 @@
     closing = false,
     top = false,
     dock = "none",
+    pinned = false,
     stamp = 0,
     copiedId = null,
     savedIds = [],
     selectedId = $bindable<number | null>(null),
     el = $bindable<HTMLElement | undefined>(undefined),
     onclose,
+    onpin,
     onpaste,
     oncopy,
     onsave,
@@ -33,8 +35,10 @@
     askKeys?: string[];
     closing?: boolean;
     top?: boolean;
-    /** When docked to the left or right screen edge, uses vertical edge-panel geometry and slide motion. */
+    /** When docked to the left or right screen edge, uses macOS side-notch arch geometry and slide motion. */
     dock?: "none" | "left" | "right";
+    /** Pinned open: outside clicks pass through to the app underneath until unpinned or Esc. */
+    pinned?: boolean;
     stamp?: number;
     copiedId?: number | null;
     /** Answers already kept as notes since the pill started: their button reads "Saved". */
@@ -42,6 +46,7 @@
     selectedId?: number | null;
     el?: HTMLElement | undefined;
     onclose: () => void;
+    onpin?: (next: boolean) => void;
     onpaste: (text: string) => void;
     oncopy: (entry: Entry) => void;
     onsave: (entry: Entry) => void;
@@ -58,6 +63,30 @@
     void stamp;
     return relTime(iso);
   }
+
+  /** Local calendar day header ("Today", "Yesterday", or "Mon, Dec 5") for VoiceOS-style day groups. */
+  function dayLabel(iso: string): string {
+    void stamp;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "Earlier";
+    const now = new Date();
+    const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
+    if (diffDays <= 0) return "Today";
+    if (diffDays === 1) return "Yesterday";
+    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  }
+
+  const grouped = $derived.by(() => {
+    const out: { label: string; items: Entry[] }[] = [];
+    for (const e of answers) {
+      const label = dayLabel(e.createdAt);
+      const last = out.at(-1);
+      if (last && last.label === label) last.items.push(e);
+      else out.push({ label, items: [e] });
+    }
+    return out;
+  });
 
   function rowTip(e: Entry): string {
     const parts: string[] = [];
@@ -89,9 +118,21 @@
   class:top
   class:dock-left={dock === "left"}
   class:dock-right={dock === "right"}
+  class:pinned
   aria-label={selected ? "Assistant answer" : "Recent assistant answers"}
   bind:this={el}
 >
+  {#if dock === "left" || dock === "right"}
+    <svg class="side-ear top" viewBox="0 0 16 16" aria-hidden="true">
+      <path class="ear-fill" d="M 0 0 A 16 16 0 0 0 16 16 L 0 16 Z" />
+      <path class="ear-rim" d="M 0.5 0 A 15.5 15.5 0 0 0 16 15.5" />
+    </svg>
+    <svg class="side-ear bot" viewBox="0 0 16 16" aria-hidden="true">
+      <path class="ear-fill" d="M 0 0 A 16 16 0 0 0 16 16 L 0 16 Z" />
+      <path class="ear-rim" d="M 0.5 0 A 15.5 15.5 0 0 0 16 15.5" />
+    </svg>
+  {/if}
+  <div class="ans-surface">
   {#if selected}
     <header class="ans-head sub">
       <button class="ans-back" type="button" onclick={() => (selectedId = null)}>
@@ -100,6 +141,17 @@
       <span class="ans-meta">
         {#if selected.app}<span class="ans-meta-app">{selected.app}</span><span class="ans-dot" aria-hidden="true">·</span>{/if}<span class="num">{formatRel(selected.createdAt)}</span>
       </span>
+      {#if onpin}
+        <button
+          class="ans-pin"
+          class:on={pinned}
+          type="button"
+          aria-pressed={pinned}
+          aria-label={pinned ? "Unpin Answers panel" : "Keep Answers open"}
+          title={pinned ? "Pinned open — click to unpin" : "Keep open while working"}
+          onclick={() => onpin(!pinned)}
+        >{@html icons.pin}</button>
+      {/if}
       <button class="ans-x" type="button" aria-label="Close Answers" title="Close" onclick={onclose}>{@html icons.x}</button>
     </header>
     <div class="ans-read">
@@ -112,8 +164,8 @@
       <button class="b go" type="button" title="Paste answer at cursor" onclick={() => onpaste(selected.text)}>
         {@html icons.insert}Paste
       </button>
-      <button class="b" class:ok={copiedId === selected.id} type="button" title={copiedId === selected.id ? "Copied" : "Copy answer"} onclick={() => oncopy(selected)}>
-        {@html copiedId === selected.id ? icons.check : icons.copy}{copiedId === selected.id ? "Copied" : "Copy"}
+      <button class="b copy-btn" class:ok={copiedId === selected.id} type="button" title={copiedId === selected.id ? "Copied" : "Copy answer"} onclick={() => oncopy(selected)}>
+        <span class="b-ico" aria-hidden="true">{@html copiedId === selected.id ? icons.check : icons.copy}</span><span>{copiedId === selected.id ? "Copied" : "Copy"}</span>
       </button>
       {#if savedIds.includes(selected.id)}
         <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
@@ -125,7 +177,7 @@
           <span class="num">{selected.words} {selected.words === 1 ? "word" : "words"}</span>
           <span class="ans-dot" aria-hidden="true">·</span>
         {/if}
-        <kbd class="mini-kc">Esc</kbd><span>to close</span>
+        <kbd class="mini-kc">Esc</kbd>
       </span>
     </footer>
   {:else}
@@ -136,8 +188,21 @@
         <span class="ans-count num">{answers.length}</span>
       {/if}
       <span class="ans-head-end">
-        {#if answers.length}
+        {#if pinned}
+          <span class="ans-head-pin-lbl">Pinned</span>
+        {:else if answers.length && dock === "none"}
           <span class="ans-head-hint">Click to read</span>
+        {/if}
+        {#if onpin}
+          <button
+            class="ans-pin"
+            class:on={pinned}
+            type="button"
+            aria-pressed={pinned}
+            aria-label={pinned ? "Unpin Answers panel" : "Keep Answers open"}
+            title={pinned ? "Pinned open — click to unpin" : "Keep open while working"}
+            onclick={() => onpin(!pinned)}
+          >{@html icons.pin}</button>
         {/if}
         <button class="ans-x" type="button" aria-label="Close Answers" title="Close" onclick={onclose}>{@html icons.x}</button>
       </span>
@@ -173,40 +238,43 @@
         {/if}
       </div>
     {:else}
-      <ul class="ans-list" aria-label="Recent assistant answers">
-        {#each answers as e (e.id)}
-          <li class="ans-item">
-            <button class="ans-open" type="button" title={rowTip(e)} onclick={() => (selectedId = e.id)}>
-              <span class="ans-q-row">
-                <span class="ans-q">{e.raw.trim() ? collapse(e.raw) : e.app || "Assistant"}</span>
-                <span class="ans-time num">{formatRel(e.createdAt)}</span>
-              </span>
-              <span class="ans-a">{collapse(e.text)}</span>
-            </button>
-            <div class="ans-acts">
-              <button
-                class="ans-act"
-                class:ok={copiedId === e.id}
-                type="button"
-                title={copiedId === e.id ? "Copied" : "Copy answer"}
-                aria-label="Copy answer"
-                onclick={() => oncopy(e)}
-              >
-                {@html copiedId === e.id ? icons.check : icons.copy}
+      <div class="ans-list" role="list" aria-label="Recent assistant answers">
+        {#each grouped as group (group.label)}
+          <div class="ans-day" role="presentation">{group.label}</div>
+          {#each group.items as e (e.id)}
+            <div class="ans-item" role="listitem">
+              <button class="ans-open" type="button" title={rowTip(e)} onclick={() => (selectedId = e.id)}>
+                <span class="ans-q-row">
+                  <span class="ans-q">{e.raw.trim() ? collapse(e.raw) : e.app || "Assistant"}</span>
+                  <span class="ans-time num">{formatRel(e.createdAt)}</span>
+                </span>
+                <span class="ans-a">{collapse(e.text)}</span>
               </button>
-              <button
-                class="ans-act"
-                type="button"
-                title="Paste at cursor"
-                aria-label="Paste answer at cursor"
-                onclick={() => onpaste(e.text)}
-              >
-                {@html icons.insert}
-              </button>
+              <div class="ans-acts">
+                <button
+                  class="ans-act"
+                  class:ok={copiedId === e.id}
+                  type="button"
+                  title={copiedId === e.id ? "Copied" : "Copy answer"}
+                  aria-label="Copy answer"
+                  onclick={() => oncopy(e)}
+                >
+                  {@html copiedId === e.id ? icons.check : icons.copy}
+                </button>
+                <button
+                  class="ans-act"
+                  type="button"
+                  title="Paste at cursor"
+                  aria-label="Paste answer at cursor"
+                  onclick={() => onpaste(e.text)}
+                >
+                  {@html icons.insert}
+                </button>
+              </div>
             </div>
-          </li>
+          {/each}
         {/each}
-      </ul>
+      </div>
       <footer class="ans-foot">
         <button class="ans-foot-btn" type="button" title="Open full History in Vellum" onclick={onopenhistory}>
           {@html icons.history}<span>All history</span>
@@ -219,34 +287,46 @@
       </footer>
     {/if}
   {/if}
+  </div>
 </section>
 
 <style>
-  /* Dedicated Answers folio: shares the live Answer card's obsidian reading surface (#0e0e11),
-     one 14px left rail, crisp dual-contrast edge for light and dark desktops, and Literata for
-     every answer. No colour on controls (pearl only); no idle animations or timers. */
+  /* Dedicated Answers folio & macOS-style side-notch drawer: ultra-deep obsidian (#08080b),
+     concave screen-edge shoulders when docked left/right, crisp dual-contrast edge for light and
+     dark desktops, day-grouped scannable rows with top/bottom scroll-fade masks, Pin-open lock,
+     and Literata for every answer. Zero idle animations, zero backdrop blur, zero extra windows. */
   .answers-panel {
+    position: relative;
     flex: none;
     width: 496px;
     max-width: calc(100vw - 24px);
     max-height: 372px;
     display: flex;
     flex-direction: column;
-    border-radius: 14px;
-    background: #0e0e11;
+    border-radius: 16px;
+    background: linear-gradient(180deg, #0d0d11 0%, #08080b 100%);
     box-shadow:
-      inset 0 0 0 1px rgb(255 255 255 / 0.115),
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
-      0 0 0 1px rgb(0 0 0 / 0.58),
-      var(--shadow-dialog);
+      inset 0 0 0 1px rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      0 0 0 1px rgb(0 0 0 / 0.68),
+      0 22px 54px -10px rgb(0 0 0 / 0.86),
+      0 6px 18px -4px rgb(0 0 0 / 0.55);
     color: var(--text);
-    overflow: hidden;
+    overflow: visible;
     transform-origin: bottom center;
-    animation: ans-open 160ms var(--ease-out) backwards;
+    animation: ans-open 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  .ans-surface {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-radius: inherit;
+    overflow: hidden;
   }
   .answers-panel.top {
     transform-origin: top center;
-    animation: ans-open-top 160ms var(--ease-out) backwards;
+    animation: ans-open-top 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .answers-panel.closing {
     pointer-events: none;
@@ -255,49 +335,101 @@
   .answers-panel.top.closing {
     animation: ans-close-top 110ms var(--ease-std) forwards;
   }
+  /* Side-edge macOS notch drawer: hugs the display bezel with concave top/bottom shoulders. */
   .answers-panel.dock-left,
   .answers-panel.dock-right {
-    width: 356px;
-    max-height: 416px;
+    width: 344px;
+    max-width: calc(100vw - 12px);
+    max-height: 398px;
+    background: #08080b;
   }
   .answers-panel.dock-left {
-    border-radius: 12px 14px 14px 12px;
+    border-radius: 0 24px 24px 0;
+    box-shadow:
+      inset -1px 0 0 rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.11),
+      inset 0 -1px 0 rgb(255 255 255 / 0.08),
+      1px 0 0 rgb(0 0 0 / 0.7),
+      14px 18px 46px -8px rgb(0 0 0 / 0.85),
+      4px 6px 16px -4px rgb(0 0 0 / 0.52);
     transform-origin: left center;
-    animation: ans-open-left 180ms var(--ease-out) backwards;
+    animation: ans-open-left 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .answers-panel.dock-right {
-    border-radius: 14px 12px 12px 14px;
+    border-radius: 24px 0 0 24px;
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.11),
+      inset 0 -1px 0 rgb(255 255 255 / 0.08),
+      -1px 0 0 rgb(0 0 0 / 0.7),
+      -14px 18px 46px -8px rgb(0 0 0 / 0.85),
+      -4px 6px 16px -4px rgb(0 0 0 / 0.52);
     transform-origin: right center;
-    animation: ans-open-right 180ms var(--ease-out) backwards;
+    animation: ans-open-right 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .answers-panel.dock-left.closing {
-    animation: ans-close-left 110ms var(--ease-std) forwards;
+    animation: ans-close-left 120ms var(--ease-std) forwards;
   }
   .answers-panel.dock-right.closing {
-    animation: ans-close-right 110ms var(--ease-std) forwards;
+    animation: ans-close-right 120ms var(--ease-std) forwards;
+  }
+  /* Concave bezel-blending shoulders on left/right side notch. Pure static SVG, zero filter cost. */
+  .side-ear {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .side-ear .ear-fill {
+    fill: #08080b;
+  }
+  .side-ear .ear-rim {
+    fill: none;
+    stroke: rgb(255 255 255 / 0.11);
+    stroke-width: 1;
+  }
+  .answers-panel.dock-left .side-ear.top {
+    left: 0;
+    top: -15.5px;
+  }
+  .answers-panel.dock-left .side-ear.bot {
+    left: 0;
+    bottom: -15.5px;
+    transform: scaleY(-1);
+  }
+  .answers-panel.dock-right .side-ear.top {
+    right: 0;
+    top: -15.5px;
+    transform: scaleX(-1);
+  }
+  .answers-panel.dock-right .side-ear.bot {
+    right: 0;
+    bottom: -15.5px;
+    transform: scale(-1, -1);
   }
   @keyframes ans-open-left {
     from {
       opacity: 0;
-      transform: translateX(-14px) scale(0.98);
+      transform: translateX(-20px) scale(0.975);
     }
   }
   @keyframes ans-open-right {
     from {
       opacity: 0;
-      transform: translateX(14px) scale(0.98);
+      transform: translateX(20px) scale(0.975);
     }
   }
   @keyframes ans-close-left {
     to {
       opacity: 0;
-      transform: translateX(-10px) scale(0.985);
+      transform: translateX(-14px) scale(0.985);
     }
   }
   @keyframes ans-close-right {
     to {
       opacity: 0;
-      transform: translateX(10px) scale(0.985);
+      transform: translateX(14px) scale(0.985);
     }
   }
   @keyframes ans-open {
@@ -381,6 +513,55 @@
     font: 450 var(--t-2xs) / 1 var(--face-ui);
     color: var(--text-3);
   }
+  .ans-head-pin-lbl {
+    font: 500 10.5px/1 var(--face-ui);
+    color: var(--text-2);
+    letter-spacing: 0.01em;
+  }
+  /* Keep-open pin disc: VoiceOS-style frosted circle at rest, solid pearl disc with dark glyph when engaged. */
+  .ans-pin {
+    appearance: none;
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: rgb(255 255 255 / 0.055);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.06),
+      inset 0 0 0 1px rgb(255 255 255 / 0.05);
+    color: var(--text-3);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std),
+      box-shadow var(--dur-fast) var(--ease-std),
+      transform 110ms var(--ease-std);
+  }
+  .ans-pin:hover {
+    background: rgb(255 255 255 / 0.11);
+    color: var(--text);
+  }
+  .ans-pin:active {
+    transform: scale(0.93);
+  }
+  .ans-pin.on {
+    background: var(--primary-bg);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.9),
+      0 1px 4px rgb(0 0 0 / 0.35);
+    color: var(--text-inv);
+  }
+  .ans-pin.on:hover {
+    background: #fff;
+  }
+  .ans-pin :global(svg) {
+    width: 12px;
+    height: 12px;
+  }
   .ans-back {
     appearance: none;
     height: 26px;
@@ -428,7 +609,7 @@
     height: 24px;
     padding: 0;
     border: 0;
-    border-radius: var(--r-sm);
+    border-radius: var(--r-pill);
     background: transparent;
     color: var(--text-3);
     display: grid;
@@ -436,11 +617,15 @@
     cursor: pointer;
     transition:
       background var(--dur-fast) var(--ease-std),
-      color var(--dur-fast) var(--ease-std);
+      color var(--dur-fast) var(--ease-std),
+      transform 110ms var(--ease-std);
   }
   .ans-x:hover {
-    background: rgb(255 255 255 / 0.07);
+    background: rgb(255 255 255 / 0.09);
     color: var(--text);
+  }
+  .ans-x:active {
+    transform: scale(0.93);
   }
   .ans-x :global(svg) {
     width: 13px;
@@ -501,19 +686,32 @@
 
   /* ---------- answers list ---------- */
   .ans-list {
-    list-style: none;
     margin: 0;
-    padding: 4px 6px;
+    padding: 6px 8px 12px;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+    gap: 1px;
+    /* Soft top & bottom fade masks so scrolling rows dissolve smoothly inside the notch arch. */
+    mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 16px), transparent 100%);
+  }
+  .ans-day {
+    padding: 10px 8px 4px;
+    font: 600 10.5px/1.2 var(--face-ui);
+    letter-spacing: 0.015em;
+    color: rgb(255 255 255 / 0.4);
+    user-select: none;
+  }
+  .ans-day:first-child {
+    padding-top: 3px;
   }
   .ans-list::-webkit-scrollbar,
   .ans-read::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
   .ans-list::-webkit-scrollbar-track,
   .ans-read::-webkit-scrollbar-track {
@@ -539,26 +737,16 @@
   }
   .ans-item {
     position: relative;
-    border-radius: var(--r-md);
-    transition: background var(--dur-fast) var(--ease-std);
-  }
-  .ans-item + .ans-item::before {
-    content: "";
-    position: absolute;
-    left: 8px;
-    right: 8px;
-    top: 0;
-    height: 1px;
-    background: var(--border-subtle);
-    pointer-events: none;
-    transition: opacity var(--dur-fast) var(--ease-std);
+    border-radius: 11px;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      transform 110ms var(--ease-std);
   }
   .ans-item:hover {
     background: rgb(255 255 255 / 0.055);
   }
-  .ans-item:hover::before,
-  .ans-item:has(+ .ans-item:hover)::before {
-    opacity: 0;
+  .ans-item:active {
+    transform: scale(0.992);
   }
   .ans-open {
     appearance: none;
@@ -869,6 +1057,28 @@
   .b.ok {
     color: var(--ok);
   }
+  .b-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+  }
+  .copy-btn.ok {
+    background: rgb(255 255 255 / 0.09);
+    border-color: rgb(255 255 255 / 0.16);
+    color: var(--text);
+  }
+  .copy-btn.ok .b-ico :global(path) {
+    stroke-dasharray: 20;
+    stroke-dashoffset: 20;
+    animation: ans-check-draw 220ms var(--ease-out) forwards;
+  }
+  @keyframes ans-check-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
   /* Already done (an answer kept as a note): the label stays, the button rests. */
   .b:disabled {
     cursor: default;
@@ -893,21 +1103,22 @@
   }
 
   :global(:root.calm) .answers-panel,
-  :global(:root.calm) .ans-read {
+  :global(:root.calm) .ans-read,
+  :global(:root.calm) .copy-btn.ok .b-ico :global(path) {
     animation: none;
+    stroke-dashoffset: 0;
   }
 
   @media (forced-colors: active) {
     .answers-panel {
       border: 1px solid CanvasText;
     }
-    .b.go {
-      border-color: ButtonText;
+    .side-ear {
+      display: none;
     }
-    .ans-item + .ans-item::before {
-      height: 0;
-      background: none;
-      border-top: 1px solid CanvasText;
+    .b.go,
+    .ans-pin.on {
+      border-color: ButtonText;
     }
   }
 </style>

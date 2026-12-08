@@ -343,6 +343,82 @@ pub async fn chat_priced(key: &str, model: &str, messages: &[ChatMessage], o: &C
     Ok((text, t0.elapsed().as_millis() as u64, cost))
 }
 
+/// Streamed counterpart to `chat_priced` for live cleanup and edit previews: keeps identical
+/// temperature, reasoning and retry semantics while forwarding each token delta to `on_text`.
+pub async fn chat_stream_priced(
+    key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    o: &ChatOptions,
+    mut on_text: impl FnMut(&str),
+) -> Result<(String, u64, f64), OrError> {
+    let t0 = Instant::now();
+    let mut provider = json!({ "sort": "latency" });
+    if o.zdr {
+        provider["zdr"] = json!(true);
+    }
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": o.max_tokens,
+        "provider": provider,
+        "stream": true,
+        "usage": { "include": true },
+    });
+    if let Some(r) = least_thinking(model).await {
+        body["reasoning"] = r;
+    }
+    let mut attempts = 0u8;
+    let mut resp = loop {
+        let r = authed(CLIENT.post(format!("{BASE}/chat/completions")), key).json(&body).timeout(o.timeout).send().await?;
+        if r.status().is_success() {
+            break r;
+        }
+        match check(r).await {
+            Ok(_) => unreachable!("non-success status handled by check"),
+            Err(OrError::InFlightBudget(_)) if attempts == 0 && o.timeout >= Duration::from_secs(4) => {
+                attempts += 1;
+                log::warn!("streamed chat call hit OpenRouter in-flight budget; retrying once after settle");
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let mut content = String::new();
+    let mut cost = 0.0;
+    let mut line = Vec::<u8>::new();
+    while let Some(chunk) = resp.chunk().await? {
+        for &b in chunk.iter() {
+            if b != b'\n' {
+                line.push(b);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            line.clear();
+            let Some(data) = text.strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data == "[DONE]" {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
+            if let Some(msg) = v["error"]["message"].as_str() {
+                return Err(OrError::Api(v["error"]["code"].as_u64().unwrap_or(0) as u16, msg.to_string()));
+            }
+            if let Some(c) = v["usage"]["cost"].as_f64() {
+                cost = c;
+            }
+            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                if !t.is_empty() {
+                    content.push_str(t);
+                    on_text(t);
+                }
+            }
+        }
+    }
+    Ok((content, t0.elapsed().as_millis() as u64, cost))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ToolCall {
     pub id: String,

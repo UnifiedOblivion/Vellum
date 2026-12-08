@@ -2,6 +2,20 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.4.1
+
+macOS-style top and side bezel notch widgets, pinnable day-grouped Assistant history, and an optional live dictation and edit preview — all inside Vellum's existing single overlay window with zero extra processes or idle overhead.
+
+### What's new
+
+- **macOS-style top notch for dictation and Assistant responses:** Setting **Overlay position** or **Assistant responses** to **Top** now docks flush to the top screen bezel with concave shoulder fillets, a top-lit collapsible prompt strip, horizontal frosted activity step pills with a sweeping sheen while tools run, chrome-free scroll fades, and a morphing **Copy → Copied** check.
+- **Side-edge Assistant history notch & Pin lock:** Left and right screen-edge **Answers** drawers now dock flush against the display edge with concave top and bottom bezel shoulders, **Today / Yesterday / date** day groupings, scroll-edge fade masks, and a **Pin** toggle in the header so you can keep Answers open while clicking and typing normally in other apps.
+- **Live dictation & live edit preview (`Settings › Appearance` & Pill menu):** Turn on **Live dictation preview** to see dictated phrases appear at natural pauses as you speak, watch LLM cleanup and **Edit** stream live token-by-token in an attached preview tray, and spot rewritten words highlighted before insertion. Turning it off restores the classic compact pill with zero extra network or UI work.
+
+### What changed
+
+- **Single-overlay resource discipline:** All notch contours use static two-path SVG bezel fillets (no `backdrop-filter`, no filter animations, no extra WebView2 window), and `pill.rs` keeps desktop click-through active around pinned Answers drawers while preserving `WS_EX_NOACTIVATE`.
+
 ## v0.4.0
 
 Customizable pill and edge widgets, a live assistant step timeline, a calmer editorial interface across Home, History, Styles, and Account, and a fix for false OpenRouter 402 credit errors on long dictations.

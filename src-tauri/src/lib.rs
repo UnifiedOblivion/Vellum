@@ -659,6 +659,11 @@ fn pill_menu(app: AppHandle, open: bool) {
     pill::set_menu(&app, open);
 }
 
+#[tauri::command]
+fn pill_pin(app: AppHandle, pinned: bool) {
+    pill::set_pinned(&app, pinned);
+}
+
 /// A recent dictation from the pill's menu: pasted into the app you are in (the overlay never
 /// takes focus), or only copied.
 #[tauri::command]
@@ -1287,6 +1292,7 @@ pub fn run() {
             overlay_hide,
             pill_zones,
             pill_menu,
+            pill_pin,
             pill_action,
             pill_paste,
             get_paused,
