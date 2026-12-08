@@ -56,16 +56,11 @@
   const SILK_W = 128;
   const SILK_MID = 14;
   const SILK_STEPS = 22;
-  /** The voice under a point of the ribbon: the nearest readings, lightly smoothed, so one loud
-   *  reading swells the silk instead of kinking it. */
-  function silkEnergy(ls: number[], u: number, floor: number) {
-    const n = ls.length;
-    const i = Math.min(n - 1, Math.floor(u * n));
-    const a = ls[Math.max(0, i - 1)] ?? floor;
-    const b = ls[i] ?? floor;
-    const c = ls[Math.min(n - 1, i + 1)] ?? floor;
-    return Math.max(floor, (a + 2 * b + c) / 4);
-  }
+  /** Precomputed window & coordinate tables so each 47ms tick avoids ~90 Math.pow(Math.sin) calls. */
+  const SILK_U = Array.from({ length: SILK_STEPS + 1 }, (_, i) => i / SILK_STEPS);
+  const SILK_X = SILK_U.map((u) => u * SILK_W);
+  const SILK_WIN_ENV = SILK_U.map((u) => Math.sin(Math.PI * u) ** 1.45);
+  const SILK_WIN_PATH = SILK_U.map((u) => Math.sin(Math.PI * u) ** 1.35);
   /** Quadratic curves through the points' midpoints: one M, then Qs, then an L to the last point. */
   function silkCurve(pts: [number, number][], move: boolean) {
     let s = `${move ? "M" : " L"} ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(2)}`;
@@ -77,61 +72,81 @@
     const lp = pts[pts.length - 1];
     return `${s} L ${lp[0].toFixed(1)} ${lp[1].toFixed(2)}`;
   }
+  /** Smoothed per-sample voice energies computed once per tick and shared across all silk layers. */
+  function silkEnergies(ls: number[]): Float32Array {
+    const out = new Float32Array(SILK_STEPS + 1);
+    const n = ls.length;
+    for (let k = 0; k <= SILK_STEPS; k++) {
+      const i = Math.min(n - 1, Math.floor(SILK_U[k] * n));
+      const a = ls[Math.max(0, i - 1)] ?? 0;
+      const b = ls[i] ?? 0;
+      const c = ls[Math.min(n - 1, i + 1)] ?? 0;
+      out[k] = (a + 2 * b + c) * 0.25;
+    }
+    return out;
+  }
   /** A closed silk sheet that tapers to nothing at both ends; `under` sets how far it falls below
    *  its crest. Flat, it is a hairline lens on the horizon. */
-  function auroraEnvelope(ls: number[], tickNo: number, phaseOffset: number, freq: number, ampScale: number, flat: boolean, under = 0.72): string {
-    const topPts: [number, number][] = [];
-    const botPts: [number, number][] = [];
+  function auroraEnvelope(energies: Float32Array | null, tickNo: number, phaseOffset: number, freq: number, ampScale: number, under = 0.72): string {
+    const topPts: [number, number][] = new Array(SILK_STEPS + 1);
+    const botPts: [number, number][] = new Array(SILK_STEPS + 1);
     for (let i = 0; i <= SILK_STEPS; i++) {
-      const u = i / SILK_STEPS;
-      const x = u * SILK_W;
-      const envWin = Math.sin(Math.PI * u) ** 1.45;
-      if (flat) {
-        topPts.push([x, SILK_MID - 0.85 * envWin]);
-        botPts.push([x, SILK_MID + 0.85 * envWin * under]);
+      const x = SILK_X[i];
+      const envWin = SILK_WIN_ENV[i];
+      if (!energies) {
+        topPts[i] = [x, SILK_MID - 0.85 * envWin];
+        botPts[SILK_STEPS - i] = [x, SILK_MID + 0.85 * envWin * under];
         continue;
       }
-      const energy = silkEnergy(ls, u, 0.09);
+      const u = SILK_U[i];
+      const energy = energies[i] > 0.09 ? energies[i] : 0.09;
       const carrier =
         0.58 +
         0.42 * Math.sin(u * Math.PI * freq + tickNo * 0.38 + phaseOffset) +
         0.24 * Math.sin(u * Math.PI * (freq * 1.65) - tickNo * 0.26 + phaseOffset * 1.35);
-      const lift = Math.max(0.4, carrier) * envWin * energy * 10.6 * ampScale;
+      const lift = (carrier > 0.4 ? carrier : 0.4) * envWin * energy * 10.6 * ampScale;
       const skew = Math.sin(u * Math.PI * (freq * 0.85) + tickNo * 0.31 + phaseOffset) * envWin * energy * 3.0;
-      topPts.push([x, SILK_MID - lift + skew]);
-      botPts.push([x, SILK_MID + lift * under + skew]);
+      topPts[i] = [x, SILK_MID - lift + skew];
+      botPts[SILK_STEPS - i] = [x, SILK_MID + lift * under + skew];
     }
-    return `${silkCurve(topPts, true)}${silkCurve(botPts.reverse(), false)} Z`;
+    return `${silkCurve(topPts, true)}${silkCurve(botPts, false)} Z`;
   }
   /** A filament along the silk (the crest, or its accent echo); flat, the horizon itself. */
-  function auroraPath(ls: number[], tickNo: number, phaseOffset: number, freq: number, ampScale: number, flat: boolean): string {
-    const pts: [number, number][] = [];
+  function auroraPath(energies: Float32Array | null, tickNo: number, phaseOffset: number, freq: number, ampScale: number): string {
+    const pts: [number, number][] = new Array(SILK_STEPS + 1);
     for (let i = 0; i <= SILK_STEPS; i++) {
-      const u = i / SILK_STEPS;
-      const x = u * SILK_W;
-      if (flat) {
-        pts.push([x, SILK_MID]);
+      const x = SILK_X[i];
+      if (!energies) {
+        pts[i] = [x, SILK_MID];
         continue;
       }
-      const envWin = Math.sin(Math.PI * u) ** 1.35;
-      const energy = silkEnergy(ls, u, 0.08);
+      const u = SILK_U[i];
+      const energy = energies[i] > 0.08 ? energies[i] : 0.08;
       const wave =
         Math.sin(u * Math.PI * freq + tickNo * 0.4 + phaseOffset) * 0.72 +
         Math.sin(u * Math.PI * (freq * 1.7) - tickNo * 0.29 + phaseOffset * 1.4) * 0.28;
-      pts.push([x, SILK_MID + wave * envWin * energy * 11.4 * ampScale]);
+      pts[i] = [x, SILK_MID + wave * SILK_WIN_PATH[i] * energy * 11.4 * ampScale];
     }
     return silkCurve(pts, true);
   }
+  const SILK_FLAT_LINE = `path("${auroraPath(null, 0, 0, 3.25, 0.96)}")`;
+  /** Precomputed flat horizon paths reused during writing with zero allocations. */
+  const SILK_FLAT = {
+    veil: `path("${auroraEnvelope(null, 0, 0.2, 2.1, 1.08, 0.82)}")`,
+    fold: `path("${auroraEnvelope(null, 0, 1.85, 3.1, 0.78, 0.56)}")`,
+    echo: SILK_FLAT_LINE,
+    crest: SILK_FLAT_LINE,
+  };
   /** The ribbon's layers for the latest reading, deep veil to crest. Read only while the Aurora
    *  visual is on screen, so nothing is built for the other visuals. */
   const silk = $derived.by(() => {
-    const flat = phase === "processing";
-    const css = (d: string) => `path("${d}")`;
-    const crest = css(auroraPath(levels, waveTick, 0, 3.25, 0.96, flat));
+    if (phase === "processing") return SILK_FLAT;
+    const energies = silkEnergies(levels);
+    const crest = `path("${auroraPath(energies, waveTick, 0, 3.25, 0.96)}")`;
     return {
-      veil: css(auroraEnvelope(levels, waveTick, 0.2, 2.1, 1.08, flat, 0.82)),
-      fold: css(auroraEnvelope(levels, waveTick, 1.85, 3.1, 0.78, flat, 0.56)),
-      echo: css(auroraPath(levels, waveTick, 1.45, 2.55, 0.9, flat)),
+      veil: `path("${auroraEnvelope(energies, waveTick, 0.2, 2.1, 1.08, 0.82)}")`,
+      fold: `path("${auroraEnvelope(energies, waveTick, 1.85, 3.1, 0.78, 0.56)}")`,
+      echo: `path("${auroraPath(energies, waveTick, 1.45, 2.55, 0.9)}")`,
       crest,
     };
   });
@@ -1301,8 +1316,8 @@
             <span class="liquid-bars" class:processing={phase === "processing"} aria-hidden="true">
               {#each liquidTaper as weight, i (i)}
                 {@const rawL = levels[Math.min(levels.length - 1, Math.floor(((i + 0.5) / LIQUID_BARS) * levels.length))] ?? 0.1}
-                {@const h = phase === "processing" ? 2 : Math.max(2, Math.round((0.12 + rawL * 0.92) * weight * 22))}
-                <i style:height="{h}px"></i>
+                {@const sy = phase === "processing" ? 0.091 : Math.min(1, Math.max(0.091, (0.12 + rawL * 0.92) * weight))}
+                <i style:transform="scaleY({sy.toFixed(3)})"></i>
               {/each}
             </span>
           {:else}
@@ -2844,6 +2859,7 @@
     height: 28px;
     flex: none;
     overflow: hidden;
+    contain: layout style paint;
   }
   .aurora-wave svg {
     width: 100%;
@@ -2931,8 +2947,8 @@
       opacity: 0;
     }
   }
-  /* Machined pearl-silver reeds: a polished pearl shaft whose tips catch the main colour. Layout
-     stays inside the row (contain), so a reading reflows 18 reeds and nothing else. */
+  /* Machined pearl-silver reeds: a polished pearl shaft whose tips catch the main colour. Driven
+     by compositor scaleY (zero layout reflow) inside a contained 118×26 paint boundary. */
   .liquid-bars {
     position: relative;
     display: inline-flex;
@@ -2942,13 +2958,14 @@
     width: 118px;
     height: 26px;
     flex: none;
-    contain: layout paint;
+    contain: layout style paint;
   }
   .liquid-bars i {
     display: block;
     width: 2px;
-    min-height: 2px;
+    height: 22px;
     border-radius: 999px;
+    transform-origin: center;
     background: linear-gradient(
       180deg,
       rgb(var(--live-2-rgb) / 0.92) 0%,
@@ -2958,11 +2975,11 @@
       rgb(var(--live-rgb) / 0.88) 100%
     );
     transition:
-      height 96ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 96ms cubic-bezier(0.22, 1, 0.36, 1),
       background-color 260ms var(--ease-std);
   }
   .liquid-bars.processing i {
-    height: 2px !important;
+    transform: scaleY(0.091) !important;
     background: rgb(244 244 246 / 0.32);
   }
 
@@ -3965,7 +3982,8 @@
   :global(:root.calm) .liquid-bars.processing {
     animation: breathe 1600ms ease-in-out infinite;
   }
-  :global(:root.calm) .aurora-wave path {
+  :global(:root.calm) .aurora-wave path,
+  :global(:root.calm) .liquid-bars i {
     transition: none;
   }
   :global(:root.calm) .spin {
