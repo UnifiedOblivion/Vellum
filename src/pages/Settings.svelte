@@ -847,7 +847,11 @@
             <div class="row">
               <div>
                 <div class="row-label">Assistant responses</div>
-                <div class="row-help">Where live assistant answers, tool steps, and reminders appear on screen.</div>
+                <div class="row-help">
+                  {#if s.assistantPosition === "topCenter"}Docks flush to the top edge of the screen as a macOS-style notch while working and answering.
+                  {:else if s.assistantPosition === "bottomCenter"}Appears as a floating obsidian card above the taskbar.
+                  {:else}Follows the pill's top notch or bottom position.{/if}
+                </div>
               </div>
               <div class="row-control">
                 <Segmented
@@ -859,6 +863,22 @@
                     { value: "topCenter", label: "Top" },
                     { value: "bottomCenter", label: "Bottom" },
                   ]}
+                />
+              </div>
+            </div>
+            <div class="row">
+              <div>
+                <div class="row-label">Live dictation preview</div>
+                <div class="row-help">Show dictated words as you pause and watch cleanup or Edit rewrite text live in the overlay before it inserts.</div>
+              </div>
+              <div class="row-control">
+                <Switch
+                  label="Live dictation preview"
+                  checked={s.livePreview}
+                  onchange={(on) => {
+                    s.livePreview = on;
+                    save();
+                  }}
                 />
               </div>
             </div>

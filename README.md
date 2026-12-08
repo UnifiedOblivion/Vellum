@@ -102,10 +102,11 @@ Vellum refuses a combination another action already uses, or one that would get 
   <img src=".github/assets/demo-pill.gif" alt="Recording of the pill above the taskbar: at rest, opening into the ready pill with the Answers companion as the pointer comes near, its menu of recent dictations and switches, the Answers widget and reader, then one dictation through Dictating, Writing and Inserted" width="100%">
 </p>
 
-- **At rest:** choose **Dock** (58×14 capsule with voice reeds), **Compact**, or **Minimal** (hairline bar) in **Settings › Appearance**, place it at the top or bottom, hide it until you dictate, or reveal it on approach.
-- **Customizable assistant widgets:** open recent **Answers** beside the pill, from the **Left edge** or **Right edge** of the screen on pointer approach, or turn it off — and anchor live assistant responses (with a vertical tool step timeline) at the top, bottom, or with the pill.
+- **At rest:** choose **Dock** (58×14 capsule with voice reeds), **Compact**, or **Minimal** (hairline bar) in **Settings › Appearance**, place it at the top (as a flush macOS-style bezel notch) or bottom, hide it until you dictate, or reveal it on approach.
+- **Customizable assistant widgets:** open day-grouped **Answers** beside the pill or from a flush **Left edge** / **Right edge** side notch (with a **Pin** toggle to keep it open while working in other apps), and anchor live assistant responses at the top notch, bottom, or with the pill.
+- **Live dictation & edit preview:** optionally watch spoken phrases appear at pauses and see cleanup or **Edit** rewrite text live in an attached preview tray before insertion (toggle in **Settings › Appearance** or the pill menu).
 - **Halftone dotted voice:** while listening, the pill draws your voice as a single stepped halftone dot sheet rather than animated bars, keeping CPU and GPU usage low.
-- **Click it** for your last 4 dictations, the microphone switcher, sounds, pause shortcuts, and **Hide for 1 hour**.
+- **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour**.
 - **It never steals focus.** The window you're typing in stays active the whole time.
 
 ### Everything else
@@ -118,7 +119,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | --- | --- |
 | **Command palette** | Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere in Vellum to jump to any page, setting, action, dictation, or note. Searches only this PC. |
 | **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), quiet editorial cleanup diffs, three detail views (Changes, Final text, and Original), a collapsible edit ledger, a monochrome stage timing rail, cost, **Save as note** on answers, **Retry** from saved audio for failed dictations, and 6-second **Undo** on delete. |
-| **Answers** | The last 20 assistant replies, one click from the pill or sliding out from the left or right screen edge, with one-click **Save note** on both the live answer card and the reader. |
+| **Answers** | The last 20 assistant replies, grouped by day, one click from the pill or sliding out from a pinnable left or right screen-edge notch, with one-click **Save note** on both the live answer card and the reader. |
 | **Home** | An optional **Test dictation** pad (open during first-run setup, toggled from the top bar afterward), an expanded 2×2 **Recent** grid that opens directly in History, four 14-day dot-spark metrics, and an interactive 70-day activity horizon and hour-of-day grid. |
 | **Dictionary & snippets** | 216 built-in spellings of tech and AI terms, your own words with fixes for misheard ones, and spoken shortcuts that expand into text. |
 | **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Changes / Clean editorial proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models** (defaulting to **GLM 5.3 Flash**, alongside six other measured models). |
@@ -227,7 +228,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.4.0 -m "Customizable pill and edge widgets, editorial UI refresh across Home/History/Styles/Account, and OpenRouter 402 & dual-balance fixes" && git push origin v0.4.0
+git tag -a v0.4.1 -m "macOS-style top and side notch widgets, pinnable day-grouped Assistant history, and optional live dictation & edit preview" && git push origin v0.4.1
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.

@@ -87,6 +87,10 @@ pub const TICK: Duration = Duration::from_micros(46_875);
 /// what the old 9 uneven 40 ms ticks averaged).
 const CHUNK_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 12;
 const QUIET_TICKS: u32 = 8;
+/// When Live dictation preview is enabled, cut earlier at natural pauses (4.5 s of speech + ~280 ms
+/// pause) so phrases appear in the overlay while the speaker keeps talking.
+const LIVE_CHUNK_MIN_SAMPLES: usize = (audio::TARGET_RATE as usize * 9) / 2;
+const LIVE_QUIET_TICKS: u32 = 6;
 const QUIET_LEVEL: f32 = 0.012;
 /// A chunked recording whose chunk or tail still failed after its own retry is sent again whole
 /// only up to this much speech: two chunks' worth (24 s, about 770 KB of WAV), close to what the
@@ -129,6 +133,23 @@ pub struct OverlayState {
     pub action: &'static str,
 }
 
+/// Live dictation / live edit preview update sent to the overlay when `livePreview` is enabled.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTextEvent {
+    /// clear | listening | transcribed | editing | done
+    pub stage: &'static str,
+    pub mode: &'static str,
+    pub raw: String,
+    pub text: String,
+}
+
+fn emit_live_text(app: &AppHandle, session: u64, stage: &'static str, mode: &'static str, raw: String, text: String) {
+    if stage == "clear" || LATEST_SESSION.load(Ordering::SeqCst) == session {
+        let _ = app.emit_to("overlay", "vellum://live-text", LiveTextEvent { stage, mode, raw, text });
+    }
+}
+
 fn mode_name(a: Action) -> &'static str {
     match a {
         Action::Dictate | Action::HandsFree => "dictate",
@@ -155,6 +176,9 @@ pub fn emit_overlay(app: &AppHandle, s: OverlayState) {
     // Every way a recording is dropped ends here; circles drawn for it go with it.
     if matches!(s.phase, "cancelled" | "idle" | "error") {
         crate::ink::cancel(app);
+    }
+    if matches!(s.phase, "cancelled" | "idle" | "error" | "answer") {
+        let _ = app.emit_to("overlay", "vellum://live-text", LiveTextEvent { stage: "clear", mode: "", raw: String::new(), text: String::new() });
     }
     let _ = app.emit_to("overlay", "vellum://overlay", &s);
     let _ = app.emit_to("main", "vellum://overlay", &s);
@@ -184,6 +208,8 @@ struct Recording {
     /// Loudest input level seen so far in this recording.
     peak_level: f32,
     chunks: Vec<ChunkTask>,
+    /// Completed chunk transcripts in order, used to update the live preview while speaking.
+    live_chunks: Arc<Mutex<Vec<Option<String>>>>,
     /// Held while this Edit/Ask recording's selection is still to be copied.
     selection_hold: Option<insert::SelectionHold>,
     /// The window's names and terms, read while the user speaks (screen.rs).
@@ -499,6 +525,7 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 quiet_ticks: 0,
                 peak_level: 0.0,
                 chunks: vec![],
+                live_chunks: Arc::new(Mutex::new(vec![])),
                 selection_hold: None,
                 screen: None,
                 circles: None,
@@ -603,15 +630,27 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
     // Chunked transcription at natural pauses (dictation only; commands need the whole utterance).
     // "Quiet" is relative to how loud this speaker has been, so a quiet mic whose speech sits
     // below the fixed level is not cut mid-sentence.
+    let live_preview = state.settings.read().live_preview;
+    let quiet_target = if live_preview { LIVE_QUIET_TICKS } else { QUIET_TICKS };
+    let min_chunk = if live_preview { LIVE_CHUNK_MIN_SAMPLES } else { CHUNK_MIN_SAMPLES };
     let quiet = QUIET_LEVEL.min(r.peak_level * 0.25).max(0.002);
     r.quiet_ticks = if level < quiet { r.quiet_ticks + 1 } else { 0 };
-    if r.mode == Action::Dictate && r.quiet_ticks == QUIET_TICKS {
+    if r.mode == Action::Dictate && r.quiet_ticks == quiet_target {
         let Some(key) = state.key() else { return };
         let cut = state.audio.len16().saturating_sub((audio::TARGET_RATE / 5) as usize); // keep 200 ms of the pause
-        if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
+        if cut > r.chunk_start + min_chunk {
             // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
             // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
             let (mic, from, s2, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len() + 1);
+            let slot_idx = {
+                let mut lc = r.live_chunks.lock();
+                lc.push(None);
+                lc.len() - 1
+            };
+            let live_chunks = r.live_chunks.clone();
+            let app_c = app.clone();
+            let session = r.session;
+            let process_name = r.ctx.process.clone();
             r.chunks.push(tokio::spawn(async move {
                 let prepared = tokio::task::spawn_blocking(move || {
                     // Normalize before trimming, as the whole-clip path does, so soft words are kept.
@@ -626,7 +665,24 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
                 };
                 let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
                 log::info!("chunk {n} sent ({dur} ms of speech)");
-                transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await
+                let res = transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await;
+                if let Ok(ref t) = res {
+                    if live_preview && !t.text.trim().is_empty() {
+                        let joined = {
+                            let mut lc = live_chunks.lock();
+                            if let Some(slot) = lc.get_mut(slot_idx) {
+                                *slot = Some(t.text.clone());
+                            }
+                            lc.iter().flatten().filter(|p| !p.trim().is_empty()).cloned().collect::<Vec<_>>().join(" ")
+                        };
+                        if !joined.is_empty() {
+                            let (c, _) = s2.cleanup_for(&process_name);
+                            let local = cleanup::local_pass(&joined, &c, &s2.dictionary, &s2.snippets, &s2.language);
+                            emit_live_text(&app_c, session, "listening", "dictate", joined, local);
+                        }
+                    }
+                }
+                res
             }));
             r.chunk_start = cut;
         }
@@ -771,6 +827,29 @@ pub(crate) async fn clean_priced(s: &Settings, key: &str, raw: &str, ctx: &AppCo
 /// `clean_priced`, plus the model's reply as it came, before any check (none when no model ran),
 /// so the bench can judge the model and not only what Vellum kept.
 pub(crate) async fn clean_with_reply(s: &Settings, key: &str, raw: &str, ctx: &AppContext) -> (String, u64, String, f64, Option<String>) {
+    clean_with_reply_inner(s, key, raw, ctx, None).await
+}
+
+/// Same as `clean_priced`, streaming partial cleanup text to `on_stream` as tokens arrive.
+async fn clean_priced_streaming(
+    s: &Settings,
+    key: &str,
+    raw: &str,
+    ctx: &AppContext,
+    on_stream: impl FnMut(&str) + Send,
+) -> (String, u64, String, f64) {
+    let mut cb = on_stream;
+    let (text, ms, style, cost, _) = clean_with_reply_inner(s, key, raw, ctx, Some(&mut cb)).await;
+    (text, ms, style, cost)
+}
+
+async fn clean_with_reply_inner<'a>(
+    s: &Settings,
+    key: &str,
+    raw: &str,
+    ctx: &AppContext,
+    mut on_stream: Option<&'a mut (dyn FnMut(&str) + Send)>,
+) -> (String, u64, String, f64, Option<String>) {
     let (c, style) = s.cleanup_for(&ctx.process);
     let local = cleanup::local_pass(raw, &c, &s.dictionary, &s.snippets, &s.language);
     let style_name = style.unwrap_or_else(|| "Default".into());
@@ -804,7 +883,22 @@ pub(crate) async fn clean_with_reply(s: &Settings, key: &str, raw: &str, ctx: &A
         zdr: s.zero_data_retention,
         timeout: Duration::from_millis(2500 + words as u64 * 25),
     };
-    match or::chat_priced(key, &s.cleanup_model, &[ChatMessage::system(sys), ChatMessage::user(cleanup::transcript_message(&local))], &opts).await {
+    let msgs = [ChatMessage::system(sys), ChatMessage::user(cleanup::transcript_message(&local))];
+    let llm_res = if let Some(cb) = on_stream.as_deref_mut() {
+        let mut acc = String::new();
+        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        or::chat_stream_priced(key, &s.cleanup_model, &msgs, &opts, |delta| {
+            acc.push_str(delta);
+            if last_emit.elapsed() >= Duration::from_millis(32) {
+                last_emit = Instant::now();
+                cb(&acc);
+            }
+        })
+        .await
+    } else {
+        or::chat_priced(key, &s.cleanup_model, &msgs, &opts).await
+    };
+    match llm_res {
         Ok((reply, ms, cost)) => {
             let said = format!("{raw} {local}");
             let out = cleanup::finish_cleanup(&reply, &said, &c);
@@ -1103,7 +1197,23 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             let ic = settings::CleanupSettings { spoken_formatting: false, ..settings::CleanupSettings::default() };
             let instruction = cleanup::local_pass(&transcript.text, &ic, &s.dictionary, &[], &s.language);
             let (messages, opts) = command_request(&s, &instruction, selection.as_deref(), &r.ctx.app_name);
-            let (out, ms, cost) = or::chat_priced(&key, &s.ask_model, &messages, &opts).await.map_err(model_failed)?;
+            let (out, ms, cost) = if s.live_preview {
+                emit_live_text(app, session, "transcribed", "command", transcript.text.clone(), instruction.clone());
+                let mut acc = String::new();
+                let mut last_emit = Instant::now() - Duration::from_secs(1);
+                let instr = instruction.clone();
+                or::chat_stream_priced(&key, &s.ask_model, &messages, &opts, |delta| {
+                    acc.push_str(delta);
+                    if last_emit.elapsed() >= Duration::from_millis(32) {
+                        last_emit = Instant::now();
+                        emit_live_text(app, session, "editing", "command", instr.clone(), acc.clone());
+                    }
+                })
+                .await
+                .map_err(model_failed)?
+            } else {
+                or::chat_priced(&key, &s.ask_model, &messages, &opts).await.map_err(model_failed)?
+            };
             entry.cost += cost;
             let said = format!("{instruction}\n{}", selection.as_deref().unwrap_or(""));
             (cleanup::sanitize_llm_output(&out, &said, cleanup::Reply::Edit), ms, if selection.is_some() { "Edit selection".into() } else { "Write".into() })
@@ -1132,7 +1242,18 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             (t.text, t.llm_ms, "Assistant".into())
         }
         _ => {
-            let (text, ms, style, cost) = clean_priced(&s, &key, &transcript.text, &r.ctx).await;
+            let (text, ms, style, cost) = if s.live_preview {
+                let (c, _) = s.cleanup_for(&r.ctx.process);
+                let local_now = cleanup::local_pass(&transcript.text, &c, &s.dictionary, &s.snippets, &s.language);
+                emit_live_text(app, session, "transcribed", "dictate", transcript.text.clone(), local_now.clone());
+                let raw_for_stream = local_now;
+                clean_priced_streaming(&s, &key, &transcript.text, &r.ctx, |partial| {
+                    emit_live_text(app, session, "editing", "dictate", raw_for_stream.clone(), partial.to_string());
+                })
+                .await
+            } else {
+                clean_priced(&s, &key, &transcript.text, &r.ctx).await
+            };
             entry.cost += cost;
             (text, ms, style)
         }
@@ -1198,6 +1319,9 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             return Ok(());
         }
         log::info!("inserted by {}", o.method);
+    }
+    if s.live_preview {
+        emit_live_text(app, session, "done", mode_name(r.mode), transcript.text.clone(), final_text.clone());
     }
     emit_for(app, session, OverlayState { phase: "done", mode: mode_name(r.mode), text: final_text, app: r.ctx.app_name.clone(), ms: entry.total_ms as u64, ..Default::default() });
     Ok(())
@@ -1393,15 +1517,17 @@ fn size_at_scale((w, h): (u32, u32), from: f64, to: f64) -> (u32, u32) {
     (at(w), at(h))
 }
 
-/// The overlay's top-left corner for a given `OverlayAnchor` inside the work area (physical px),
-/// with a 4 px logical margin from the chosen edge at the monitor's `scale`.
+/// The overlay's top-left corner for a given `OverlayAnchor` inside the work area (physical px).
+/// TopCenter and Left/RightEdge dock flush against the screen bezel so the macOS-style top notch
+/// and side history notch grow organically out of the display edge; BottomCenter keeps a 4 px
+/// logical margin above the taskbar.
 fn overlay_origin_anchor((left, top, right, bottom): (i32, i32, i32, i32), (w, h): (u32, u32), scale: f64, anchor: OverlayAnchor) -> (i32, i32) {
     let margin = (4.0 * scale.max(1.0)).round() as i32;
     match anchor {
         OverlayAnchor::BottomCenter => (left + ((right - left) - w as i32) / 2, bottom - h as i32 - margin),
-        OverlayAnchor::TopCenter => (left + ((right - left) - w as i32) / 2, top + margin),
-        OverlayAnchor::LeftEdge => (left + margin, top + ((bottom - top) - h as i32) / 2),
-        OverlayAnchor::RightEdge => (right - w as i32 - margin, top + ((bottom - top) - h as i32) / 2),
+        OverlayAnchor::TopCenter => (left + ((right - left) - w as i32) / 2, top),
+        OverlayAnchor::LeftEdge => (left, top + ((bottom - top) - h as i32) / 2),
+        OverlayAnchor::RightEdge => (right - w as i32, top + ((bottom - top) - h as i32) / 2),
     }
 }
 
@@ -1632,14 +1758,15 @@ mod tests {
         let (x, y) = overlay_origin(work, size, 1.5, &BottomCenter);
         assert_eq!(x, 1920 + (2560 - 780) / 2);
         assert_eq!(y + size.1 as i32, work.3 - 6);
-        assert_eq!(overlay_origin(work, size, 1.5, &TopCenter), (x, 6));
-        // At 100% the placement is what it always was: 4 px from the edge.
+        // TopCenter docks flush to the top bezel (y = work.1) for the macOS-style top notch.
+        assert_eq!(overlay_origin(work, size, 1.5, &TopCenter), (x, 0));
+        // At 100% BottomCenter keeps its 4 px margin above the taskbar.
         let primary = (0, 0, 1920, 1032);
         assert_eq!(overlay_origin(primary, (520, 440), 1.0, &BottomCenter), (700, 1032 - 440 - 4));
-        // Left and right edge docks centre vertically on the work area with a 4 px logical margin.
-        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::LeftEdge), (4, (1032 - 440) / 2));
-        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::RightEdge), (1920 - 520 - 4, (1032 - 440) / 2));
-        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::LeftEdge), (1920 + 6, (work.3 - size.1 as i32) / 2));
-        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::RightEdge), (work.2 - size.0 as i32 - 6, (work.3 - size.1 as i32) / 2));
+        // Left and right edge notches dock flush against the screen edge and centre vertically.
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::LeftEdge), (0, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::RightEdge), (1920 - 520, (1032 - 440) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::LeftEdge), (1920, (work.3 - size.1 as i32) / 2));
+        assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::RightEdge), (work.2 - size.0 as i32, (work.3 - size.1 as i32) / 2));
     }
 }

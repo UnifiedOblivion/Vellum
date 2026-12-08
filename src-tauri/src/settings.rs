@@ -313,6 +313,9 @@ pub struct Settings {
     pub answers_position: AnswersPosition,
     #[serde(default)]
     pub assistant_position: AssistantPosition,
+    /// Show live dictated text and real-time cleanup/editing directly in the overlay while speaking
+    /// and processing.
+    pub live_preview: bool,
     /// Replaced by `idle_pill`; read once by `tidy` to carry an old "off" over.
     #[serde(skip_serializing)]
     pub show_idle_pill: Option<bool>,
@@ -550,6 +553,7 @@ impl Default for Settings {
             pill_style: PillStyle::Dock,
             answers_position: AnswersPosition::WithPill,
             assistant_position: AssistantPosition::WithPill,
+            live_preview: true,
             show_idle_pill: None,
             // Visible by default: the resting pill above the taskbar shows Vellum is running.
             idle_pill: IdlePill::Always,
@@ -954,21 +958,24 @@ mod tests {
         assert_eq!(s.pill_style, PillStyle::Dock);
         assert_eq!(s.answers_position, AnswersPosition::WithPill);
         assert_eq!(s.assistant_position, AssistantPosition::WithPill);
+        assert!(s.live_preview);
     }
 
     #[test]
     fn widget_settings_round_trip_camel_case() {
         let s: Settings = serde_json::from_str(
-            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter"}"#,
+            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter","livePreview":false}"#,
         )
         .unwrap();
         assert_eq!(s.pill_style, PillStyle::Minimal);
         assert_eq!(s.answers_position, AnswersPosition::LeftEdge);
         assert_eq!(s.assistant_position, AssistantPosition::TopCenter);
+        assert!(!s.live_preview);
         let j = serde_json::to_string(&s).unwrap();
         assert!(j.contains(r#""pillStyle":"minimal""#));
         assert!(j.contains(r#""answersPosition":"leftEdge""#));
         assert!(j.contains(r#""assistantPosition":"topCenter""#));
+        assert!(j.contains(r#""livePreview":false"#));
     }
 
     #[test]
