@@ -2,6 +2,25 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.5.0
+
+Parchment Wisp brand refresh, instant word-by-word live dictation preview, a visible native Win32 side-edge resting sliver, and a precision visual and animation overhaul across the overlay.
+
+### What's new
+
+- **Parchment Wisp brand identity & icons:** Replaced the V monogram with Vellum's sculpted Parchment Wisp companion mark across the app, launch intro, Windows installer/tray/desktop icons, and GitHub showcase.
+- **Instant word-by-word live dictation preview (`live_stt`):** Live preview now streams words immediately as you speak using Windows 11's built-in local `SpeechRecognizer` (zero cost, zero extra key) or an optional Deepgram Nova-3 WebSocket BYOK key (`Settings › Appearance`), while preserving 12 s+ natural-pause OpenRouter audio chunking so short pauses never break final sentences.
+- **Visible native side-edge resting sliver & auto-close (`sliver.rs`):** Docking **Answers** to the **Left edge** or **Right edge** displays a slim native Win32 layered edge sliver (~32 KB RAM, 0% idle CPU, zero extra WebView2) that glides open on pointer approach, stays open when pinned, and auto-closes cleanly when the pointer moves away.
+- **Elevated overlay visualizers & Celestial Meridian Globe:**
+  - **Velvet Silk Ribbon (Aurora):** Five accent-pure translucent silk layers with a warm-ivory pearl crest that smoothly interpolates across live audio readings and settles onto a quiet horizon under a single gliding pearl beam while writing.
+  - **Celestial Meridian Globe:** During web search and research, the companion swaps into a smoked-obsidian glass astrolabe with continuous one-way meridian rotation and a split front/back 3D orbital spark (compositor `transform`/`opacity` only, zero filters).
+  - **Pearl-silver reeds (Bars):** Layout-contained machined reeds sharing the single gliding writing beam.
+  - **Machined micro-elements & whisper-subtle dark cards:** Upgraded the bezel step telemetry capsule, top-lit prompt strip, recessed-well tool micro-cards, and Answers badges/headers, and dialed the dark atmospheric card horizon tint further down for deeper smoked-obsidian restraint.
+
+### What changed
+
+- **Zero extra resource overhead:** Removed CSS `drop-shadow` filtering from animated overlay elements, replaced 18 per-reed processing animations with a single compositor beam, and preserved zero `backdrop-filter`, zero idle timers, and `WS_EX_NOACTIVATE` across all overlay surfaces.
+
 ## v0.4.1
 
 macOS-style top and side bezel notch widgets, pinnable day-grouped Assistant history, and an optional live dictation and edit preview — all inside Vellum's existing single overlay window with zero extra processes or idle overhead.
