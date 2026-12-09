@@ -93,6 +93,18 @@ impl LiveSession {
         LiveHandle { stop: self.stop.clone(), buffer: self.buffer.clone(), on_text: self.on_text.clone() }
     }
 
+    /// Re-emit the latest rendered live text through `on_text` (e.g. after a chord upgrade switches
+    /// the active mode between Dictate, Edit, and Ask so mode formatting and labels update at once).
+    pub fn reemit(&self) {
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let current = self.buffer.lock().last_emitted.clone();
+        if !current.is_empty() {
+            (self.on_text)(current);
+        }
+    }
+
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.task.take() {
@@ -2416,5 +2428,32 @@ mod tests {
         assert_eq!(trim_seam_overlap("in Amsterdam right", "Amsterdam right now"), "now");
         assert_eq!(trim_seam_overlap("moved to four.", "four and I drafted"), "and I drafted");
         assert_eq!(trim_seam_overlap("completely different", "fresh words here"), "fresh words here");
+    }
+
+    #[test]
+    fn reemit_replays_latest_rendered_text_only_while_active() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let buffer = Arc::new(Mutex::new(LiveBuffer::default()));
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_cb = seen.clone();
+        let on_text: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |t| {
+            seen_cb.lock().push(t);
+        });
+        let mut session = LiveSession { stop, buffer, on_text, task: None };
+
+        // Before any words have arrived, reemit is a no-op.
+        session.reemit();
+        assert!(seen.lock().is_empty());
+
+        // Once text has been emitted, reemit replays it (used when a chord grows from Dictate into Edit/Ask).
+        session.handle().apply_preview_refinement(0, 32_000, "Make this shorter.".into(), true);
+        assert_eq!(*seen.lock(), vec!["Make this shorter."]);
+        session.reemit();
+        assert_eq!(*seen.lock(), vec!["Make this shorter.", "Make this shorter."]);
+
+        // After stop(), reemit never emits stale text.
+        session.stop();
+        session.reemit();
+        assert_eq!(seen.lock().len(), 2);
     }
 }

@@ -724,6 +724,87 @@ check(24, "Ctrl+C waits the same way, and typing on lets a waiting keypress go",
   await p.close();
 });
 
+// ---------------------------------------------------------------- 25 live preview across Dictate, Edit, and Ask
+check(25, "live preview appears with mode-appropriate labels across Edit, Ask, and chord upgrades without regressing Dictate", async (b) => {
+  // Bottom pill: Edit listening -> Instruction heard -> Editing live -> Edited (no word-diff markup).
+  const p = await b.open(`${H}?overlay=command&calm`, { width: 520, height: 440 });
+  await p.wait("Edit pill listening", () => document.querySelector(".pill .label")?.textContent?.trim() === "Edit");
+  await p.js(() =>
+    window.__harness.emit("vellum://live-text", { stage: "listening", mode: "command", raw: "make this shorter", text: "Make this shorter." }),
+  );
+  await p.wait("Edit live tray", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Edit instruction");
+  assert.equal(await p.js(() => document.querySelector(".live-tray")?.getAttribute("aria-label")), "Live edit preview");
+  await p.js(async () => {
+    await window.__harness.emit("vellum://overlay", { phase: "processing", mode: "command", handsFree: false, message: "", text: "", app: "", ms: 0, action: "" });
+    await window.__harness.emit("vellum://live-text", { stage: "transcribed", mode: "command", raw: "make this shorter", text: "Make this shorter" });
+  });
+  await p.wait("Instruction heard", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Instruction heard");
+  await p.js(() =>
+    window.__harness.emit("vellum://live-text", { stage: "editing", mode: "command", raw: "Make this shorter", text: "Shorter version." }),
+  );
+  await p.wait("Editing live", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Editing live");
+  await p.js(async () => {
+    await window.__harness.emit("vellum://live-text", { stage: "done", mode: "command", raw: "make this shorter", text: "Shorter version." });
+    await window.__harness.emit("vellum://overlay", { phase: "done", mode: "command", handsFree: false, message: "", text: "Shorter version.", app: "", ms: 420, action: "" });
+  });
+  await p.wait("Edited tray", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Edited");
+  assert.equal(await p.js(() => document.querySelectorAll(".live-tray .lt-rewritten").length), 0, "Edit does not diff instruction against replacement");
+  await p.close();
+
+  // Bottom pill: Ask listening -> Prompt heard -> hands off cleanly to Assistant answer card.
+  const pAsk = await b.open(`${H}?overlay=ask&calm`, { width: 520, height: 440 });
+  await pAsk.wait("Ask pill listening", () => document.querySelector(".pill .label")?.textContent?.trim() === "Ask");
+  await pAsk.js(() =>
+    window.__harness.emit("vellum://live-text", {
+      stage: "listening",
+      mode: "ask",
+      raw: "what is on my calendar today",
+      text: "What is on my calendar today?",
+    }),
+  );
+  await pAsk.wait("Ask live tray", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Asking Vellum");
+  assert.equal(await pAsk.js(() => document.querySelector(".live-tray")?.getAttribute("aria-label")), "Live assistant preview");
+  await pAsk.js(async () => {
+    await window.__harness.emit("vellum://overlay", { phase: "processing", mode: "ask", handsFree: false, message: "", text: "", app: "", ms: 0, action: "" });
+    await window.__harness.emit("vellum://live-text", {
+      stage: "transcribed",
+      mode: "ask",
+      raw: "What's on my calendar today?",
+      text: "What's on my calendar today?",
+    });
+  });
+  await pAsk.wait("Prompt heard", () => document.querySelector(".live-tray .lt-stage")?.textContent?.trim() === "Prompt heard");
+  await pAsk.js(async () => {
+    await window.__harness.emit("vellum://overlay", { phase: "answer", mode: "ask", handsFree: false, message: "", text: "", app: "", ms: 0, action: "" });
+    await window.__harness.emit("vellum://assistant", { kind: "start", question: "What's on my calendar today?", newThread: true, app: "", reminder: false });
+  });
+  await pAsk.wait("Answer card takes over", () => !!document.querySelector(".card.answer") && !document.querySelector(".live-tray"));
+  await pAsk.close();
+
+  // Top notch: Dictate -> chord upgrade to Edit & Ask updates live header immediately, and Dictate done keeps word-diff highlights.
+  const pTop = await b.open(`${H}?overlay=dictate&top&calm`, { width: 520, height: 440 });
+  await pTop.wait("Top notch listening", () => document.querySelector(".pill.notch-top .label")?.textContent?.trim() === "Dictating");
+  await pTop.js(() =>
+    window.__harness.emit("vellum://live-text", { stage: "listening", mode: "dictate", raw: "check this paragraph", text: "Check this paragraph" }),
+  );
+  await pTop.wait("Notch live dictation", () => document.querySelector(".notch-live-inner .lt-stage")?.textContent?.trim() === "Live dictation");
+  await pTop.js(() =>
+    window.__harness.emit("vellum://overlay", { phase: "listening", mode: "command", handsFree: false, message: "", text: "", app: "", ms: 0, action: "" }),
+  );
+  await pTop.wait("Chord upgrade to Edit", () => document.querySelector(".notch-live-inner .lt-stage")?.textContent?.trim() === "Edit instruction");
+  await pTop.js(() =>
+    window.__harness.emit("vellum://overlay", { phase: "listening", mode: "ask", handsFree: false, message: "", text: "", app: "", ms: 0, action: "" }),
+  );
+  await pTop.wait("Chord upgrade to Ask", () => document.querySelector(".notch-live-inner .lt-stage")?.textContent?.trim() === "Asking Vellum");
+  await pTop.js(async () => {
+    await window.__harness.emit("vellum://overlay", { phase: "done", mode: "dictate", handsFree: false, message: "", text: "Ship the update at 3 PM.", app: "", ms: 500, action: "" });
+    await window.__harness.emit("vellum://live-text", { stage: "done", mode: "dictate", raw: "uh ship the update at three pm", text: "Ship the update at 3 PM." });
+  });
+  await pTop.wait("Dictate done diff preserved", () => document.querySelector(".notch-live-inner .lt-stage")?.textContent?.trim() === "Inserted");
+  assert.ok((await pTop.js(() => document.querySelectorAll(".notch-live-inner .lt-rewritten").length)) > 0, "Dictate keeps rewritten highlights");
+  await pTop.close();
+});
+
 // ---------------------------------------------------------------- run
 const want = process.argv.slice(2).map(Number);
 const todo = checks.filter((c) => !want.length || want.includes(c.n));

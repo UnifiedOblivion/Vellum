@@ -178,6 +178,37 @@ fn mode_name(a: Action) -> &'static str {
     }
 }
 
+/// Whether live dictation preview streams for this recording action (Dictate, Edit, and Ask).
+fn supports_live_preview(mode: Action) -> bool {
+    matches!(mode, Action::Dictate | Action::Command | Action::Ask)
+}
+
+/// Format a live-preview utterance for the active mode: Dictate honours the active app's cleanup
+/// level (including Raw), dictionary, and snippets; Edit and Ask apply a light pass without
+/// spoken-formatting or snippet expansion so spoken instructions and assistant prompts stay literal.
+fn format_live_preview(mode: Action, spoken: &str, s: &Settings, process: &str) -> String {
+    let text = match mode {
+        Action::Command | Action::Ask => {
+            let ic = settings::CleanupSettings {
+                level: settings::CleanupLevel::Light,
+                spoken_formatting: false,
+                ..settings::CleanupSettings::default()
+            };
+            cleanup::local_pass(spoken, &ic, &s.dictionary, &[], &s.language)
+        }
+        _ => {
+            let (c, _) = s.cleanup_for(process);
+            if c.level == settings::CleanupLevel::Raw {
+                spoken.trim().to_string()
+            } else {
+                let light_c = settings::CleanupSettings { level: settings::CleanupLevel::Light, ..c };
+                cleanup::local_pass(spoken, &light_c, &s.dictionary, &s.snippets, &s.language)
+            }
+        }
+    };
+    text.trim().to_string()
+}
+
 pub fn emit_overlay(app: &AppHandle, s: OverlayState) {
     let interactive = matches!(s.phase, "answer" | "error");
     if s.phase != "answer" {
@@ -229,6 +260,9 @@ struct Recording {
     chunks: Vec<ChunkTask>,
     /// Word-by-word live preview stream (Deepgram WebSocket or Windows native speech); stopped on release.
     live_stt: Option<crate::live_stt::LiveSession>,
+    /// Shared current mode read by the live preview callback so chord upgrades (e.g. Ctrl+Win ->
+    /// Ctrl+Win+Alt or Ctrl+Win+Shift) update preview formatting and labels live.
+    live_mode: Arc<Mutex<Action>>,
     /// Progressive OpenRouter live-preview refinement (used when no Deepgram key is configured).
     preview_enabled: bool,
     preview_task: Option<JoinHandle<()>>,
@@ -267,6 +301,7 @@ impl Drop for FineTimer {
 impl Recording {
     fn set_mode(&mut self, mode: Action) {
         self.mode = mode;
+        *self.live_mode.lock() = mode;
         if matches!(mode, Action::Command | Action::Ask) {
             self.selection_hold.get_or_insert_with(insert::SelectionHold::new);
         } else {
@@ -274,17 +309,24 @@ impl Recording {
         }
     }
 
-    /// A held chord grew into another shortcut (Ctrl+Win, then Shift: Dictate becomes Ask).
-    /// Circle to point follows the mode: it starts when the recording becomes Ask.
+    /// A held chord grew into another shortcut (Ctrl+Win, then Alt or Shift: Dictate becomes Edit
+    /// or Ask). Live preview stays active and updates its mode/formatting in place; Circle to point
+    /// follows Ask.
     fn grow(&mut self, app: &AppHandle, s: &Settings, mode: Action) {
         let was = self.mode;
+        // Upgrading to another shortcut supersedes any short-tap double-tap window from the prior chord.
+        self.pending_tap = None;
+        self.second_tap = false;
         self.set_mode(mode);
-        if mode == Action::Ask && was != Action::Ask {
-            if let Some(mut live) = self.live_stt.take() {
-                live.stop();
+        if mode != was {
+            if let Some(ref live) = self.live_stt {
+                live.reemit();
             }
-            emit_live_text(app, self.session, "clear", "", String::new(), String::new());
-            if s.circle_to_point {
+        }
+        if mode == Action::Ask && was != Action::Ask {
+            crate::speech::prewarm(s.assistant_speak.then(|| crate::assistant::voice(s)));
+            crate::tools::warm();
+            if s.circle_to_point && !crate::screen::is_blocked(&self.ctx.process) {
                 crate::ink::begin(app, self.started);
             }
         } else if was == Action::Ask && mode != Action::Ask {
@@ -379,6 +421,9 @@ pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver
                 if let Some(r) = rec.take() {
                     state.audio.cancel();
                     r.chunks.into_iter().for_each(|c| c.abort());
+                    if let Some(p) = r.preview_task {
+                        p.abort();
+                    }
                 }
                 if let Some(t) = task.take() {
                     t.abort();
@@ -463,7 +508,10 @@ pub async fn run(app: AppHandle, state: Arc<AppState>, mut rx: UnboundedReceiver
                         let r = rec.take().unwrap();
                         task = Some(finish(&app, &state, r, at).await);
                     } else if action != r.mode {
-                        // Chord grew (Ctrl+Win -> Ctrl+Win+Alt): switch mode, keep the audio.
+                        // Chord grew (Ctrl+Win -> Ctrl+Win+Alt / Ctrl+Win+Shift): switch mode, keep the audio.
+                        if r.pending_tap.is_some() {
+                            r.down_at = at;
+                        }
                         r.grow(&app, &state.settings(), action);
                         emit_overlay(&app, r.overlay("listening"));
                     }
@@ -543,9 +591,10 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
         Ok(open_ms) => {
             let capturing = at.elapsed();
             let hands_free = action == Action::HandsFree;
+            let initial_mode = if hands_free { Action::Dictate } else { action };
             let r = Recording {
                 session: LATEST_SESSION.fetch_add(1, Ordering::SeqCst) + 1,
-                mode: if hands_free { Action::Dictate } else { action },
+                mode: initial_mode,
                 down_at: at,
                 started: Instant::now(),
                 hands_free,
@@ -557,6 +606,7 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 peak_level: 0.0,
                 chunks: vec![],
                 live_stt: None,
+                live_mode: Arc::new(Mutex::new(initial_mode)),
                 preview_enabled: false,
                 preview_task: None,
                 preview_cut: 0,
@@ -584,11 +634,10 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 cued.as_millis(),
                 shown.as_millis()
             );
-            if s.live_preview && matches!(r.mode, Action::Dictate | Action::Command) {
+            if s.live_preview && supports_live_preview(r.mode) {
                 let app_live = app.clone();
                 let session = r.session;
-                let mode_str = mode_name(r.mode);
-                let is_command = r.mode == Action::Command;
+                let live_mode = r.live_mode.clone();
                 let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
                 let dg_key = crate::secrets::get_deepgram();
                 let uses_default_mic = s.input_device.is_none();
@@ -602,25 +651,10 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                     dg_key,
                     uses_default_mic,
                     move |spoken| {
-                        let text = if is_command {
-                            let ic = settings::CleanupSettings {
-                                level: settings::CleanupLevel::Light,
-                                spoken_formatting: false,
-                                ..settings::CleanupSettings::default()
-                            };
-                            cleanup::local_pass(&spoken, &ic, &s_live.dictionary, &[], &s_live.language)
-                        } else {
-                            let (c, _) = s_live.cleanup_for(&proc_live);
-                            if c.level == settings::CleanupLevel::Raw {
-                                spoken.trim().to_string()
-                            } else {
-                                let light_c = settings::CleanupSettings { level: settings::CleanupLevel::Light, ..c };
-                                cleanup::local_pass(&spoken, &light_c, &s_live.dictionary, &s_live.snippets, &s_live.language)
-                            }
-                        };
-                        let trimmed = text.trim().to_string();
+                        let mode = *live_mode.lock();
+                        let trimmed = format_live_preview(mode, &spoken, &s_live, &proc_live);
                         if !trimmed.is_empty() {
-                            emit_live_text(&app_live, session, "listening", mode_str, spoken, trimmed);
+                            emit_live_text(&app_live, session, "listening", mode_name(mode), spoken, trimmed);
                         }
                     },
                 ));
@@ -764,7 +798,7 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
         && r.preview_task.is_none()
         && r.heard_speech_since_preview
         && r.peak_level >= QUIET_LEVEL
-        && matches!(r.mode, Action::Dictate | Action::Command)
+        && supports_live_preview(r.mode)
     {
         if let Some(live_handle) = r.live_stt.as_ref().map(|l| l.handle()) {
             let len16 = state.audio.len16();
@@ -1351,8 +1385,11 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
                 or::chat_stream_priced(&key, &s.ask_model, &messages, &opts, |delta| {
                     acc.push_str(delta);
                     if last_emit.elapsed() >= Duration::from_millis(32) {
-                        last_emit = Instant::now();
-                        emit_live_text(app, session, "editing", "command", instr.clone(), acc.clone());
+                        let preview = acc.trim_start();
+                        if !preview.is_empty() {
+                            last_emit = Instant::now();
+                            emit_live_text(app, session, "editing", "command", instr.clone(), preview.to_string());
+                        }
                     }
                 })
                 .await
@@ -1365,11 +1402,17 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
             (cleanup::sanitize_llm_output(&out, &said, cleanup::Reply::Edit), ms, if selection.is_some() { "Edit selection".into() } else { "Write".into() })
         }
         Action::Ask => {
-            position_overlay_for_assistant(app, &s, r.ctx.hwnd);
+            if s.live_preview && r.circles.is_some() {
+                let heard = transcript.text.trim().to_string();
+                if !heard.is_empty() {
+                    emit_live_text(app, session, "transcribed", "ask", transcript.text.clone(), heard);
+                }
+            }
             let circles = match r.circles.take() {
                 Some(rx) => tokio::time::timeout(Duration::from_millis(2500), rx).await.ok().and_then(|c| c.ok()),
                 None => None,
             };
+            position_overlay_for_assistant(app, &s, r.ctx.hwnd);
             let input = crate::assistant::TurnInput {
                 question: transcript.text.clone(),
                 selection: selection.clone(),
@@ -1931,5 +1974,47 @@ mod tests {
         s.language = "auto".into();
         s.zero_data_retention = true;
         assert_eq!(live_preview_model(&s), None);
+    }
+
+    #[test]
+    fn preview_covers_dictate_edit_and_ask_with_mode_specific_formatting() {
+        assert!(supports_live_preview(Action::Dictate));
+        assert!(supports_live_preview(Action::Command));
+        assert!(supports_live_preview(Action::Ask));
+        assert!(!supports_live_preview(Action::PasteLast));
+
+        let mut s = Settings::default();
+        s.dictionary.push(settings::DictionaryEntry {
+            id: "1".into(),
+            term: "Vellum".into(),
+            sounds_like: vec!["vellim".into()],
+        });
+        s.snippets.push(settings::Snippet {
+            id: "1".into(),
+            trigger: "my email".into(),
+            expansion: "owner@example.com".into(),
+        });
+
+        // Dictate expands spoken formatting and snippets while cleaning hesitations and dictionary terms.
+        let dictated = format_live_preview(Action::Dictate, "uh hello vellim new line my email", &s, "notepad.exe");
+        assert!(dictated.contains("Vellum"), "expected dictionary spelling in {dictated:?}");
+        assert!(dictated.contains('\n'), "expected spoken new line in {dictated:?}");
+        assert!(dictated.to_ascii_lowercase().contains("owner@example.com"), "expected snippet expansion in {dictated:?}");
+
+        // Edit and Ask keep spoken formatting phrases and snippets literal while still cleaning hesitations
+        // and applying dictionary spellings.
+        for mode in [Action::Command, Action::Ask] {
+            let out = format_live_preview(mode, "uh check vellim new line my email", &s, "notepad.exe");
+            assert!(out.contains("Vellum"), "mode {mode:?} lost dictionary term: {out:?}");
+            assert!(!out.contains('\n'), "mode {mode:?} should not expand spoken new line: {out:?}");
+            assert!(!out.to_ascii_lowercase().contains("owner@example.com"), "mode {mode:?} should not expand snippets: {out:?}");
+            assert!(!out.to_lowercase().starts_with("uh "), "mode {mode:?} should trim hesitations: {out:?}");
+        }
+
+        // Raw dictation mode leaves Dictate untouched without disabling Edit/Ask hesitation & dictionary cleanup.
+        s.cleanup.level = settings::CleanupLevel::Raw;
+        assert_eq!(format_live_preview(Action::Dictate, "  uh vellim  ", &s, "notepad.exe"), "uh vellim");
+        assert_eq!(format_live_preview(Action::Command, "uh make vellim shorter", &s, "notepad.exe"), "Make Vellum shorter");
+        assert_eq!(format_live_preview(Action::Ask, "uh ask vellim today", &s, "notepad.exe"), "Ask Vellum today");
     }
 }

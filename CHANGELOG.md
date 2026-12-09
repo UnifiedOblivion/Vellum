@@ -2,6 +2,21 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.5.3
+
+Live dictation preview across Edit and Ask modes alongside Dictate, seamless chord-upgrade tracking, and Windows portable builds published alongside the signed installer.
+
+### What's new
+
+- **Live preview in Edit and Ask modes (`pipeline.rs`, `live_stt.rs`, `Overlay.svelte`):** Holding **Edit** (`Ctrl+Win+Alt`) or **Ask** (`Ctrl+Win+Shift`) now streams your words live in both the floating pill tray and the top hardware notch using the same stabilized Windows Speech + fast progressive `cohere/transcribe-2-nano` refinement (or optional Deepgram Nova-3 BYOK) as Dictate, with zero extra idle resource usage.
+- **Mode-aware preview headers, glyphs, and formatting:** The preview tray adapts to each mode — **Live dictation** → **Polishing** → **Cleaning up** → **Inserted** (with word-diff highlights preserved), **Edit instruction** → **Instruction heard** → **Editing live** → **Edited**, and **Asking Vellum** → **Prompt heard** → clean handoff into the Assistant answer card. Edit and Ask previews apply dictionary spellings and hesitation cleanup while keeping spoken formatting phrases (`"new line"`, `"bullet point"`) and snippets literal.
+- **Windows portable mode & release zip (`settings.rs`, `lib.rs`, `ink.rs`, `update.rs`, `release.yml`):** Portable builds (`Vellum_0.5.3_x64-portable.zip`) run with no installer, store settings, history, notes, logs, and WebView2 cache inside `.\data\` next to `Vellum.exe` whenever a `portable` marker file is present, keep `Start with Windows` off by default, and are packaged automatically alongside the signed NSIS installer on every release.
+
+### What was fixed
+
+- **Seamless `Ctrl+Win` chord upgrades (`pipeline.rs`, `live_stt.rs`):** Growing a held `Ctrl+Win` chord into `Ctrl+Win+Alt` (Edit) or `Ctrl+Win+Shift` (Ask) now keeps the active live speech stream running, re-emits any displayed text under the new mode's rules and label, clears any pending double-tap timer from the prior chord so chord upgrades cannot abort mid-utterance, and respects password-manager blocking for Circle to Point.
+- **Cleaner Edit & Ask transitions (`pipeline.rs`):** Guarded streamed Edit preview updates against leading-whitespace-only tokens so the live tray never flickers on model start, and deferred moving the overlay to `assistantPosition` until Circle to Point capture finishes so the Ask live preview stays steady while processing.
+
 ## v0.5.2
 
 Cohere Transcribe 2 speech-to-text defaults with Mistral Voxtral Mini Transcribe 3 as the backup and ZDR fallback, plus stabilized real-time live dictation preview with fast progressive OpenRouter refinement (no Deepgram key required).

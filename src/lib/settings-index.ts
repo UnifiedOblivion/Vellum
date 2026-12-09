@@ -52,7 +52,7 @@ export const SETTINGS: SettingRef[] = [
   { label: "Assistant responses", section: "appearance", words: "assistant card notch top bottom live" },
   { label: "Dictation visual", section: "appearance", words: "aurora orb wave bars halftone animation visual" },
   { label: "Notch surface", section: "appearance", words: "atmospheric obsidian glow glass card style" },
-  { label: "Live dictation preview", section: "appearance", words: "live text stream edit preview transcript notch pill deepgram" },
+  { label: "Live dictation preview", section: "appearance", words: "live text stream edit ask assistant preview transcript notch pill deepgram" },
   { label: "Accent color", section: "appearance", words: "colour main hue theme violet" },
   { label: "Motion", section: "appearance", words: "animation reduced effects" },
   { label: "Temperature", section: "appearance", words: "units fahrenheit celsius weather" },

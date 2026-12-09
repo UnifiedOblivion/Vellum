@@ -76,7 +76,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | **A backup transcriber** | Defaults to Cohere Transcribe 2 with Mistral Voxtral Mini Transcribe 3 stepping in when the first is slow, fails, or Zero Data Retention is on. Auto-detect or 17 languages. |
 | **Names spelled right** | Reads the names and identifiers in the window you're dictating into, on your PC, and uses them. It never inserts a term you didn't say. |
 | **Clean pasting** | Your clipboard comes back afterwards and dictations stay out of Clipboard History. A typing mode skips the clipboard altogether. |
-| **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd>, and say what to change: shorter, friendlier, in Spanish, as a list. With nothing selected, it writes at the cursor. |
+| **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd>, and say what to change: shorter, friendlier, in Spanish, as a list. Your instruction streams live as you speak, followed by the edited replacement streaming live before insertion. With nothing selected, it writes at the cursor. |
 
 ### Voice assistant, tools, and MCP
 
@@ -86,7 +86,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 
 | Feature | What it does |
 | --- | --- |
-| **Talks back** | Answers out loud a sentence at a time, lowering other apps' audio while it speaks. Ask again within a minute to follow up. |
+| **Talks back** | Answers out loud a sentence at a time, lowering other apps' audio while it speaks. Your prompt streams live in the overlay as you speak, then hands off seamlessly into the answer card. Ask again within a minute to follow up. |
 | **Sees what you mean** | Ask about the window in front of you, or circle up to 8 things on screen while you talk. |
 | **Researches** | Searches the web, reads the pages, tells you the answer, and saves a cited report to Notes. |
 | **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows, apps, files, weather, and power. |
@@ -99,7 +99,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 ### Pill overlay & hardware notch widgets
 
 <p align="center">
-  <img src=".github/assets/widgets-showcase.svg" alt="Vellum's restyled widgets: pure jet-black hardware top notch with Parchment Wisp companion, Velvet Silk Ribbon wave, and live word-by-word preview; smoked-obsidian Assistant Notch with Celestial Meridian Globe, machined step cards, and confirmation controls; and the visible native side-edge sliver gliding open into the pinnable Answers drawer" width="100%">
+  <img src=".github/assets/widgets-showcase.svg" alt="Vellum's overlay widgets: pure jet-black hardware top notch with Parchment Wisp companion, Velvet Silk Ribbon wave, and mode-aware live word-by-word preview across Dictate, Edit, and Ask; smoked-obsidian Assistant Notch with Celestial Meridian Globe, machined step cards, and confirmation controls; and the visible native side-edge sliver gliding open into the pinnable Answers drawer" width="100%">
 </p>
 
 <p align="center">
@@ -108,7 +108,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 
 - **Pure-black hardware notch & floating pill:** choose **Dock**, **Compact**, or **Minimal** in **Settings › Appearance**, dock it flush at the top as a pure `#000000` hardware notch with sweeping concave shoulders (resting `• • • •` dots expanding to `Hold Ctrl Win to speak`), or float it above the taskbar.
 - **Customizable visuals & dark obsidian notch:** pick **Aurora** (living **Parchment Wisp** companion paired with a tapered luminous velvet silk ribbon wave), **Bars** (machined silver equalizer reeds), or **Halftone** (stepped dot sheet), and switch expanded notch cards between **Atmospheric** (dark smoked obsidian with a whisper-subtle accent horizon) and **Obsidian** (strictly matte dark). While web-searching or researching, the companion swaps into Vellum's sculpted **Celestial Meridian Globe**.
-- **Instant word-by-word live preview:** see words stream live as you speak via stabilized local Windows 11 speech with fast progressive OpenRouter refinement (or an optional Deepgram Nova-3 BYOK streaming key), then watch Vellum's authoritative OpenRouter pass refine and highlight rewritten words before insertion.
+- **Instant word-by-word live preview across Dictate, Edit, and Ask:** see words stream live as you speak in every voice mode—with mode-aware headers, icons, literal instruction/prompt formatting, and seamless `Ctrl+Win` chord upgrades—via stabilized local Windows 11 speech with fast progressive OpenRouter refinement (or an optional Deepgram Nova-3 BYOK streaming key), then watch Vellum's authoritative OpenRouter pass clean, edit, or hand off to the Assistant card on release.
 - **Visible side-edge sliver & auto-close:** dock **Answers** to the **Left edge** or **Right edge** to show a slim native Win32 resting edge sliver (~32 KB RAM, 0% idle CPU, zero extra WebView2) that glides open on hover, stays open when pinned, and auto-closes cleanly when your pointer moves away.
 - **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour** — without ever stealing focus from the window you're typing in.
 
@@ -234,7 +234,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.5.2 -m "Cohere Transcribe 2 defaults, ZDR-aware fallback, and stabilized live dictation preview with fast OpenRouter refinement" && git push origin v0.5.2
+git tag -a v0.5.3 -m "Live preview across Edit and Ask modes, seamless chord upgrades, and Windows portable build" && git push origin v0.5.3
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`), packages the standalone portable zip (`Vellum_<version>_x64-portable.zip`), and drafts a GitHub Release with the installer, signature, `latest.json`, and portable zip.

@@ -922,7 +922,7 @@
               <div>
                 <div class="row-label">Live dictation preview</div>
                 <div class="row-help">
-                  Streams words live as you speak ({dgMasked ? "Deepgram Nova-3" : "built-in Windows Speech + fast OpenRouter refinement"}), then finishes with full OpenRouter STT &amp; live cleanup on release.
+                  Streams words live as you speak across Dictate, Edit, and Ask ({dgMasked ? "Deepgram Nova-3" : "built-in Windows Speech + fast OpenRouter refinement"}), then finishes with full OpenRouter STT &amp; live cleanup on release.
                 </div>
               </div>
               <div class="row-control">

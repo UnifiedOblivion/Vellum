@@ -208,8 +208,13 @@
       !!liveText.text.trim() &&
       (phase === "listening" || phase === "processing" || phase === "done"),
   );
+  const liveMode = $derived(
+    liveText?.stage === "listening" && phase === "listening" && st?.mode
+      ? st.mode
+      : (liveText?.mode || st?.mode || "dictate"),
+  );
   const liveDiff = $derived.by(() => {
-    if (!liveText || liveText.mode !== "dictate" || liveText.stage !== "done") return null;
+    if (!liveText || liveMode !== "dictate" || liveText.stage !== "done") return null;
     if (!liveText.raw.trim() || liveText.raw.trim() === liveText.text.trim()) return null;
     const pieces = wordDiff(liveText.raw, liveText.text, 400);
     if (!pieces) return null;
@@ -235,12 +240,30 @@
   const liveWords = $derived(liveText?.text.trim() ? liveText.text.trim().split(/\s+/).length : 0);
   const liveStageLabel = $derived.by(() => {
     if (!liveText) return "";
-    if (liveText.stage === "listening") return "Live dictation";
-    if (liveText.stage === "transcribed") return liveText.mode === "command" ? "Instruction heard" : "Polishing";
-    if (liveText.stage === "editing") return liveText.mode === "command" ? "Editing live" : "Cleaning up";
-    if (liveText.stage === "done") return liveText.mode === "command" ? "Edited" : "Inserted";
+    if (liveText.stage === "listening") {
+      if (liveMode === "command") return "Edit instruction";
+      if (liveMode === "ask") return "Asking Vellum";
+      return "Live dictation";
+    }
+    if (liveText.stage === "transcribed") {
+      if (liveMode === "command") return "Instruction heard";
+      if (liveMode === "ask") return "Prompt heard";
+      return "Polishing";
+    }
+    if (liveText.stage === "editing") return liveMode === "command" ? "Editing live" : "Cleaning up";
+    if (liveText.stage === "done") return liveMode === "command" ? "Edited" : "Inserted";
     return "";
   });
+  const liveStageIcon = $derived.by(() => {
+    if (!liveText) return icons.voice;
+    if (liveText.stage === "done") return icons.check;
+    if (liveText.stage === "editing" || liveMode === "command") return icons.pencil;
+    if (liveMode === "ask") return icons.spark;
+    return icons.voice;
+  });
+  const liveAriaLabel = $derived(
+    liveMode === "command" ? "Live edit preview" : liveMode === "ask" ? "Live assistant preview" : "Live dictation preview",
+  );
 
   function toggleTurnSteps(idx: number) {
     expandedTurns = expandedTurns.includes(idx) ? expandedTurns.filter((x) => x !== idx) : [...expandedTurns, idx];
@@ -1110,7 +1133,7 @@
             <span class="pm-row-val">{device ?? "Windows default"}{device && device === unplugged ? " (disconnected)" : ""}</span>
             <span class="pm-row-chev">{@html icons.chevron}</span>
           </button>
-          <div class="pm-row" title="Show dictated words and live cleanup or editing right in the overlay">
+          <div class="pm-row" title="Show spoken words live across Dictate, Edit, and Ask right in the overlay">
             <span class="pm-row-ico">{@html icons.eye}</span>
             <span class="pm-row-lbl">Live preview</span>
             <button
@@ -1201,12 +1224,10 @@
       class:active={liveText.stage !== "done"}
       class:editing={liveText.stage === "editing"}
       aria-live="polite"
-      aria-label="Live dictation preview"
+      aria-label={liveAriaLabel}
     >
       <div class="lt-head">
-        <span class="lt-ico" aria-hidden="true">
-          {#if liveText.stage === "done"}{@html icons.check}{:else if liveText.stage === "editing"}{@html icons.pencil}{:else}{@html icons.voice}{/if}
-        </span>
+        <span class="lt-ico" aria-hidden="true">{@html liveStageIcon}</span>
         <span class="lt-stage">{liveStageLabel}</span>
         {#if liveWords > 0}
           <span class="lt-words num">{liveWords} {liveWords === 1 ? "word" : "words"}</span>
@@ -1410,12 +1431,10 @@
           class:active={liveText.stage !== "done"}
           class:editing={liveText.stage === "editing"}
           aria-live="polite"
-          aria-label="Live dictation preview"
+          aria-label={liveAriaLabel}
         >
           <div class="lt-head">
-            <span class="lt-ico" aria-hidden="true">
-              {#if liveText.stage === "done"}{@html icons.check}{:else if liveText.stage === "editing"}{@html icons.pencil}{:else}{@html icons.voice}{/if}
-            </span>
+            <span class="lt-ico" aria-hidden="true">{@html liveStageIcon}</span>
             <span class="lt-stage">{liveStageLabel}</span>
             {#if liveWords > 0}
               <span class="lt-words num">{liveWords} {liveWords === 1 ? "word" : "words"}</span>

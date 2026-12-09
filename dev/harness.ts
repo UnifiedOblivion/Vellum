@@ -1061,12 +1061,25 @@ if (overlayMode) {
       return;
     }
     if (overlayMode === "live-preview") {
-      await state("processing", "dictate");
+      const m = q.get("mode") ?? "dictate";
+      const stage = q.get("stage") ?? (m === "ask" ? "listening" : "editing");
+      const ph = q.get("phase") ?? (stage === "listening" ? "listening" : stage === "done" ? "done" : "processing");
+      await state(ph, m);
       await emit("vellum://live-text", {
-        stage: "editing",
-        mode: "dictate",
-        raw: "uh send the updated release notes to the team before uh 3 pm",
-        text: "Send the updated release notes to the team before 3 PM.",
+        stage,
+        mode: m,
+        raw:
+          m === "ask"
+            ? "what's on my calendar tomorrow afternoon"
+            : m === "command"
+              ? "make this shorter and friendlier"
+              : "uh send the updated release notes to the team before uh 3 pm",
+        text:
+          m === "ask"
+            ? "What's on my calendar tomorrow afternoon?"
+            : m === "command" && stage === "listening"
+              ? "Make this shorter and friendlier."
+              : "Send the updated release notes to the team before 3 PM.",
       });
       return;
     }
