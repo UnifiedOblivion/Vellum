@@ -300,12 +300,35 @@ pub struct ChatOptions {
     pub timeout: Duration,
 }
 
+/// Full response from a chat completion call, including whether the provider stopped at
+/// `max_tokens` (`finish_reason == "length"`).
+#[derive(Debug, Clone)]
+pub struct ChatReply {
+    pub text: String,
+    pub ms: u64,
+    pub cost: f64,
+    pub truncated: bool,
+}
+
+fn is_length_truncated(choice: &Value) -> bool {
+    choice["finish_reason"].as_str().is_some_and(|r| r.eq_ignore_ascii_case("length"))
+        || choice["native_finish_reason"]
+            .as_str()
+            .is_some_and(|r| r.eq_ignore_ascii_case("length") || r.eq_ignore_ascii_case("max_tokens"))
+}
+
 pub async fn chat(key: &str, model: &str, messages: &[ChatMessage], o: &ChatOptions) -> Result<(String, u64), OrError> {
     chat_priced(key, model, messages, o).await.map(|(text, ms, _)| (text, ms))
 }
 
 /// `chat`, plus what OpenRouter charged for the call in USD (0 when it doesn't say).
 pub async fn chat_priced(key: &str, model: &str, messages: &[ChatMessage], o: &ChatOptions) -> Result<(String, u64, f64), OrError> {
+    let r = chat_priced_detailed(key, model, messages, o).await?;
+    Ok((r.text, r.ms, r.cost))
+}
+
+/// `chat_priced`, plus whether the response hit `max_tokens` (`finish_reason == "length"`).
+pub async fn chat_priced_detailed(key: &str, model: &str, messages: &[ChatMessage], o: &ChatOptions) -> Result<ChatReply, OrError> {
     let t0 = Instant::now();
     let mut provider = json!({ "sort": "latency" });
     if o.zdr {
@@ -340,7 +363,8 @@ pub async fn chat_priced(key: &str, model: &str, messages: &[ChatMessage], o: &C
     };
     let text = v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string();
     let cost = v["usage"]["cost"].as_f64().unwrap_or(0.0);
-    Ok((text, t0.elapsed().as_millis() as u64, cost))
+    let truncated = is_length_truncated(&v["choices"][0]);
+    Ok(ChatReply { text, ms: t0.elapsed().as_millis() as u64, cost, truncated })
 }
 
 /// Streamed counterpart to `chat_priced` for live cleanup and edit previews: keeps identical
@@ -350,8 +374,20 @@ pub async fn chat_stream_priced(
     model: &str,
     messages: &[ChatMessage],
     o: &ChatOptions,
-    mut on_text: impl FnMut(&str),
+    on_text: impl FnMut(&str),
 ) -> Result<(String, u64, f64), OrError> {
+    let r = chat_stream_priced_detailed(key, model, messages, o, on_text).await?;
+    Ok((r.text, r.ms, r.cost))
+}
+
+/// Streamed counterpart to `chat_priced_detailed`, also tracking `finish_reason == "length"`.
+pub async fn chat_stream_priced_detailed(
+    key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    o: &ChatOptions,
+    mut on_text: impl FnMut(&str),
+) -> Result<ChatReply, OrError> {
     let t0 = Instant::now();
     let mut provider = json!({ "sort": "latency" });
     if o.zdr {
@@ -387,36 +423,47 @@ pub async fn chat_stream_priced(
     };
     let mut content = String::new();
     let mut cost = 0.0;
+    let mut truncated = false;
     let mut line = Vec::<u8>::new();
+    let mut handle_line = |raw_line: &[u8]| -> Result<(), OrError> {
+        let text = String::from_utf8_lossy(raw_line).trim().to_string();
+        let Some(data) = text.strip_prefix("data:") else { return Ok(()) };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(());
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { return Ok(()) };
+        if let Some(msg) = v["error"]["message"].as_str() {
+            return Err(OrError::Api(v["error"]["code"].as_u64().unwrap_or(0) as u16, msg.to_string()));
+        }
+        if let Some(c) = v["usage"]["cost"].as_f64() {
+            cost = c;
+        }
+        if is_length_truncated(&v["choices"][0]) {
+            truncated = true;
+        }
+        if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+            if !t.is_empty() {
+                content.push_str(t);
+                on_text(t);
+            }
+        }
+        Ok(())
+    };
     while let Some(chunk) = resp.chunk().await? {
         for &b in chunk.iter() {
             if b != b'\n' {
                 line.push(b);
                 continue;
             }
-            let text = String::from_utf8_lossy(&line).trim().to_string();
+            handle_line(&line)?;
             line.clear();
-            let Some(data) = text.strip_prefix("data:") else { continue };
-            let data = data.trim();
-            if data == "[DONE]" {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
-            if let Some(msg) = v["error"]["message"].as_str() {
-                return Err(OrError::Api(v["error"]["code"].as_u64().unwrap_or(0) as u16, msg.to_string()));
-            }
-            if let Some(c) = v["usage"]["cost"].as_f64() {
-                cost = c;
-            }
-            if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
-                if !t.is_empty() {
-                    content.push_str(t);
-                    on_text(t);
-                }
-            }
         }
     }
-    Ok((content, t0.elapsed().as_millis() as u64, cost))
+    if !line.is_empty() {
+        handle_line(&line)?;
+    }
+    Ok(ChatReply { text: content, ms: t0.elapsed().as_millis() as u64, cost, truncated })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -650,6 +697,14 @@ fn markdown_links(text: &str) -> Vec<(String, String, String)> {
 /// model id -> the `reasoning` request field that asks for the least thinking it allows.
 static REASONING: Lazy<tokio::sync::RwLock<Option<std::collections::HashMap<String, Value>>>> =
     Lazy::new(|| tokio::sync::RwLock::new(None));
+/// Models that still spend hidden reasoning tokens even under `least_thinking` (e.g. `mandatory: true`
+/// or lowest effort `"minimal"`/`"low"`). Hidden reasoning shares `max_tokens` on OpenRouter.
+static THINKING_MODELS: Lazy<tokio::sync::RwLock<Option<std::collections::HashSet<String>>>> =
+    Lazy::new(|| tokio::sync::RwLock::new(None));
+
+/// Extra completion tokens budgeted when a model still generates hidden reasoning tokens at its
+/// lowest thinking setting, so short dictations never hit `max_tokens` mid-sentence.
+pub const REASONING_TOKEN_HEADROOM: u32 = 512;
 
 /// The least thinking a catalog entry allows: the lowest named effort, or switching thinking
 /// off for a model that thinks by default with no effort levels (Tencent Hy4 Flash, Qwen3.8
@@ -663,6 +718,17 @@ fn least_reasoning(r: &Value) -> Option<Value> {
     (r["default_enabled"].as_bool() == Some(true) && r["mandatory"].as_bool() == Some(false)).then(|| json!({ "enabled": false }))
 }
 
+/// Whether a model will still emit hidden reasoning tokens even after applying `chosen`.
+fn still_thinks(r: &Value, chosen: Option<&Value>) -> bool {
+    if let Some(effort) = chosen.and_then(|v| v["effort"].as_str()) {
+        return effort != "none";
+    }
+    if chosen.and_then(|v| v["enabled"].as_bool()) == Some(false) {
+        return false;
+    }
+    r["mandatory"].as_bool() == Some(true)
+}
+
 /// Load each model's reasoning options once, so cleanup can ask for the least thinking a
 /// model allows (thinking adds latency and does not help transcript cleanup).
 pub async fn load_reasoning_catalog() -> bool {
@@ -671,8 +737,9 @@ pub async fn load_reasoning_catalog() -> bool {
         return false;
     }
     let Ok(body) = resp.bytes().await else { return false };
-    let Some(map) = reasoning_map(&body) else { return false };
+    let Some((map, thinking)) = catalog_reasoning(&body) else { return false };
     *REASONING.write().await = Some(map);
+    *THINKING_MODELS.write().await = Some(thinking);
     true
 }
 
@@ -699,11 +766,11 @@ fn built_in_reasoning(model: &str) -> Option<Value> {
     }
 }
 
-/// Each model's least-thinking request from the `/models` catalog. Only `id` and `reasoning` are
-/// kept: the rest of the large catalog is skipped while parsing rather than built into a JSON tree.
-/// Lenient like reading the tree was: a null or odd entry is skipped, never failing the rest.
-/// (A body that isn't a catalog at all gives None, which cleanup treats the same as no entries.)
-fn reasoning_map(body: &[u8]) -> Option<std::collections::HashMap<String, Value>> {
+/// Each model's least-thinking request and whether it still emits hidden reasoning tokens. Only
+/// `id` and `reasoning` are kept: the rest of the large catalog is skipped while parsing rather
+/// than built into a JSON tree. Lenient like reading the tree was: a null or odd entry is skipped,
+/// never failing the rest.
+fn catalog_reasoning(body: &[u8]) -> Option<(std::collections::HashMap<String, Value>, std::collections::HashSet<String>)> {
     #[derive(Deserialize)]
     struct Catalog {
         #[serde(default)]
@@ -724,14 +791,25 @@ fn reasoning_map(body: &[u8]) -> Option<std::collections::HashMap<String, Value>
         reasoning: Value,
     }
     let mut map = std::collections::HashMap::new();
+    let mut thinking = std::collections::HashSet::new();
     let items = serde_json::from_slice::<Catalog>(body).ok()?.data.unwrap_or_default();
     for item in items {
         let Item::Model(m) = item else { continue };
-        if let (Some(Value::String(id)), Some(r)) = (m.id, least_reasoning(&m.reasoning)) {
+        let Some(Value::String(id)) = m.id else { continue };
+        let chosen = least_reasoning(&m.reasoning);
+        if still_thinks(&m.reasoning, chosen.as_ref()) {
+            thinking.insert(id.clone());
+        }
+        if let Some(r) = chosen {
             map.insert(id, r);
         }
     }
-    Some(map)
+    Some((map, thinking))
+}
+
+#[cfg(test)]
+fn reasoning_map(body: &[u8]) -> Option<std::collections::HashMap<String, Value>> {
+    catalog_reasoning(body).map(|(map, _)| map)
 }
 
 async fn least_thinking(model: &str) -> Option<Value> {
@@ -739,6 +817,16 @@ async fn least_thinking(model: &str) -> Option<Value> {
         Some(map) => map.get(model).cloned(),
         None => built_in_reasoning(model),
     }
+}
+
+/// Extra completion tokens to add to cleanup's `max_tokens` when `model` still emits hidden
+/// reasoning tokens under `least_thinking`.
+pub async fn reasoning_headroom(model: &str) -> u32 {
+    let thinks = match THINKING_MODELS.read().await.as_ref() {
+        Some(set) => set.contains(model),
+        None => built_in_reasoning(model).as_ref().is_some_and(|v| still_thinks(&Value::Null, Some(v))),
+    };
+    if thinks { REASONING_TOKEN_HEADROOM } else { 0 }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1101,6 +1189,35 @@ mod tests {
         assert_eq!(r(json!({ "mandatory": false, "default_enabled": true })), Some(json!({ "enabled": false })));
         assert_eq!(r(json!({ "mandatory": false })), None);
         assert_eq!(r(Value::Null), None);
+    }
+
+    #[test]
+    fn tracks_models_that_still_spend_reasoning_tokens() {
+        let body = br#"{"data":[
+            {"id":"meta/muse-ember-1.1:free","reasoning":{"mandatory":true,"supported_efforts":["max","high","low","minimal"],"default_effort":"max"}},
+            {"id":"z-ai/glm-5.3-flash","reasoning":{"mandatory":true,"supported_efforts":["max","high","low"],"default_effort":"max"}},
+            {"id":"deepseek/deepseek-v4.1-flash","reasoning":{"mandatory":false,"supported_efforts":["max","high","low","none"],"default_effort":"high"}},
+            {"id":"qwen/qwen3.8-flash","reasoning":{"mandatory":false,"default_enabled":true}},
+            {"id":"locked/always-thinks","reasoning":{"mandatory":true}},
+            {"id":"plain/no-thinking"}
+        ]}"#;
+        let (map, thinking) = catalog_reasoning(body).unwrap();
+        assert_eq!(map["meta/muse-ember-1.1:free"], json!({ "effort": "minimal", "exclude": true }));
+        assert!(thinking.contains("meta/muse-ember-1.1:free"));
+        assert!(thinking.contains("z-ai/glm-5.3-flash"));
+        assert!(thinking.contains("locked/always-thinks"));
+        assert!(!thinking.contains("deepseek/deepseek-v4.1-flash"));
+        assert!(!thinking.contains("qwen/qwen3.8-flash"));
+        assert!(!thinking.contains("plain/no-thinking"));
+    }
+
+    #[test]
+    fn detects_length_truncation_from_finish_reasons() {
+        assert!(is_length_truncated(&json!({ "finish_reason": "length" })));
+        assert!(is_length_truncated(&json!({ "finish_reason": null, "native_finish_reason": "MAX_TOKENS" })));
+        assert!(is_length_truncated(&json!({ "finish_reason": "stop", "native_finish_reason": "length" })));
+        assert!(!is_length_truncated(&json!({ "finish_reason": "stop", "native_finish_reason": "STOP" })));
+        assert!(!is_length_truncated(&json!({})));
     }
 
     #[test]

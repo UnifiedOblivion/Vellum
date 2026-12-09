@@ -231,7 +231,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.5.0 -m "Parchment Wisp brand, instant live dictation preview, side-edge sliver, and elevated overlay visuals" && git push origin v0.5.0
+git tag -a v0.5.1 -m "Offline real-time live dictation with punctuation, reasoning-model truncation protection, and overlay visualizer optimizations" && git push origin v0.5.1
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.

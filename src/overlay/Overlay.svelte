@@ -209,9 +209,28 @@
       (phase === "listening" || phase === "processing" || phase === "done"),
   );
   const liveDiff = $derived.by(() => {
-    if (!liveText || liveText.mode !== "dictate" || (liveText.stage !== "done" && liveText.stage !== "editing")) return null;
+    if (!liveText || liveText.mode !== "dictate" || liveText.stage !== "done") return null;
     if (!liveText.raw.trim() || liveText.raw.trim() === liveText.text.trim()) return null;
-    return wordDiff(liveText.raw, liveText.text, 400);
+    const pieces = wordDiff(liveText.raw, liveText.text, 400);
+    if (!pieces) return null;
+    const out: { text: string; rewritten: boolean; spaceBefore: boolean; isBreak: boolean }[] = [];
+    let afterBreak = true;
+    for (const p of pieces) {
+      if (p.kind === "struck") continue;
+      if (p.kind === "added" && p.text === "\n") {
+        out.push({ text: "\n", rewritten: false, spaceBefore: false, isBreak: true });
+        afterBreak = true;
+        continue;
+      }
+      out.push({
+        text: p.kind === "changed" ? p.to : p.text,
+        rewritten: p.kind !== "same",
+        spaceBefore: !afterBreak,
+        isBreak: false,
+      });
+      afterBreak = false;
+    }
+    return out;
   });
   const liveWords = $derived(liveText?.text.trim() ? liveText.text.trim().split(/\s+/).length : 0);
   const liveStageLabel = $derived.by(() => {
@@ -1196,7 +1215,7 @@
       <div class="lt-body" bind:this={liveScroll}>
         <p class="lt-text">
           {#if liveDiff}
-            {#each liveDiff as p, idx (idx)}{#if p.kind === "same"}{idx > 0 ? " " : ""}{p.text}{:else if p.kind === "changed"}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.to}</span>{:else if p.kind === "added"}{#if p.text === "\n"}<br />{:else}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.text}</span>{/if}{/if}{/each}
+            {#each liveDiff as p, idx (idx)}{#if p.isBreak}<br />{:else}{p.spaceBefore ? " " : ""}{#if p.rewritten}<span class="lt-rewritten">{p.text}</span>{:else}{p.text}{/if}{/if}{/each}
           {:else}
             {liveText.text.trim()}
           {/if}{#if liveText.stage !== "done"}<span class="caret" aria-hidden="true"></span>{/if}
@@ -1405,7 +1424,7 @@
           <div class="lt-body" bind:this={liveScroll}>
             <p class="lt-text">
               {#if liveDiff}
-                {#each liveDiff as p, idx (idx)}{#if p.kind === "same"}{idx > 0 ? " " : ""}{p.text}{:else if p.kind === "changed"}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.to}</span>{:else if p.kind === "added"}{#if p.text === "\n"}<br />{:else}{idx > 0 ? " " : ""}<span class="lt-rewritten">{p.text}</span>{/if}{/if}{/each}
+                {#each liveDiff as p, idx (idx)}{#if p.isBreak}<br />{:else}{p.spaceBefore ? " " : ""}{#if p.rewritten}<span class="lt-rewritten">{p.text}</span>{:else}{p.text}{/if}{/if}{/each}
               {:else}
                 {liveText.text.trim()}
               {/if}{#if liveText.stage !== "done"}<span class="caret" aria-hidden="true"></span>{/if}

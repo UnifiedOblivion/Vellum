@@ -250,8 +250,14 @@ impl Recording {
     fn grow(&mut self, app: &AppHandle, s: &Settings, mode: Action) {
         let was = self.mode;
         self.set_mode(mode);
-        if mode == Action::Ask && was != Action::Ask && s.circle_to_point {
-            crate::ink::begin(app, self.started);
+        if mode == Action::Ask && was != Action::Ask {
+            if let Some(mut live) = self.live_stt.take() {
+                live.stop();
+            }
+            emit_live_text(app, self.session, "clear", "", String::new(), String::new());
+            if s.circle_to_point {
+                crate::ink::begin(app, self.started);
+            }
         } else if was == Action::Ask && mode != Action::Ask {
             crate::ink::cancel(app);
         }
@@ -548,8 +554,10 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 let app_live = app.clone();
                 let session = r.session;
                 let mode_str = mode_name(r.mode);
+                let is_command = r.mode == Action::Command;
                 let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
                 let dg_key = crate::secrets::get_deepgram();
+                let uses_default_mic = s.input_device.is_none();
                 let s_live = s.clone();
                 let proc_live = r.ctx.process.clone();
                 r.live_stt = Some(crate::live_stt::start(
@@ -557,21 +565,25 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                     s.language.clone(),
                     keyterms,
                     dg_key,
+                    uses_default_mic,
                     move |spoken| {
-                        let (c, _) = s_live.cleanup_for(&proc_live);
-                        let cleaned = cleanup::apply_dictionary(&spoken, &s_live.dictionary);
-                        let text = if c.fillers != settings::FillerMode::Keep {
-                            let light_c = settings::CleanupSettings {
+                        let text = if is_command {
+                            let ic = settings::CleanupSettings {
                                 level: settings::CleanupLevel::Light,
                                 spoken_formatting: false,
-                                smart_formatting: false,
-                                ..c
+                                ..settings::CleanupSettings::default()
                             };
-                            cleanup::local_pass(&cleaned, &light_c, &s_live.dictionary, &[], &s_live.language)
+                            cleanup::local_pass(&spoken, &ic, &s_live.dictionary, &[], &s_live.language)
                         } else {
-                            cleaned
+                            let (c, _) = s_live.cleanup_for(&proc_live);
+                            if c.level == settings::CleanupLevel::Raw {
+                                spoken.trim().to_string()
+                            } else {
+                                let light_c = settings::CleanupSettings { level: settings::CleanupLevel::Light, ..c };
+                                cleanup::local_pass(&spoken, &light_c, &s_live.dictionary, &s_live.snippets, &s_live.language)
+                            }
                         };
-                        let trimmed = text.trim().trim_end_matches(|ch| matches!(ch, '.' | ',')).to_string();
+                        let trimmed = text.trim().to_string();
                         if !trimmed.is_empty() {
                             emit_live_text(&app_live, session, "listening", mode_str, spoken, trimmed);
                         }
@@ -667,7 +679,8 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
         if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
             // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
             // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
-            let (mic, from, s2, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len() + 1);
+            let (mic, from, s2, slot, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len(), r.chunks.len() + 1);
+            let live_handle = r.live_stt.as_ref().map(|l| l.handle());
             r.chunks.push(tokio::spawn(async move {
                 let prepared = tokio::task::spawn_blocking(move || {
                     // Normalize before trimming, as the whole-clip path does, so soft words are kept.
@@ -678,11 +691,18 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
                 .map_err(|e| OrError::Network(format!("chunk preparation failed: {e}")))?;
                 let Some((wav, n16)) = prepared else {
                     // A silent stretch: nothing to send, and nothing lost.
+                    if let Some(ref lh) = live_handle {
+                        lh.apply_authoritative_chunk(slot, cut, String::new());
+                    }
                     return Ok(Transcript { text: String::new(), model: String::new(), ms: 0, cost: None });
                 };
                 let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
                 log::info!("chunk {n} sent ({dur} ms of speech)");
-                transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await
+                let res = transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await;
+                if let (Ok(ref t), Some(ref lh)) = (&res, &live_handle) {
+                    lh.apply_authoritative_chunk(slot, cut, t.text.clone());
+                }
+                res
             }));
             r.chunk_start = cut;
         }
@@ -879,10 +899,12 @@ async fn clean_with_reply_inner<'a>(
             .map(|t| settings::DictionaryEntry { id: String::new(), term: t.clone(), sounds_like: vec![] }),
     );
     // Words, with Chinese or Japanese counted by characters, so their token budget and timeout
-    // grow with the dictation too.
+    // grow with the dictation too. Mandatory-reasoning models spend hidden thinking tokens out of
+    // the same `max_tokens` pool, so add headroom when the model still thinks at its lowest effort.
     let words = cleanup::length_units(&local).ceil() as u32;
+    let headroom = or::reasoning_headroom(&s.cleanup_model).await;
     let opts = ChatOptions {
-        max_tokens: (words * 3).max(64) + 64,
+        max_tokens: (words * 3).max(64) + 64 + headroom,
         web_search: false,
         zdr: s.zero_data_retention,
         timeout: Duration::from_millis(2500 + words as u64 * 25),
@@ -891,19 +913,33 @@ async fn clean_with_reply_inner<'a>(
     let llm_res = if let Some(cb) = on_stream.as_deref_mut() {
         let mut acc = String::new();
         let mut last_emit = Instant::now() - Duration::from_secs(1);
-        or::chat_stream_priced(key, &s.cleanup_model, &msgs, &opts, |delta| {
+        or::chat_stream_priced_detailed(key, &s.cleanup_model, &msgs, &opts, |delta| {
             acc.push_str(delta);
             if last_emit.elapsed() >= Duration::from_millis(32) {
                 last_emit = Instant::now();
-                cb(&acc);
+                let preview = acc
+                    .trim_start()
+                    .trim_start_matches("<transcript>")
+                    .trim_end_matches("</transcript>")
+                    .trim_start();
+                if !preview.is_empty() {
+                    cb(preview);
+                }
             }
         })
         .await
     } else {
-        or::chat_priced(key, &s.cleanup_model, &msgs, &opts).await
+        or::chat_priced_detailed(key, &s.cleanup_model, &msgs, &opts).await
     };
     match llm_res {
-        Ok((reply, ms, cost)) => {
+        Ok(res) => {
+            let ms = res.ms;
+            let cost = res.cost;
+            if res.truncated {
+                log::warn!("cleanup model {} hit max_tokens (finish_reason=length); using local cleanup", s.cleanup_model);
+                return (local, ms, format!("{style_name} (local cleanup)"), cost, Some(res.text));
+            }
+            let reply = res.text;
             let said = format!("{raw} {local}");
             let out = cleanup::finish_cleanup(&reply, &said, &c);
             let reply = Some(reply);

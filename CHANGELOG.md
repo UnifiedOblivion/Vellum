@@ -2,6 +2,21 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.5.1
+
+Reliable offline word-by-word live dictation on every Windows 11 PC, proper live punctuation and chunk refinement, truncation protection for mandatory-reasoning cleanup models, and smoother overlay visualizer performance.
+
+### What was fixed
+
+- **Live dictation preview now works out of the box on Windows 11 (`live_stt`):** Added a built-in offline Win32 SAPI 5 (`ISpAudio`) streaming engine fed directly from Vellum's 16 kHz microphone buffer (including its 400 ms pre-roll and custom input device selection). Previously, WinRT `SpeechRecognizer` failed silently (`0x80045509`) whenever Windows Online Speech Privacy was turned off, leaving live preview empty while speaking.
+- **Continuous word-by-word streaming with live punctuation and chunk upgrades:** SAPI 5 runs as a true real-time `ISpAudio` device with virtual leading silence calibration so words stream steadily as you speak with no multi-second batching. Live preview now preserves sentence punctuation, spoken formatting, snippets, and dictionary spelling, infers commas/periods/question marks across natural pauses for unpunctuated local engines, and upgrades earlier phrases in-place as background OpenRouter chunks finish. Deepgram streaming also uses tighter 40 ms flushed frames.
+- **No silent mid-sentence truncations on mandatory-reasoning cleanup models (`openrouter.rs`, `pipeline.rs`):** Models that still emit hidden thinking tokens at their lowest effort setting (such as GLM 5.3 Flash and Muse Ember 1.1) now receive +512 tokens of `max_tokens` headroom, and any `finish_reason == "length"` response falls back cleanly to local cleanup rather than inserting a cut-off sentence.
+- **Cleaner live diff & chord switching (`Overlay.svelte`, `pipeline.rs`):** Word-diff highlights now appear once cleanup completes (eliminating partial-token flicker and spacing glitches while streaming), raw `<transcript>` tags are stripped during streaming, and upgrading a Dictate chord into Ask stops live preview cleanly.
+
+### What changed
+
+- **Overlay visualizer performance (`Overlay.svelte`):** Precomputed Velvet Silk Ribbon window/coordinate tables and flat writing paths, computed smoothed voice energies once per tick across layers, added CSS `contain: layout style paint` on `.aurora-wave` and `.liquid-bars`, and moved reed animation to GPU-composited `transform: scaleY`.
+
 ## v0.5.0
 
 Parchment Wisp brand refresh, instant word-by-word live dictation preview, a visible native Win32 side-edge resting sliver, and a precision visual and animation overhaul across the overlay.
