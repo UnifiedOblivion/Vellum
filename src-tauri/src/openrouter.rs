@@ -188,6 +188,39 @@ fn pick_hedged_error(p: OrError, f: OrError) -> OrError {
     }
 }
 
+/// Whether an OpenRouter error means the model currently has no Zero Data Retention endpoint.
+fn is_zdr_policy_miss(e: &OrError) -> bool {
+    match e {
+        OrError::Api(404, msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("zero data retention") || lower.contains("data policy")
+        }
+        _ => false,
+    }
+}
+
+/// Session-scoped memory of STT models that returned a ZDR 404 recently, so users with Zero Data
+/// Retention enabled don't pay an extra ~200 ms 404 round-trip on every dictation while a primary
+/// model (e.g. Cohere Transcribe 2) has no ZDR endpoint yet. Re-probes automatically after 10 min.
+const ZDR_MISS_TTL: Duration = Duration::from_secs(600);
+static ZDR_UNSUPPORTED_STT: Lazy<parking_lot::Mutex<std::collections::HashMap<String, Instant>>> =
+    Lazy::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+fn recently_zdr_unsupported(model: &str) -> bool {
+    let mut map = ZDR_UNSUPPORTED_STT.lock();
+    if let Some(&at) = map.get(model) {
+        if at.elapsed() < ZDR_MISS_TTL {
+            return true;
+        }
+        map.remove(model);
+    }
+    false
+}
+
+fn note_zdr_unsupported(model: &str) {
+    ZDR_UNSUPPORTED_STT.lock().insert(model.to_string(), Instant::now());
+}
+
 /// Transcribe with a hedge: if the primary model has not answered by `hedge_after`,
 /// start the fallback in parallel and take whichever finishes first successfully.
 pub async fn transcribe_hedged(
@@ -199,9 +232,14 @@ pub async fn transcribe_hedged(
     hedge_after: Duration,
 ) -> Result<Transcript, OrError> {
     let hard = Duration::from_secs(45);
+    let has_fallback = !fallback.is_empty() && fallback != primary;
+    if opts.zdr && has_fallback && recently_zdr_unsupported(primary) {
+        log::info!("skipping {primary} under ZDR (no ZDR endpoint); using fallback {fallback}");
+        return transcribe(key, fallback, wav, opts, hard).await;
+    }
     let p = transcribe(key, primary, wav, opts, hard);
     tokio::pin!(p);
-    if fallback.is_empty() || fallback == primary {
+    if !has_fallback {
         return p.await;
     }
     tokio::select! {
@@ -210,6 +248,9 @@ pub async fn transcribe_hedged(
                 Ok(t) => return Ok(t),
                 Err(e) if matches!(e, OrError::NoKey | OrError::Unauthorized) => return Err(e),
                 Err(e) => {
+                    if opts.zdr && is_zdr_policy_miss(&e) {
+                        note_zdr_unsupported(primary);
+                    }
                     // Try the fallback on 402 too: a primary model with a large upfront cost
                     // reservation (e.g. Voxtral) can return 402 while a lighter fallback succeeds
                     // with the same balance, and a transient in-flight hold may already be clearing.
@@ -238,7 +279,13 @@ pub async fn transcribe_hedged(
         tokio::select! {
             r = &mut p, if !p_done => match r {
                 Ok(t) => return Ok(t),
-                Err(e) => { p_done = true; p_err = Some(e); }
+                Err(e) => {
+                    if opts.zdr && is_zdr_policy_miss(&e) {
+                        note_zdr_unsupported(primary);
+                    }
+                    p_done = true;
+                    p_err = Some(e);
+                }
             },
             r = &mut f, if !f_done => match r {
                 Ok(t) => return Ok(t),
@@ -1157,9 +1204,20 @@ mod tests {
     fn only_whisper_gets_the_vocabulary_prompt() {
         assert!(takes_vocabulary_prompt("openai/whisper-large-v3-turbo"));
         assert!(takes_vocabulary_prompt("openai/Whisper-1"));
+        assert!(!takes_vocabulary_prompt("cohere/transcribe-2"));
+        assert!(!takes_vocabulary_prompt("cohere/transcribe-2-nano"));
         assert!(!takes_vocabulary_prompt("nvidia/nemotron-3.5-transcribe"));
         assert!(!takes_vocabulary_prompt("mistralai/voxtral-mini-transcribe-3-0"));
         assert!(!takes_vocabulary_prompt("qwen/qwen3-asr-1.7b"));
+    }
+
+    #[test]
+    fn detects_zdr_policy_404() {
+        let miss = OrError::Api(404, "No endpoints found matching your data policy (Zero data retention).".into());
+        assert!(is_zdr_policy_miss(&miss));
+        assert!(!is_zdr_policy_miss(&OrError::Api(404, "Model not found".into())));
+        assert!(!is_zdr_policy_miss(&OrError::Api(500, "Zero data retention".into())));
+        assert!(!is_zdr_policy_miss(&OrError::Timeout));
     }
 
     #[test]

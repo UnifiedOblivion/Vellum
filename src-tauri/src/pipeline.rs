@@ -88,12 +88,35 @@ pub const TICK: Duration = Duration::from_micros(46_875);
 const CHUNK_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 12;
 const QUIET_TICKS: u32 = 8;
 const QUIET_LEVEL: f32 = 0.012;
+/// Progressive live-preview refinement (when no Deepgram streaming key is set and ZDR is off):
+/// refines the active un-chunked audio span via `cohere/transcribe-2-nano` (~410 ms, $0.0005/min)
+/// on brief natural pauses after >= 2 s of new speech, or every ~4 s during continuous speech.
+const PREVIEW_PAUSE_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 2;
+const PREVIEW_CONTINUOUS_MIN_SAMPLES: usize = audio::TARGET_RATE as usize * 4;
+const PREVIEW_MAX_SPAN_SAMPLES: usize = audio::TARGET_RATE as usize * 14;
+const PREVIEW_QUIET_TICKS: u32 = 4;
+const PREVIEW_MIN_COOLDOWN: Duration = Duration::from_millis(2200);
 /// A chunked recording whose chunk or tail still failed after its own retry is sent again whole
 /// only up to this much speech: two chunks' worth (24 s, about 770 KB of WAV), close to what the
 /// chunks themselves sent. Longer ones fail with their audio saved for Retry in History, instead
 /// of sending up to the longest limit (20 minutes, about 38 MB) in one request that likely fails
 /// the same way.
 const WHOLE_CLIP_FALLBACK_SAMPLES: usize = CHUNK_MIN_SAMPLES * 2;
+
+/// Fast OpenRouter STT model used for progressive live-preview refinement while speaking.
+/// Returns `None` when Zero Data Retention is active (Transcribe 2 Nano has no ZDR endpoint)
+/// or when the user fixed a language outside Cohere's 14 supported languages.
+fn live_preview_model(s: &Settings) -> Option<&'static str> {
+    if s.zero_data_retention {
+        return None;
+    }
+    let lang = s.language.trim().to_ascii_lowercase();
+    let supported = matches!(
+        lang.as_str(),
+        "" | "auto" | "ar" | "zh" | "nl" | "en" | "fr" | "de" | "el" | "it" | "ja" | "ko" | "pl" | "pt" | "es" | "vi"
+    );
+    supported.then_some(settings::LIVE_PREVIEW_STT_MODEL)
+}
 
 pub struct AppState {
     pub settings: RwLock<Settings>,
@@ -206,6 +229,12 @@ struct Recording {
     chunks: Vec<ChunkTask>,
     /// Word-by-word live preview stream (Deepgram WebSocket or Windows native speech); stopped on release.
     live_stt: Option<crate::live_stt::LiveSession>,
+    /// Progressive OpenRouter live-preview refinement (used when no Deepgram key is configured).
+    preview_enabled: bool,
+    preview_task: Option<JoinHandle<()>>,
+    preview_cut: usize,
+    preview_at: Instant,
+    heard_speech_since_preview: bool,
     /// Held while this Edit/Ask recording's selection is still to be copied.
     selection_hold: Option<insert::SelectionHold>,
     /// The window's names and terms, read while the user speaks (screen.rs).
@@ -528,6 +557,11 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 peak_level: 0.0,
                 chunks: vec![],
                 live_stt: None,
+                preview_enabled: false,
+                preview_task: None,
+                preview_cut: 0,
+                preview_at: Instant::now(),
+                heard_speech_since_preview: false,
                 selection_hold: None,
                 screen: None,
                 circles: None,
@@ -558,6 +592,7 @@ async fn start_recording(app: &AppHandle, state: &Arc<AppState>, action: Action,
                 let keyterms: Vec<String> = s.dictionary.iter().map(|d| d.term.clone()).collect();
                 let dg_key = crate::secrets::get_deepgram();
                 let uses_default_mic = s.input_device.is_none();
+                r.preview_enabled = dg_key.is_none() && live_preview_model(&s).is_some();
                 let s_live = s.clone();
                 let proc_live = r.ctx.process.clone();
                 r.live_stt = Some(crate::live_stt::start(
@@ -672,39 +707,110 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
     // Chunked transcription at natural pauses (dictation only; commands need the whole utterance).
     // Always uses full 12 s+ chunks so pauses never split mid-sentence in the authoritative transcript.
     let quiet = QUIET_LEVEL.min(r.peak_level * 0.25).max(0.002);
-    r.quiet_ticks = if level < quiet { r.quiet_ticks + 1 } else { 0 };
+    if level >= quiet {
+        r.quiet_ticks = 0;
+        r.heard_speech_since_preview = true;
+    } else {
+        r.quiet_ticks += 1;
+    }
+    let mut chunk_fired = false;
     if r.mode == Action::Dictate && r.quiet_ticks == QUIET_TICKS {
-        let Some(key) = state.key() else { return };
-        let cut = state.audio.len16().saturating_sub((audio::TARGET_RATE / 5) as usize); // keep 200 ms of the pause
-        if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
-            // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
-            // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
-            let (mic, from, s2, slot, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len(), r.chunks.len() + 1);
-            let live_handle = r.live_stt.as_ref().map(|l| l.handle());
-            r.chunks.push(tokio::spawn(async move {
-                let prepared = tokio::task::spawn_blocking(move || {
-                    // Normalize before trimming, as the whole-clip path does, so soft words are kept.
-                    let gained = audio::normalize(&mic.segment16(from, cut));
-                    audio::trim_silence(&gained, audio::TARGET_RATE).map(|sp| (audio::encode_wav(sp, audio::TARGET_RATE), sp.len()))
-                })
-                .await
-                .map_err(|e| OrError::Network(format!("chunk preparation failed: {e}")))?;
-                let Some((wav, n16)) = prepared else {
-                    // A silent stretch: nothing to send, and nothing lost.
-                    if let Some(ref lh) = live_handle {
-                        lh.apply_authoritative_chunk(slot, cut, String::new());
+        if let Some(key) = state.key() {
+            let cut = state.audio.len16().saturating_sub((audio::TARGET_RATE / 5) as usize); // keep 200 ms of the pause
+            if cut > r.chunk_start + CHUNK_MIN_SAMPLES {
+                // Copying, resampling and encoding the chunk runs on a blocking thread: done here it
+                // held up this loop, and with it the overlay's level ticks, just as the speaker paused.
+                let (mic, from, s2, slot, n) = (state.audio.clone(), r.chunk_start, state.settings(), r.chunks.len(), r.chunks.len() + 1);
+                let live_handle = r.live_stt.as_ref().map(|l| l.handle());
+                r.chunks.push(tokio::spawn(async move {
+                    let prepared = tokio::task::spawn_blocking(move || {
+                        // Normalize before trimming, as the whole-clip path does, so soft words are kept.
+                        let gained = audio::normalize(&mic.segment16(from, cut));
+                        audio::trim_silence(&gained, audio::TARGET_RATE).map(|sp| (audio::encode_wav(sp, audio::TARGET_RATE), sp.len()))
+                    })
+                    .await
+                    .map_err(|e| OrError::Network(format!("chunk preparation failed: {e}")))?;
+                    let Some((wav, n16)) = prepared else {
+                        // A silent stretch: nothing to send, and nothing lost.
+                        if let Some(ref lh) = live_handle {
+                            lh.apply_authoritative_chunk(slot, cut, String::new());
+                        }
+                        return Ok(Transcript { text: String::new(), model: String::new(), ms: 0, cost: None });
+                    };
+                    let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
+                    log::info!("chunk {n} sent ({dur} ms of speech)");
+                    let res = transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await;
+                    if let (Ok(ref t), Some(ref lh)) = (&res, &live_handle) {
+                        lh.apply_authoritative_chunk(slot, cut, t.text.clone());
                     }
-                    return Ok(Transcript { text: String::new(), model: String::new(), ms: 0, cost: None });
-                };
-                let dur = (n16 as u64 * 1000) / audio::TARGET_RATE as u64;
-                log::info!("chunk {n} sent ({dur} ms of speech)");
-                let res = transcribe_retrying(&s2, &key, &wav, dur, &format!("chunk {n}")).await;
-                if let (Ok(ref t), Some(ref lh)) = (&res, &live_handle) {
-                    lh.apply_authoritative_chunk(slot, cut, t.text.clone());
+                    res
+                }));
+                r.chunk_start = cut;
+                r.preview_cut = cut;
+                r.preview_at = Instant::now();
+                r.heard_speech_since_preview = false;
+                chunk_fired = true;
+            }
+        }
+    }
+
+    // Progressive OpenRouter live-preview refinement (no Deepgram key needed): upgrades SAPI/WinRT
+    // words on-screen every ~2–4 s via `cohere/transcribe-2-nano` without splitting final chunks.
+    if r.preview_task.as_ref().is_some_and(|t| t.is_finished()) {
+        r.preview_task = None;
+    }
+    if !chunk_fired
+        && r.preview_enabled
+        && r.preview_task.is_none()
+        && r.heard_speech_since_preview
+        && r.peak_level >= QUIET_LEVEL
+        && matches!(r.mode, Action::Dictate | Action::Command)
+    {
+        if let Some(live_handle) = r.live_stt.as_ref().map(|l| l.handle()) {
+            let len16 = state.audio.len16();
+            let from = r.chunk_start;
+            let base = r.preview_cut.max(from);
+            let unrefined = len16.saturating_sub(base);
+            let at_pause = r.quiet_ticks >= PREVIEW_QUIET_TICKS && unrefined >= PREVIEW_PAUSE_MIN_SAMPLES;
+            let continuous = unrefined >= PREVIEW_CONTINUOUS_MIN_SAMPLES && r.preview_at.elapsed() >= Duration::from_millis(3500);
+            let span = len16.saturating_sub(from);
+            if (at_pause || continuous)
+                && span <= PREVIEW_MAX_SPAN_SAMPLES
+                && r.started.elapsed() >= Duration::from_millis(2000)
+                && r.preview_at.elapsed() >= PREVIEW_MIN_COOLDOWN
+            {
+                let s2 = state.settings();
+                if let (Some(key), Some(model)) = (state.key(), live_preview_model(&s2)) {
+                    let to = if at_pause { len16.saturating_sub((audio::TARGET_RATE / 10) as usize).max(base) } else { len16 };
+                    if to > from + audio::TARGET_RATE as usize {
+                        let mic = state.audio.clone();
+                        r.preview_cut = to;
+                        r.preview_at = Instant::now();
+                        r.heard_speech_since_preview = false;
+                        r.preview_task = Some(tokio::spawn(async move {
+                            let Ok(prepared) = tokio::task::spawn_blocking(move || {
+                                let gained = audio::normalize(&mic.segment16(from, to));
+                                audio::trim_silence(&gained, audio::TARGET_RATE).map(|sp| audio::encode_wav(sp, audio::TARGET_RATE))
+                            })
+                            .await
+                            else {
+                                return;
+                            };
+                            let Some(wav) = prepared else { return };
+                            // Non-blocking: never queue behind authoritative chunks or final transcription.
+                            let Ok(_permit) = STT_GATE.try_acquire() else { return };
+                            let opts = SttOptions { language: &s2.language, keyterms: &[], zdr: false };
+                            match or::transcribe(&key, model, &wav, &opts, Duration::from_secs(4)).await {
+                                Ok(t) if !t.text.trim().is_empty() => {
+                                    live_handle.apply_preview_refinement(from, to, t.text, at_pause);
+                                }
+                                Ok(_) => {}
+                                Err(e) => log::debug!("live preview refinement skipped ({e})"),
+                            }
+                        }));
+                    }
                 }
-                res
-            }));
-            r.chunk_start = cut;
+            }
         }
     }
 }
@@ -1808,5 +1914,22 @@ mod tests {
         assert_eq!(overlay_origin_anchor(primary, (520, 440), 1.0, OverlayAnchor::RightEdge), (1920 - 520, (1032 - 440) / 2));
         assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::LeftEdge), (1920, (work.3 - size.1 as i32) / 2));
         assert_eq!(overlay_origin_anchor(work, size, 1.5, OverlayAnchor::RightEdge), (work.2 - size.0 as i32, (work.3 - size.1 as i32) / 2));
+    }
+
+    #[test]
+    fn live_preview_model_respects_zdr_and_supported_languages() {
+        let mut s = Settings::default();
+        assert_eq!(live_preview_model(&s), Some(settings::LIVE_PREVIEW_STT_MODEL));
+        s.language = "en".into();
+        assert_eq!(live_preview_model(&s), Some(settings::LIVE_PREVIEW_STT_MODEL));
+        s.language = "es".into();
+        assert_eq!(live_preview_model(&s), Some(settings::LIVE_PREVIEW_STT_MODEL));
+        // Languages outside Cohere's 14-language set skip Nano preview refinement.
+        s.language = "ru".into();
+        assert_eq!(live_preview_model(&s), None);
+        // Zero Data Retention always skips Nano (no ZDR endpoint on OpenRouter).
+        s.language = "auto".into();
+        s.zero_data_retention = true;
+        assert_eq!(live_preview_model(&s), None);
     }
 }

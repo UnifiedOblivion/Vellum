@@ -73,7 +73,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 | --- | --- |
 | **No clipped first words** | The mic keeps a 400 ms pre-roll, so the start of a sentence is never lost. |
 | **Long dictations** | After 12 seconds, finished stretches are transcribed while you keep talking. Up to 20 minutes a recording. |
-| **A backup transcriber** | Defaults to Mistral Voxtral Mini Transcribe 3 with NVIDIA Nemotron 3.5 Transcribe stepping in when the first is slow or fails. Auto-detect or 17 languages. |
+| **A backup transcriber** | Defaults to Cohere Transcribe 2 with Mistral Voxtral Mini Transcribe 3 stepping in when the first is slow, fails, or Zero Data Retention is on. Auto-detect or 17 languages. |
 | **Names spelled right** | Reads the names and identifiers in the window you're dictating into, on your PC, and uses them. It never inserts a term you didn't say. |
 | **Clean pasting** | Your clipboard comes back afterwards and dictations stay out of Clipboard History. A typing mode skips the clipboard altogether. |
 | **Edit by voice** | Select text, hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Alt</kbd>, and say what to change: shorter, friendlier, in Spanish, as a list. With nothing selected, it writes at the cursor. |
@@ -108,7 +108,7 @@ Vellum refuses a combination another action already uses, or one that would get 
 
 - **Pure-black hardware notch & floating pill:** choose **Dock**, **Compact**, or **Minimal** in **Settings › Appearance**, dock it flush at the top as a pure `#000000` hardware notch with sweeping concave shoulders (resting `• • • •` dots expanding to `Hold Ctrl Win to speak`), or float it above the taskbar.
 - **Customizable visuals & dark obsidian notch:** pick **Aurora** (living **Parchment Wisp** companion paired with a tapered luminous velvet silk ribbon wave), **Bars** (machined silver equalizer reeds), or **Halftone** (stepped dot sheet), and switch expanded notch cards between **Atmospheric** (dark smoked obsidian with a whisper-subtle accent horizon) and **Obsidian** (strictly matte dark). While web-searching or researching, the companion swaps into Vellum's sculpted **Celestial Meridian Globe**.
-- **Instant word-by-word live preview:** see words stream live as you speak via local Windows 11 speech (zero cost) or an optional Deepgram Nova-3 BYOK streaming key, then watch Vellum's authoritative OpenRouter pass refine and highlight rewritten words before insertion.
+- **Instant word-by-word live preview:** see words stream live as you speak via stabilized local Windows 11 speech with fast progressive OpenRouter refinement (or an optional Deepgram Nova-3 BYOK streaming key), then watch Vellum's authoritative OpenRouter pass refine and highlight rewritten words before insertion.
 - **Visible side-edge sliver & auto-close:** dock **Answers** to the **Left edge** or **Right edge** to show a slim native Win32 resting edge sliver (~32 KB RAM, 0% idle CPU, zero extra WebView2) that glides open on hover, stays open when pinned, and auto-closes cleanly when your pointer moves away.
 - **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour** — without ever stealing focus from the window you're typing in.
 
@@ -231,7 +231,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.5.1 -m "Offline real-time live dictation with punctuation, reasoning-model truncation protection, and overlay visualizer optimizations" && git push origin v0.5.1
+git tag -a v0.5.2 -m "Cohere Transcribe 2 defaults, ZDR-aware fallback, and stabilized live dictation preview with fast OpenRouter refinement" && git push origin v0.5.2
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.

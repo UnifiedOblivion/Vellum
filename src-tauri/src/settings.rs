@@ -4,13 +4,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Picked by the speech test (src/stt_bench.rs, 2026-12-04): fewest word errors of six models on
-/// 60 public English clips (8.4% vs 10.3% for Nemotron 3.5 Transcribe, the only gap outside the
-/// noise), median wait 674 ms.
-pub const DEFAULT_STT_MODEL: &str = "mistralai/voxtral-mini-transcribe-3-0";
-/// The previous default: almost as accurate and faster in the tail (p90 782 ms), so it makes a
-/// good hedge when the primary is slow.
-pub const DEFAULT_STT_FALLBACK: &str = "nvidia/nemotron-3.5-transcribe";
+/// Picked by the speech test (src/stt_bench.rs, 2026-12-09): lowest overall word error rate on 60
+/// public English clips (8.12% vs 8.38% for Voxtral Mini Transcribe 3 and 10.03% for Nemotron 3.5
+/// Transcribe), tighter tail latency (median 505 ms, p90 635 ms), clean empty output on silence,
+/// and ~2.2x lower cost ($0.0015/min).
+pub const DEFAULT_STT_MODEL: &str = "cohere/transcribe-2";
+/// The previous default: statistically tied on accuracy (8.38% WER), clean on silence, multi-region
+/// Mistral routing, and Zero Data Retention (ZDR) capable, making it an ideal hedge and ZDR backup.
+pub const DEFAULT_STT_FALLBACK: &str = "mistralai/voxtral-mini-transcribe-3-0";
+/// Fast, low-cost OpenRouter speech model used for progressive live preview refinement while the
+/// user is still speaking (when no Deepgram streaming key is configured and ZDR is off): 8.20% WER,
+/// 410 ms median / 553 ms p90 wait, $0.0005/min.
+pub const LIVE_PREVIEW_STT_MODEL: &str = "cohere/transcribe-2-nano";
 /// Picked by the model test (src/model_bench.rs, 2026-12-04): judged best by all three blind
 /// reviewers on 55 real dictations against DeepSeek V4.1 Flash, the previous default, at the same
 /// median wait (683 ms vs 696 ms), with thinking at its lowest setting.
@@ -22,7 +27,7 @@ pub const DEFAULT_ASK_MODEL: &str = "deepseek/deepseek-v4.1-flash";
 /// Bump this revision whenever any `DEFAULT_*` model constant (`DEFAULT_STT_MODEL`,
 /// `DEFAULT_STT_FALLBACK`, `DEFAULT_CLEANUP_MODEL`, `DEFAULT_ASK_MODEL`, `DEFAULT_TTS_MODEL`,
 /// `DEFAULT_OR_SPEECH_MODEL`) changes so existing users are offered the new defaults once.
-pub const DEFAULT_MODELS_REVISION: u32 = 1;
+pub const DEFAULT_MODELS_REVISION: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

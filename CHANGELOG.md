@@ -2,6 +2,21 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.5.2
+
+Cohere Transcribe 2 speech-to-text defaults with Mistral Voxtral Mini Transcribe 3 as the backup and ZDR fallback, plus stabilized real-time live dictation preview with fast progressive OpenRouter refinement (no Deepgram key required).
+
+### What's new
+
+- **New default speech models (`settings.rs`, `openrouter.rs`):** Switched default speech recognition to **Cohere Transcribe 2** (`cohere/transcribe-2`) with **Mistral Voxtral Mini Transcribe 3** (`mistralai/voxtral-mini-transcribe-3-0`) as the backup (measured on 60 public English clips: 8.12% WER vs 8.38% Voxtral / 10.03% Nemotron, 505 ms median / 635 ms p90 wait, clean silence handling, and ~2.2× lower cost). Bumped `DEFAULT_MODELS_REVISION` to `2` so existing users are offered the new defaults once.
+- **Fast progressive live preview refinement (`pipeline.rs`, `live_stt.rs`):** When no Deepgram streaming key is configured (and Zero Data Retention is off), Vellum now refines the active un-chunked audio span every ~2–4 seconds via `cohere/transcribe-2-nano` (~410 ms median, $0.0005/min), upgrading misheard local words in-place while you keep talking without splitting final 12 s+ authoritative chunks.
+
+### What was fixed
+
+- **Eliminated wrong initial word flashes in live preview (`live_stt.rs`):** Added a hypothesis stabilizer (LocalAgreement-2, acoustic confidence promotion, trailing `0.00`-confidence suppression, 1-frame anti-shrink guard, and 320 ms pause flush) for both SAPI 5 and WinRT, and raised SAPI 5 `ComplexResponseSpeed` from 300 ms to 450 ms so brief mid-clause breaths stop freezing half-decoded words.
+- **Clean word-level chunk boundaries & WinRT timestamps (`live_stt.rs`):** Added per-word sample timestamps, straddling-phrase word slicing, and seam overlap deduplication so OpenRouter refinements and authoritative chunks join seamlessly with live trailing words without duplicating or dropping boundary phrases.
+- **Zero Data Retention fallback awareness (`openrouter.rs`):** When Zero Data Retention is enabled, `transcribe_hedged` detects a ZDR 404 policy miss once and routes directly to the ZDR-capable backup (`mistralai/voxtral-mini-transcribe-3-0`) for 10 minutes instead of paying an extra 404 round-trip on every dictation.
+
 ## v0.5.1
 
 Reliable offline word-by-word live dictation on every Windows 11 PC, proper live punctuation and chunk refinement, truncation protection for mandatory-reasoning cleanup models, and smoother overlay visualizer performance.

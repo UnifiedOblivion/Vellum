@@ -39,7 +39,7 @@ A fast, light, open-source dictation app for Windows: a native Rust core instead
 
 - Windows 11 only for v1.
 - Modes: Dictate (hold Ctrl+Win), hands-free (double-tap or Ctrl+Win+Space), Command/Edit (Ctrl+Win+Alt: edit the selection or write at the cursor), Ask (Ctrl+Win+Shift: screen-aware answer card), Paste last (Alt+Shift+Z).
-- Speech-to-text: NVIDIA Nemotron 3.5 Transcribe via OpenRouter (default), Qwen3-ASR 1.7B hedged fallback.
+- Speech-to-text: Cohere Transcribe 2 via OpenRouter (default), Mistral Voxtral Mini Transcribe 3 hedged and ZDR fallback.
 - Cleanup: Raw / Light (local rules) / Standard / Polished, with separate controls for fillers, redundancy, self-corrections, spoken formatting, smart formatting, tone, custom instructions; per-app style overrides.
 - Dictionary (vocabulary + misheard forms) and snippets.
 - Local-only history (SQLite) with timing breakdown and retry; local stats.

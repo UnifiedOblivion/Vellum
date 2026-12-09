@@ -9,11 +9,11 @@
 //!    `Audio` PCM stream (`$0`, offline, zero privacy prompt, respects Vellum's chosen mic and
 //!    400 ms pre-roll, word-by-word `SPEI_HYPOTHESIS` + `SPEI_RECOGNITION`).
 //!
-//! As long dictations complete natural-pause OpenRouter chunks in the background, `pipeline.rs`
-//! feeds each authoritative punctuated chunk back into `LiveSession::apply_authoritative_chunk`,
-//! upgrading earlier local words in-place while new words continue streaming live word-by-word.
-//! On release, Vellum still transcribes and cleans the complete recording through OpenRouter so
-//! final inserted text never loses accuracy.
+//! As dictations run, `pipeline.rs` feeds fast progressive OpenRouter preview refinements (via
+//! `cohere/transcribe-2-nano` when no Deepgram key is set and ZDR is off) and completed 12 s+
+//! authoritative chunks into `LiveHandle`, upgrading earlier local words in-place while stabilized
+//! local words continue streaming live word-by-word. On release, Vellum still transcribes and
+//! cleans the complete recording through OpenRouter so final inserted text never loses accuracy.
 
 use crate::audio::Audio;
 use base64::Engine;
@@ -23,7 +23,7 @@ use rustls::{ClientConfig, RootCertStore};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -55,6 +55,23 @@ impl LiveHandle {
         let next = {
             let mut buf = self.buffer.lock();
             buf.set_authoritative_chunk(slot, up_to_sample, text);
+            buf.render_if_changed()
+        };
+        if let Some(rendered) = next {
+            (self.on_text)(rendered);
+        }
+    }
+
+    /// Upgrade the live preview for the current un-chunked span (`from_sample..up_to_sample`) with
+    /// a fast OpenRouter refinement (e.g. `cohere/transcribe-2-nano`) while the user keeps talking.
+    /// Automatically superseded once an authoritative chunk covers `up_to_sample`.
+    pub fn apply_preview_refinement(&self, from_sample: usize, up_to_sample: usize, text: String, at_pause: bool) {
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let next = {
+            let mut buf = self.buffer.lock();
+            buf.set_preview_refinement(from_sample, up_to_sample, text, at_pause);
             buf.render_if_changed()
         };
         if let Some(rendered) = next {
@@ -130,8 +147,15 @@ pub fn start(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Live transcript state, sentence punctuation, and chunk alignment
+// Live transcript state, hypothesis stabilization, sentence punctuation, and chunk alignment
 // ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveWord {
+    text: String,
+    start_sample: usize,
+    end_sample: usize,
+}
 
 #[derive(Clone, Debug)]
 struct LocalPhrase {
@@ -139,6 +163,7 @@ struct LocalPhrase {
     start_sample: usize,
     end_sample: usize,
     engine_punctuated: bool,
+    words: Vec<LiveWord>,
 }
 
 #[derive(Clone, Debug)]
@@ -146,12 +171,215 @@ struct LiveInterim {
     text: String,
     start_sample: usize,
     end_sample: usize,
+    words: Vec<LiveWord>,
+}
+
+#[derive(Clone, Debug)]
+struct PreviewChunk {
+    from_sample: usize,
+    up_to_sample: usize,
+    text: String,
+    at_pause: bool,
+}
+
+/// Normalize one word token for agreement and seam-overlap matching.
+fn word_norm(w: &str) -> String {
+    w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}').to_lowercase()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct HypWord {
+    text: String,
+    norm: String,
+    actual_conf: i8,
+    engine_conf: f32,
+    start_sample: usize,
+    end_sample: usize,
+}
+
+impl HypWord {
+    fn from_plain(text: &str, start_sample: usize, end_sample: usize) -> Vec<Self> {
+        text.split_whitespace()
+            .filter_map(|w| {
+                let norm = word_norm(w);
+                (!norm.is_empty()).then(|| Self {
+                    text: w.to_string(),
+                    norm,
+                    actual_conf: 0,
+                    engine_conf: 0.5,
+                    start_sample,
+                    end_sample,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Stabilizes noisy streaming hypotheses (SAPI 5 / WinRT) with LocalAgreement-2 + trailing
+/// zero-confidence suppression + 1-frame monotonicity guard.
+///
+/// SAPI 5 frequently emits wild single-frame guesses at the leading edge of a phrase (`"the"`,
+/// `"blood"`, `"career"`, `"slow"` at `ActualConfidence = -1, SREngineConfidence = 0.00`) that
+/// self-correct 150–300 ms later once the next syllable lands. Holding back unconfirmed tail words
+/// until two consecutive hypotheses agree (or a brief pause/finalization arrives) removes almost
+/// all wrong initial flashes while keeping live streaming ~1 word behind speech.
+#[derive(Default)]
+struct HypothesisStabilizer {
+    prev: Vec<HypWord>,
+    emitted: Vec<HypWord>,
+    diverged_once: bool,
+    pending_flush: Option<(String, Vec<LiveWord>, usize, usize, Instant)>,
+}
+
+impl HypothesisStabilizer {
+    fn reset(&mut self) {
+        self.prev.clear();
+        self.emitted.clear();
+        self.diverged_once = false;
+        self.pending_flush = None;
+    }
+
+    /// Feed a new hypothesis word sequence (and the full raw hypothesis for pause-flush fallback).
+    /// Returns `Some(prefix_len)` when the displayed interim prefix should update to `words[..prefix_len]`.
+    fn observe(&mut self, words: Vec<HypWord>, raw_text: String, start_sample: usize, end_sample: usize) -> Option<usize> {
+        let mut agreed = 0usize;
+        while agreed < words.len() && agreed < self.prev.len() && words[agreed].norm == self.prev[agreed].norm {
+            agreed += 1;
+        }
+        // If SAPI just snapped back to what we already displayed after a 1-frame decoder wobble,
+        // keep that prefix instead of briefly shrinking it.
+        if !self.emitted.is_empty()
+            && words.len() >= self.emitted.len()
+            && words[..self.emitted.len()].iter().zip(&self.emitted).all(|(a, b)| a.norm == b.norm)
+        {
+            agreed = agreed.max(self.emitted.len());
+        }
+        // Also advance across completed non-final words (where SAPI has already moved on to a
+        // subsequent word) that carry solid acoustic confidence, so confirmed words land right away
+        // while the speculative trailing word stays held back until confirmed.
+        while agreed + 1 < words.len() && words[agreed].actual_conf >= 0 && words[agreed].engine_conf >= 0.55 {
+            agreed += 1;
+        }
+        // Strip speculative zero-confidence placeholders at the end of the agreed prefix
+        // (e.g. SAPI 5 holding a 0.00-confidence guess across two frames before revising it).
+        while agreed > 0 && words[agreed - 1].actual_conf < 0 && words[agreed - 1].engine_conf < 0.02 {
+            agreed -= 1;
+        }
+
+        // Remember the full hypothesis (with trailing 0.00-conf garbage trimmed unless it's the whole
+        // utterance) so a brief mid-clause pause flushes cleanly instead of looking stuck.
+        let mut flush_len = words.len();
+        while flush_len > 1 && words[flush_len - 1].actual_conf < 0 && words[flush_len - 1].engine_conf < 0.02 {
+            flush_len -= 1;
+        }
+        if flush_len > agreed && !raw_text.trim().is_empty() {
+            let flush_text = if flush_len == words.len() {
+                raw_text
+            } else {
+                words[..flush_len].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+            };
+            let flush_words = words[..flush_len]
+                .iter()
+                .map(|w| LiveWord { text: w.text.clone(), start_sample: w.start_sample, end_sample: w.end_sample })
+                .collect();
+            let flush_end = words[flush_len - 1].end_sample.max(end_sample);
+            self.pending_flush = Some((flush_text, flush_words, start_sample, flush_end, Instant::now()));
+        } else {
+            self.pending_flush = None;
+        }
+
+        self.prev = words.clone();
+
+        if agreed == 0 {
+            if self.emitted.is_empty() {
+                return None;
+            }
+            // Absorb a single-frame complete backtrack without blanking the displayed words.
+            if !self.diverged_once {
+                self.diverged_once = true;
+                return None;
+            }
+            self.emitted.clear();
+            self.diverged_once = false;
+            return None;
+        }
+
+        let stable = &words[..agreed];
+        // Avoid visibly shrinking by 1–2 words on a transient single-frame decoder wobble.
+        if agreed < self.emitted.len()
+            && stable.iter().zip(&self.emitted).all(|(a, b)| a.norm == b.norm)
+        {
+            if !self.diverged_once {
+                self.diverged_once = true;
+                return None;
+            }
+            self.emitted = stable.to_vec();
+            self.diverged_once = false;
+            return Some(agreed);
+        }
+
+        self.diverged_once = false;
+        if agreed == self.emitted.len()
+            && stable.iter().zip(&self.emitted).all(|(a, b)| a.norm == b.norm)
+        {
+            return None;
+        }
+        self.emitted = stable.to_vec();
+        Some(agreed)
+    }
+
+    /// If a held hypothesis has sat unrevised for `settle` (speaker paused mid-clause before finalization),
+    /// release it once so the live preview stays responsive.
+    fn take_settled(&mut self, settle: Duration) -> Option<(String, Vec<LiveWord>, usize, usize)> {
+        let ready = self.pending_flush.as_ref().is_some_and(|(_, _, _, _, at)| at.elapsed() >= settle);
+        if !ready {
+            return None;
+        }
+        let (text, words, s0, s1, _) = self.pending_flush.take()?;
+        Some((text, words, s0, s1))
+    }
+}
+
+/// Remove 1–4 duplicated boundary words when a local live tail resumes immediately after an
+/// authoritative OpenRouter chunk whose audio cut landed slightly inside a word boundary.
+fn trim_seam_overlap(prev_text: &str, next_text: &str) -> String {
+    let prev_norms: Vec<String> = prev_text.split_whitespace().map(word_norm).filter(|w| !w.is_empty()).collect();
+    let next_raw: Vec<&str> = next_text.split_whitespace().collect();
+    let next_norms: Vec<String> = next_raw.iter().map(|w| word_norm(w)).collect();
+    let max_k = prev_norms.len().min(next_norms.len()).min(4);
+    for k in (1..=max_k).rev() {
+        if next_norms[..k].iter().any(|w| w.is_empty()) {
+            continue;
+        }
+        if prev_norms[prev_norms.len() - k..] == next_norms[..k] {
+            return next_raw[k..].join(" ");
+        }
+    }
+    next_text.trim().to_string()
+}
+
+/// Slice a local phrase/interim to only words occurring after `cut_sample` when per-word timestamps
+/// are available, preventing duplication or loss on phrases that straddle an OpenRouter cut point.
+fn slice_words_after(words: &[LiveWord], cut_sample: usize) -> Option<(String, usize, usize)> {
+    let kept: Vec<&LiveWord> = words
+        .iter()
+        .filter(|w| w.start_sample.saturating_add(w.end_sample) / 2 > cut_sample)
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let text = kept.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    let s0 = kept.first().map(|w| w.start_sample).unwrap_or(cut_sample);
+    let s1 = kept.last().map(|w| w.end_sample).unwrap_or(s0);
+    Some((text, s0, s1))
 }
 
 #[derive(Default)]
 struct LiveBuffer {
     /// Completed OpenRouter chunk transcripts in slot order: `Some((up_to_sample, text))`.
     auth_chunks: Vec<Option<(usize, String)>>,
+    /// Provisional fast OpenRouter refinement for the active un-chunked audio span.
+    preview_override: Option<PreviewChunk>,
     /// Finalized phrases from the live streaming engine (Deepgram / WinRT / SAPI 5).
     local_phrases: Vec<LocalPhrase>,
     /// Currently spoken interim hypothesis (updates word-by-word).
@@ -166,18 +394,47 @@ impl LiveBuffer {
             self.auth_chunks.resize(slot + 1, None);
         }
         self.auth_chunks[slot] = Some((up_to_sample, text));
+        // Drop any provisional preview now covered by this authoritative chunk.
+        if self.preview_override.as_ref().is_some_and(|p| p.up_to_sample <= up_to_sample) {
+            self.preview_override = None;
+        }
+    }
+
+    fn set_preview_refinement(&mut self, from_sample: usize, up_to_sample: usize, text: String, at_pause: bool) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        // Ignore stale out-of-order responses that cover less audio than a newer refinement.
+        if self.preview_override.as_ref().is_some_and(|p| p.from_sample == from_sample && p.up_to_sample > up_to_sample) {
+            return;
+        }
+        self.preview_override = Some(PreviewChunk {
+            from_sample,
+            up_to_sample,
+            text: trimmed.to_string(),
+            at_pause,
+        });
     }
 
     fn set_interim(&mut self, text: String, start_sample: usize, end_sample: usize) {
+        self.set_interim_words(text, start_sample, end_sample, Vec::new());
+    }
+
+    fn set_interim_words(&mut self, text: String, start_sample: usize, end_sample: usize, words: Vec<LiveWord>) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             self.interim = None;
         } else {
-            self.interim = Some(LiveInterim { text: trimmed.to_string(), start_sample, end_sample });
+            self.interim = Some(LiveInterim { text: trimmed.to_string(), start_sample, end_sample, words });
         }
     }
 
     fn push_final(&mut self, text: String, start_sample: usize, end_sample: usize, engine_punctuated: bool) {
+        self.push_final_words(text, start_sample, end_sample, engine_punctuated, Vec::new());
+    }
+
+    fn push_final_words(&mut self, text: String, start_sample: usize, end_sample: usize, engine_punctuated: bool, words: Vec<LiveWord>) {
         self.interim = None;
         let trimmed = text.trim();
         if !trimmed.is_empty() {
@@ -186,17 +443,18 @@ impl LiveBuffer {
                 start_sample,
                 end_sample,
                 engine_punctuated,
+                words,
             });
         }
     }
 
     fn render(&self) -> String {
         // Contiguous completed OpenRouter chunks form the authoritative prefix.
-        let mut auth_end_sample: usize = 0;
+        let mut covered_end_sample: usize = 0;
         let mut phrases: Vec<LocalPhrase> = Vec::new();
         for slot in &self.auth_chunks {
             let Some((end_s, txt)) = slot else { break };
-            auth_end_sample = auth_end_sample.max(*end_s);
+            covered_end_sample = covered_end_sample.max(*end_s);
             let t = txt.trim();
             if !t.is_empty() {
                 phrases.push(LocalPhrase {
@@ -204,34 +462,114 @@ impl LiveBuffer {
                     start_sample: 0,
                     end_sample: *end_s,
                     engine_punctuated: true,
+                    words: Vec::new(),
                 });
             }
         }
 
-        // Append only live-streamed phrases that fall after the authoritative prefix.
+        // Apply the provisional OpenRouter preview override when it extends past `auth_chunks`.
+        let mut has_mid_speech_preview = false;
+        if let Some(ref pv) = self.preview_override {
+            if pv.up_to_sample > covered_end_sample && pv.from_sample <= covered_end_sample + 3200 {
+                let mut text = pv.text.clone();
+                if !pv.at_pause {
+                    // Mid-speech snapshot: trim a trailing period/comma so continuation flows seamlessly.
+                    let stripped = text.trim_end_matches(|c| matches!(c, '.' | ',')).trim().to_string();
+                    if !stripped.is_empty() {
+                        text = stripped;
+                    }
+                    has_mid_speech_preview = true;
+                }
+                if !text.is_empty() {
+                    phrases.push(LocalPhrase {
+                        text,
+                        start_sample: pv.from_sample,
+                        end_sample: pv.up_to_sample,
+                        engine_punctuated: pv.at_pause,
+                        words: Vec::new(),
+                    });
+                }
+                covered_end_sample = covered_end_sample.max(pv.up_to_sample);
+            }
+        }
+
+        let mut seam_prev: Option<String> = if covered_end_sample > 0 {
+            phrases.last().map(|p| p.text.clone())
+        } else {
+            None
+        };
+
+        // Append only live-streamed phrases (or post-cut word tails) after `covered_end_sample`.
         for p in &self.local_phrases {
-            if auth_end_sample > 0 {
-                // Skip phrases covered by the authoritative chunk (or without sample timestamps).
+            let mut text = p.text.clone();
+            let mut s0 = p.start_sample;
+            let mut s1 = p.end_sample;
+            if covered_end_sample > 0 {
                 if p.end_sample == 0 {
                     continue;
                 }
-                let mid = p.start_sample.saturating_add(p.end_sample) / 2;
-                if mid <= auth_end_sample {
+                if p.end_sample <= covered_end_sample {
                     continue;
                 }
+                if p.start_sample < covered_end_sample {
+                    if !p.words.is_empty() {
+                        let Some((tail, ns0, ns1)) = slice_words_after(&p.words, covered_end_sample) else {
+                            continue;
+                        };
+                        text = tail;
+                        s0 = ns0;
+                        s1 = ns1;
+                    } else if p.start_sample.saturating_add(p.end_sample) / 2 <= covered_end_sample {
+                        continue;
+                    }
+                }
+                if let Some(prev) = seam_prev.take() {
+                    text = trim_seam_overlap(&prev, &text);
+                    if text.is_empty() {
+                        seam_prev = Some(prev);
+                        continue;
+                    }
+                }
             }
-            phrases.push(p.clone());
+            phrases.push(LocalPhrase {
+                text,
+                start_sample: s0,
+                end_sample: s1,
+                engine_punctuated: p.engine_punctuated,
+                words: Vec::new(),
+            });
         }
 
-        let interim = self.interim.as_ref().filter(|it| {
-            if auth_end_sample == 0 {
-                return true;
+        let interim: Option<LiveInterim> = self.interim.as_ref().and_then(|it| {
+            let mut text = it.text.clone();
+            let mut s0 = it.start_sample;
+            let mut s1 = it.end_sample;
+            if covered_end_sample > 0 {
+                if !it.words.is_empty() && it.start_sample < covered_end_sample {
+                    let (tail, ns0, ns1) = slice_words_after(&it.words, covered_end_sample)?;
+                    text = tail;
+                    s0 = ns0;
+                    s1 = ns1;
+                } else if !(it.end_sample > covered_end_sample + 1600 || it.start_sample >= covered_end_sample) {
+                    return None;
+                }
+                if let Some(ref prev) = seam_prev {
+                    text = trim_seam_overlap(prev, &text);
+                    if text.is_empty() {
+                        return None;
+                    }
+                }
             }
-            // Keep interim only when it clearly extends past the authoritative chunk boundary.
-            it.end_sample > auth_end_sample + 1600 || it.start_sample >= auth_end_sample
+            Some(LiveInterim { text, start_sample: s0, end_sample: s1, words: Vec::new() })
         });
 
-        render_live_sequence(&phrases, interim)
+        // If our mid-speech preview had no trailing local tail yet, keep it unpunctuated so a period
+        // doesn't prematurely appear while the user is still mid-sentence.
+        if has_mid_speech_preview && seam_prev.is_some() && interim.is_none() {
+            return render_live_sequence_inner(&phrases, None, false);
+        }
+
+        render_live_sequence_inner(&phrases, interim.as_ref(), true)
     }
 
     fn render_if_changed(&mut self) -> Option<String> {
@@ -400,7 +738,7 @@ fn end_punct(s: &str) -> char {
 
 /// Render finalized phrases plus an optional active interim hypothesis into properly capitalized
 /// and punctuated live dictation text.
-fn render_live_sequence(phrases: &[LocalPhrase], interim: Option<&LiveInterim>) -> String {
+fn render_live_sequence_inner(phrases: &[LocalPhrase], interim: Option<&LiveInterim>, infer_final_punct: bool) -> String {
     let mut out = String::new();
     let mut prev_end_sample: usize = 0;
     let mut prev_punctuated = false;
@@ -414,7 +752,13 @@ fn render_live_sequence(phrases: &[LocalPhrase], interim: Option<&LiveInterim>) 
         let is_last_overall = idx + 1 == phrases.len() && interim.is_none();
         if out.is_empty() {
             let mut first = capitalize_start(cur);
-            if is_last_overall && !phrase.engine_punctuated && !first.ends_with(['.', '?', '!', ':', ';', ',']) && !ends_with_non_terminal(&first) && first.split_whitespace().count() >= 3 {
+            if infer_final_punct
+                && is_last_overall
+                && !phrase.engine_punctuated
+                && !first.ends_with(['.', '?', '!', ':', ';', ','])
+                && !ends_with_non_terminal(&first)
+                && first.split_whitespace().count() >= 3
+            {
                 first.push(end_punct(&first));
             }
             out = first;
@@ -431,7 +775,13 @@ fn render_live_sequence(phrases: &[LocalPhrase], interim: Option<&LiveInterim>) 
         };
 
         append_next_piece(&mut out, cur, gap_ms, prev_punctuated, prev_word_count, false);
-        if is_last_overall && !phrase.engine_punctuated && !out.ends_with(['.', '?', '!', ':', ';', ',']) && !ends_with_non_terminal(&out) && cur.split_whitespace().count() >= 3 {
+        if infer_final_punct
+            && is_last_overall
+            && !phrase.engine_punctuated
+            && !out.ends_with(['.', '?', '!', ':', ';', ','])
+            && !ends_with_non_terminal(&out)
+            && cur.split_whitespace().count() >= 3
+        {
             let tail_sentence = last_sentence_slice(&out).to_string();
             out.push(end_punct(&tail_sentence));
         }
@@ -559,14 +909,16 @@ pub fn join_live_phrases(committed: &[String], interim: &str) -> String {
             start_sample: 0,
             end_sample: 0,
             engine_punctuated: s.trim().ends_with(['.', '?', '!']),
+            words: Vec::new(),
         })
         .collect();
     let it = (!interim.trim().is_empty()).then(|| LiveInterim {
         text: interim.trim().to_string(),
         start_sample: 0,
         end_sample: 0,
+        words: Vec::new(),
     });
-    render_live_sequence(&phrases, it.as_ref())
+    render_live_sequence_inner(&phrases, it.as_ref(), true)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -611,7 +963,7 @@ fn spawn_windows_speech(
         // Only try WinRT SpeechRecognizer when Online Speech privacy is accepted and the user is
         // recording from the default mic (WinRT cannot bind to a custom input device or pre-roll).
         if uses_default_mic && windows_online_speech_accepted() {
-            match run_winrt_speech(&language, &stop, &buffer, &on_text) {
+            match run_winrt_speech(&audio, &language, &stop, &buffer, &on_text) {
                 Ok(()) => return,
                 Err(e) => {
                     if stop.load(Ordering::Acquire) {
@@ -1145,9 +1497,10 @@ fn run_sapi_speech(
 
     unsafe {
         let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)?;
-        // Snappy phrase finalization without cutting off normal mid-sentence breaths.
-        let _ = recognizer.SetPropertyNum(w!("ResponseSpeed"), 100);
-        let _ = recognizer.SetPropertyNum(w!("ComplexResponseSpeed"), 300);
+        // Keep short phrases responsive while giving multi-word clauses enough breathing room
+        // (450 ms vs 300 ms) so brief mid-sentence pauses don't freeze half-decoded words.
+        let _ = recognizer.SetPropertyNum(w!("ResponseSpeed"), 120);
+        let _ = recognizer.SetPropertyNum(w!("ComplexResponseSpeed"), 450);
 
         let stream_audio: ISpAudio = AudioSpStream::create(source, stop.clone());
         let stream_unk: IUnknown = stream_audio.cast()?;
@@ -1163,6 +1516,7 @@ fn run_sapi_speech(
         grammar.SetDictationState(SPRS_ACTIVE)?;
         recognizer.SetRecoState(SPRST_ACTIVE)?;
 
+        let mut stabilizer = HypothesisStabilizer::default();
         let mut ended = false;
         while !stop.load(Ordering::Acquire) && !ended {
             let _ = context.WaitForNotifyEvent(25);
@@ -1182,18 +1536,46 @@ fn run_sapi_speech(
                     {
                         let res = ISpRecoResult::from_raw(ev.lParam.0 as *mut c_void);
                         if !stop.load(Ordering::Acquire) {
-                            let mut text_ptr = PWSTR::null();
-                            let text = if res.GetText(0xFFFF_FFFF, 0xFFFF_FFFF, true, &mut text_ptr, None).is_ok() && !text_ptr.is_null() {
-                                let s = text_ptr.to_string().unwrap_or_default();
-                                CoTaskMemFree(Some(text_ptr.0 as *const c_void));
-                                s
-                            } else {
-                                String::new()
+                            let get_slice_text = |start: u32, count: u32| -> String {
+                                let mut text_ptr = PWSTR::null();
+                                if res.GetText(start, count, true, &mut text_ptr, None).is_ok() && !text_ptr.is_null() {
+                                    let s = text_ptr.to_string().unwrap_or_default();
+                                    CoTaskMemFree(Some(text_ptr.0 as *const c_void));
+                                    s
+                                } else {
+                                    String::new()
+                                }
                             };
+                            let text = get_slice_text(0xFFFF_FFFF, 0xFFFF_FFFF);
+                            let mut hyp_words: Vec<HypWord> = Vec::new();
                             let (start_sample, end_sample) = match res.GetPhrase() {
                                 Ok(p) if !p.is_null() => {
                                     let pos = (*p).Base.ullAudioStreamPosition;
                                     let len = (*p).Base.ulAudioSizeBytes as u64;
+                                    let count = (*p).Base.Rule.ulCountOfElements as usize;
+                                    if !(*p).Base.pElements.is_null() && count > 0 {
+                                        let elems = std::slice::from_raw_parts((*p).Base.pElements, count);
+                                        hyp_words.reserve(count);
+                                        for el in elems {
+                                            let w = if !el.pszDisplayText.is_null() {
+                                                el.pszDisplayText.to_string().unwrap_or_default()
+                                            } else {
+                                                String::new()
+                                            };
+                                            let w_pos = pos.saturating_add(el.ulAudioStreamOffset as u64);
+                                            let w_end = w_pos.saturating_add(el.ulAudioSizeBytes as u64);
+                                            let ws0 = ((w_pos / 2) as usize).saturating_sub(LEADING_SILENCE_SAMPLES);
+                                            let ws1 = ((w_end / 2) as usize).saturating_sub(LEADING_SILENCE_SAMPLES);
+                                            hyp_words.push(HypWord {
+                                                norm: word_norm(&w),
+                                                text: w,
+                                                actual_conf: el.ActualConfidence,
+                                                engine_conf: el.SREngineConfidence,
+                                                start_sample: ws0,
+                                                end_sample: ws1,
+                                            });
+                                        }
+                                    }
                                     CoTaskMemFree(Some(p as *const c_void));
                                     let s0 = ((pos / 2) as usize).saturating_sub(LEADING_SILENCE_SAMPLES);
                                     let s1 = ((pos.saturating_add(len) / 2) as usize).saturating_sub(LEADING_SILENCE_SAMPLES);
@@ -1202,17 +1584,54 @@ fn run_sapi_speech(
                                 _ => (0, 0),
                             };
                             if !text.trim().is_empty() {
-                                let next = {
-                                    let mut buf = buffer.lock();
-                                    if eid == SPEI_RECOGNITION.0 {
-                                        buf.push_final(text, start_sample, end_sample, false);
-                                    } else {
-                                        buf.set_interim(text, start_sample, end_sample);
+                                if eid == SPEI_RECOGNITION.0 {
+                                    stabilizer.reset();
+                                    let live_words: Vec<LiveWord> = hyp_words
+                                        .into_iter()
+                                        .filter(|w| !w.text.trim().is_empty())
+                                        .map(|w| LiveWord { text: w.text, start_sample: w.start_sample, end_sample: w.end_sample })
+                                        .collect();
+                                    let next = {
+                                        let mut buf = buffer.lock();
+                                        buf.push_final_words(text, start_sample, end_sample, false, live_words);
+                                        buf.render_if_changed()
+                                    };
+                                    if let Some(rendered) = next {
+                                        on_text(rendered);
                                     }
-                                    buf.render_if_changed()
-                                };
-                                if let Some(rendered) = next {
-                                    on_text(rendered);
+                                } else {
+                                    let has_elems = !hyp_words.is_empty();
+                                    let words = if has_elems {
+                                        hyp_words
+                                    } else {
+                                        HypWord::from_plain(&text, start_sample, end_sample)
+                                    };
+                                    if let Some(agreed) = stabilizer.observe(words.clone(), text, start_sample, end_sample) {
+                                        let prefix_text = if has_elems {
+                                            let t = get_slice_text(0, agreed as u32);
+                                            if !t.trim().is_empty() {
+                                                t
+                                            } else {
+                                                words[..agreed].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+                                            }
+                                        } else {
+                                            words[..agreed].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+                                        };
+                                        let prefix_words: Vec<LiveWord> = words[..agreed]
+                                            .iter()
+                                            .filter(|w| !w.text.trim().is_empty())
+                                            .map(|w| LiveWord { text: w.text.clone(), start_sample: w.start_sample, end_sample: w.end_sample })
+                                            .collect();
+                                        let prefix_end = words[agreed - 1].end_sample.max(start_sample);
+                                        let next = {
+                                            let mut buf = buffer.lock();
+                                            buf.set_interim_words(prefix_text, start_sample, prefix_end, prefix_words);
+                                            buf.render_if_changed()
+                                        };
+                                        if let Some(rendered) = next {
+                                            on_text(rendered);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1228,6 +1647,20 @@ fn run_sapi_speech(
                                 CoTaskMemFree(Some(ev.lParam.0 as *const c_void));
                             }
                         }
+                    }
+                }
+            }
+            // If the user paused mid-clause and SAPI hasn't finalized yet, flush the held hypothesis
+            // after 320 ms so the live tray never feels stalled.
+            if !stop.load(Ordering::Acquire) {
+                if let Some((settled_text, settled_words, s0, s1)) = stabilizer.take_settled(Duration::from_millis(320)) {
+                    let next = {
+                        let mut buf = buffer.lock();
+                        buf.set_interim_words(settled_text, s0, s1, settled_words);
+                        buf.render_if_changed()
+                    };
+                    if let Some(rendered) = next {
+                        on_text(rendered);
                     }
                 }
             }
@@ -1247,6 +1680,7 @@ fn run_sapi_speech(
 // ---------------------------------------------------------------------------------------------
 
 fn run_winrt_speech(
+    audio: &Audio,
     language: &str,
     stop: &Arc<AtomicBool>,
     buffer: &Arc<Mutex<LiveBuffer>>,
@@ -1289,9 +1723,15 @@ fn run_winrt_speech(
         return Ok(());
     }
 
+    let phrase_start = Arc::new(AtomicUsize::new(0));
+    let stabilizer = Arc::new(Mutex::new(HypothesisStabilizer::default()));
+
     let hyp_buf = buffer.clone();
     let hyp_stop = stop.clone();
     let hyp_cb = on_text.clone();
+    let hyp_audio = audio.clone();
+    let hyp_start = phrase_start.clone();
+    let hyp_stab = stabilizer.clone();
     let hyp_token = recognizer.HypothesisGenerated(&TypedEventHandler::<SpeechRecognizer, SpeechRecognitionHypothesisGeneratedEventArgs>::new(
         move |_sender, args| {
             if hyp_stop.load(Ordering::Acquire) {
@@ -1301,13 +1741,21 @@ fn run_winrt_speech(
                 if let Ok(h) = args.Hypothesis() {
                     if let Ok(text) = h.Text() {
                         let interim = text.to_string_lossy();
-                        let next = {
-                            let mut b = hyp_buf.lock();
-                            b.set_interim(interim, 0, 0);
-                            b.render_if_changed()
-                        };
-                        if let Some(rendered) = next {
-                            hyp_cb(rendered);
+                        let now_sample = hyp_audio.len16().max(1);
+                        let _ = hyp_start.compare_exchange(0, now_sample, Ordering::AcqRel, Ordering::Acquire);
+                        let s0 = hyp_start.load(Ordering::Acquire).min(now_sample);
+                        let words = HypWord::from_plain(&interim, s0, now_sample);
+                        let agreed = hyp_stab.lock().observe(words.clone(), interim, s0, now_sample);
+                        if let Some(n) = agreed {
+                            let stable = words[..n].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+                            let next = {
+                                let mut b = hyp_buf.lock();
+                                b.set_interim(stable, s0, now_sample);
+                                b.render_if_changed()
+                            };
+                            if let Some(rendered) = next {
+                                hyp_cb(rendered);
+                            }
                         }
                     }
                 }
@@ -1320,6 +1768,9 @@ fn run_winrt_speech(
     let res_buf = buffer.clone();
     let res_stop = stop.clone();
     let res_cb = on_text.clone();
+    let res_audio = audio.clone();
+    let res_start = phrase_start.clone();
+    let res_stab = stabilizer.clone();
     let res_token = session.ResultGenerated(&TypedEventHandler::<
         SpeechContinuousRecognitionSession,
         SpeechContinuousRecognitionResultGeneratedEventArgs,
@@ -1331,10 +1782,14 @@ fn run_winrt_speech(
             if let Ok(res) = args.Result() {
                 if let Ok(text) = res.Text() {
                     let phrase = text.to_string_lossy();
+                    let now_sample = res_audio.len16().max(1);
+                    let s0 = res_start.swap(0, Ordering::AcqRel);
+                    let s0 = if s0 == 0 { now_sample.saturating_sub(16_000) } else { s0.min(now_sample) };
+                    res_stab.lock().reset();
                     if !phrase.trim().is_empty() {
                         let next = {
                             let mut b = res_buf.lock();
-                            b.push_final(phrase, 0, 0, false);
+                            b.push_final(phrase, s0, now_sample, false);
                             b.render_if_changed()
                         };
                         if let Some(rendered) = next {
@@ -1351,6 +1806,16 @@ fn run_winrt_speech(
 
     while !stop.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(30));
+        if let Some((settled_text, settled_words, s0, s1)) = stabilizer.lock().take_settled(Duration::from_millis(320)) {
+            let next = {
+                let mut b = buffer.lock();
+                b.set_interim_words(settled_text, s0, s1, settled_words);
+                b.render_if_changed()
+            };
+            if let Some(rendered) = next {
+                on_text(rendered);
+            }
+        }
     }
 
     let _ = session.CancelAsync().and_then(|op| op.get());
@@ -1826,8 +2291,130 @@ mod tests {
 
         let got = events.lock();
         assert!(got.len() >= 8, "expected continuous word-by-word updates while streaming, got {}", got.len());
-        // Verify words arrived steadily in the first 2 seconds (no batching until pause/release).
+        // Verify words arrived steadily in the first 2 seconds (no batching until pause/release),
+        // while speculative first-syllable garbage ("The", "It", "It'll", "Cle", "answered") was suppressed.
         let arrived_within_2s = got.iter().filter(|(_, fed, _)| *fed <= 32_000).count();
-        assert!(arrived_within_2s >= 4, "expected live updates within first 2 s, got only {arrived_within_2s}: {:?}", &*got);
+        assert!(arrived_within_2s >= 3, "expected live updates within first 2 s, got only {arrived_within_2s}: {:?}", &*got);
+        assert!(
+            !got.iter().any(|(_, _, t)| matches!(t.as_str(), "The" | "It" | "It'll") || t.contains("Cle") || t.contains("answered")),
+            "speculative mishearing leaked into live preview: {:?}",
+            &*got
+        );
+    }
+
+    #[test]
+    fn hypothesis_stabilizer_suppresses_speculative_leading_flashes() {
+        let mk = |items: &[(&str, i8, f32)]| -> Vec<HypWord> {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, &(w, ac, ec))| HypWord {
+                    text: w.to_string(),
+                    norm: word_norm(w),
+                    actual_conf: ac,
+                    engine_conf: ec,
+                    start_sample: i * 4000,
+                    end_sample: (i + 1) * 4000,
+                })
+                .collect()
+        };
+
+        // Replay real SAPI 5 hypothesis progression from windows.wav phrase 5 ("Want me to send it?"):
+        // "will" -> "blood" -> "want me to" -> "want me to say" -> "want me to send it"
+        let mut stab = HypothesisStabilizer::default();
+        assert_eq!(stab.observe(mk(&[("will", -1, 0.00)]), "will".into(), 0, 4000), None);
+        assert_eq!(stab.observe(mk(&[("blood", 0, 0.74)]), "blood".into(), 0, 4000), None);
+        // "want" (0.59) and "me" (0.93) are non-final and confident while trailing "to" (0.00) is held.
+        assert_eq!(
+            stab.observe(mk(&[("want", 0, 0.59), ("me", 1, 0.93), ("to", -1, 0.00)]), "want me to".into(), 0, 12000),
+            Some(2)
+        );
+        // "to" is now non-final & 1.00, while speculative trailing "say" is held back.
+        assert_eq!(
+            stab.observe(mk(&[("want", 0, 0.59), ("me", 1, 0.93), ("to", 1, 1.00), ("say", 0, 0.76)]), "want me to say".into(), 0, 16000),
+            Some(3)
+        );
+        // "say" corrected to "send it": "send" (0.80) is now non-final & confident while "it" waits;
+        // "say" never flashed on screen.
+        assert_eq!(
+            stab.observe(mk(&[("want", 0, 0.59), ("me", 1, 0.93), ("to", 1, 1.00), ("send", 1, 0.80), ("it", 1, 0.89)]), "want me to send it".into(), 0, 20000),
+            Some(4)
+        );
+
+        // Trailing 0.00-confidence guesses held across two frames are trimmed ("days" in "rising to fourteen days").
+        stab.reset();
+        assert_eq!(
+            stab.observe(mk(&[("rising", 0, 0.66), ("to", 1, 0.91), ("fourteen", 1, 0.81), ("days", -1, 0.00)]), "rising to fourteen days".into(), 0, 16000),
+            Some(3) // emits "rising to fourteen" right away while holding 0.00-conf "days"
+        );
+        assert_eq!(
+            stab.observe(mk(&[("rising", 0, 0.66), ("to", 1, 0.91), ("fourteen", 1, 0.81), ("days", -1, 0.00), ("after", 0, 0.58)]), "rising to fourteen days after".into(), 0, 20000),
+            None // "days" still 0.00-conf -> stays at "rising to fourteen", never flashes "days"!
+        );
+
+        // Single-frame decoder wobble ("clear in" -> "clear and answered" -> "clear in amsterdam")
+        // never shrinks the displayed text backward.
+        stab.reset();
+        assert_eq!(
+            stab.observe(mk(&[("clear", 1, 0.93), ("in", 0, 0.59), ("an", 0, 0.70)]), "clear in an".into(), 0, 12000),
+            Some(2)
+        );
+        assert_eq!(
+            stab.observe(mk(&[("clear", 1, 0.93), ("and", -1, 0.00), ("answered", -1, 0.16)]), "clear and answered".into(), 0, 12000),
+            None
+        );
+        assert_eq!(
+            stab.observe(mk(&[("clear", 1, 0.93), ("in", -1, 0.24), ("amsterdam", 1, 0.84)]), "clear in amsterdam".into(), 0, 12000),
+            None
+        );
+    }
+
+    #[test]
+    fn preview_refinement_slices_straddling_phrase_and_deduplicates_seam() {
+        let mut buf = LiveBuffer::default();
+        // SAPI 5 finalized a phrase that straddles the 48_000 sample preview cut.
+        buf.push_final_words(
+            "your 3:00 with my a move to four and I drafted a reply".into(),
+            0,
+            72_000,
+            false,
+            vec![
+                LiveWord { text: "your".into(), start_sample: 0, end_sample: 6_000 },
+                LiveWord { text: "3:00".into(), start_sample: 6_000, end_sample: 14_000 },
+                LiveWord { text: "with".into(), start_sample: 14_000, end_sample: 20_000 },
+                LiveWord { text: "my".into(), start_sample: 20_000, end_sample: 26_000 },
+                LiveWord { text: "a".into(), start_sample: 26_000, end_sample: 30_000 },
+                LiveWord { text: "move".into(), start_sample: 30_000, end_sample: 38_000 },
+                LiveWord { text: "to".into(), start_sample: 38_000, end_sample: 42_000 },
+                LiveWord { text: "four".into(), start_sample: 42_000, end_sample: 52_000 },
+                LiveWord { text: "and".into(), start_sample: 52_000, end_sample: 56_000 },
+                LiveWord { text: "I".into(), start_sample: 56_000, end_sample: 60_000 },
+                LiveWord { text: "drafted".into(), start_sample: 60_000, end_sample: 66_000 },
+                LiveWord { text: "a".into(), start_sample: 66_000, end_sample: 68_000 },
+                LiveWord { text: "reply".into(), start_sample: 68_000, end_sample: 72_000 },
+            ],
+        );
+
+        // Fast OpenRouter preview refines 0..48_000 mid-speech (note "four" straddles 48_000).
+        buf.set_preview_refinement(0, 48_000, "Your 3:00 with Maya moved to four.".into(), false);
+        assert_eq!(
+            buf.render(),
+            "Your 3:00 with Maya moved to four, and I drafted a reply."
+        );
+
+        // Once the real 12 s authoritative chunk arrives for 0..76_000, it supersedes the preview.
+        buf.set_authoritative_chunk(0, 76_000, "Your 3:00 with Maya moved to four, and I drafted a reply.".into());
+        buf.set_interim("want me to send".into(), 80_000, 96_000);
+        assert_eq!(
+            buf.render(),
+            "Your 3:00 with Maya moved to four, and I drafted a reply. Want me to send"
+        );
+    }
+
+    #[test]
+    fn seam_overlap_trims_duplicated_boundary_words() {
+        assert_eq!(trim_seam_overlap("in Amsterdam right", "Amsterdam right now"), "now");
+        assert_eq!(trim_seam_overlap("moved to four.", "four and I drafted"), "and I drafted");
+        assert_eq!(trim_seam_overlap("completely different", "fresh words here"), "fresh words here");
     }
 }

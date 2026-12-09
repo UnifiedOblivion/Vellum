@@ -122,7 +122,7 @@ const settings = {
   codingAgent: "claude",
   codingOpenIn: "terminal",
   calendar: { provider: "", calendarId: "", calendarName: "", eventMinutes: 60, alertMinutes: 10, googleClientId: "", microsoftClientId: "" },
-  defaultModelsSeen: 1,
+  defaultModelsSeen: 2,
 };
 
 const LISTS = new Set(["list_devices", "list_stt_models", "history_list", "memory_list", "reminders_list", "notes_list", "connectors_status", "mail_statuses", "coding_projects", "builtin_terms", "eleven_voices", "speech_models", "calendar_upcoming"]);
@@ -322,6 +322,9 @@ function demoPhase4(cmd: string, args: Record<string, unknown>): unknown {
       return ["Microphone (Shure MV7)", "Headset (Jabra Evolve2 65)", "Microphone Array (Realtek)"];
     case "list_stt_models":
       return [
+        { id: "cohere/transcribe-2", name: "Cohere: Transcribe 2", openWeights: true, pricePerMinute: 0.0015 },
+        { id: "cohere/transcribe-2-nano", name: "Cohere: Transcribe 2 Nano", openWeights: true, pricePerMinute: 0.0005 },
+        { id: "mistralai/voxtral-mini-transcribe-3-0", name: "Mistral: Voxtral Mini Transcribe 3", openWeights: false, pricePerMinute: 0.0035 },
         { id: "nvidia/nemotron-3.5-transcribe", name: "NVIDIA: Nemotron 3.5 Transcribe", openWeights: true, pricePerMinute: 0.001 },
         { id: "openai/gpt-4o-mini-transcribe", name: "OpenAI: GPT-4o mini Transcribe", openWeights: false, pricePerMinute: 0.003 },
         { id: "openai/whisper-1", name: "OpenAI: Whisper", openWeights: true, pricePerMinute: 0.006 },
@@ -974,14 +977,14 @@ function answer(cmd: string, args: Args): unknown {
     if (cmd === "models_prompt_reply") {
       if (args.accept) {
         Object.assign(settings, {
-          sttModel: "mistralai/voxtral-mini-transcribe-3-0",
-          sttFallbackModel: "nvidia/nemotron-3.5-transcribe",
+          sttModel: "cohere/transcribe-2",
+          sttFallbackModel: "mistralai/voxtral-mini-transcribe-3-0",
           cleanupModel: "z-ai/glm-5.3-flash",
           askModel: "deepseek/deepseek-v4.1-flash",
           assistantOrModel: "speechify/simba-3.5",
         });
       }
-      settings.defaultModelsSeen = 1;
+      settings.defaultModelsSeen = 2;
       void emit("vellum://prompt", null);
       return structuredClone(settings);
     }

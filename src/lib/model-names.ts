@@ -5,6 +5,8 @@ import { CLEANUP_MODELS } from "./cleanup-models";
  *  before any network model catalog loads (or offline). Matches Settings › Models and Assistant › Voice. */
 const KNOWN_MODELS: Record<string, string> = {
   ...Object.fromEntries(CLEANUP_MODELS.map((m) => [m.id, m.name])),
+  "cohere/transcribe-2": "Transcribe 2",
+  "cohere/transcribe-2-nano": "Transcribe 2 Nano",
   "mistralai/voxtral-mini-transcribe-3-0": "Voxtral Mini Transcribe 3",
   "nvidia/nemotron-3.5-transcribe": "Nemotron 3.5 Transcribe",
   "openai/gpt-4o-mini-transcribe": "GPT-4o mini Transcribe",

@@ -531,7 +531,7 @@
             <div class="row">
               <div>
                 <div class="row-label">Speech recognition</div>
-                <div class="row-help">Default: Mistral Voxtral Mini Transcribe 3, the most accurate of six models in Vellum's own test, with NVIDIA Nemotron 3.5 Transcribe as the backup.</div>
+                <div class="row-help">Default: Cohere Transcribe 2, the most accurate and fastest in Vellum's own test at half the cost, with Mistral Voxtral Mini Transcribe 3 as the backup (and zero-data-retention fallback).</div>
               </div>
               <div class="row-control">
                 {#if modelsLoading}<Loader label="Loading models" />{/if}
@@ -922,7 +922,7 @@
               <div>
                 <div class="row-label">Live dictation preview</div>
                 <div class="row-help">
-                  Streams words live as you speak ({dgMasked ? "Deepgram Nova-3" : "built-in Windows Speech, $0"}), then refines with OpenRouter STT &amp; live cleanup on release.
+                  Streams words live as you speak ({dgMasked ? "Deepgram Nova-3" : "built-in Windows Speech + fast OpenRouter refinement"}), then finishes with full OpenRouter STT &amp; live cleanup on release.
                 </div>
               </div>
               <div class="row-control">

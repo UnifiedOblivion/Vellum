@@ -22,11 +22,13 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const MODELS: &[&str] = &[
+    "cohere/transcribe-2",
+    "cohere/transcribe-2-nano",
+    "mistralai/voxtral-mini-transcribe-3-0",
     "nvidia/nemotron-3.5-transcribe",
     "microsoft/mai-transcribe-2.5",
     "x-ai/grok-stt-2.0",
     "elevenlabs/scribe-v2",
-    "mistralai/voxtral-mini-transcribe-3-0",
     "google/gemini-3.5-transcribe",
 ];
 
