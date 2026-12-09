@@ -245,20 +245,22 @@ fn show_window(app: &AppHandle, gen: u64, display: (i32, i32, i32, i32)) {
 }
 
 fn build_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
-    let w = tauri::WebviewWindowBuilder::new(app, "ink", tauri::WebviewUrl::App("ink.html".into()))
-        .title("Vellum ink")
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .additional_browser_args(crate::BROWSER_ARGS)
-        .build()
-        .map_err(|e| log::warn!("ink window: {e}"))
-        .ok()?;
+    let w = crate::with_webview_profile(
+        tauri::WebviewWindowBuilder::new(app, "ink", tauri::WebviewUrl::App("ink.html".into()))
+            .title("Vellum ink")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .additional_browser_args(crate::BROWSER_ARGS),
+    )
+    .build()
+    .map_err(|e| log::warn!("ink window: {e}"))
+    .ok()?;
     crate::make_no_activate(&w);
     let _ = w.set_ignore_cursor_events(true);
     // Leave the ink out of every capture, Vellum's own included, so screenshots show the screen.

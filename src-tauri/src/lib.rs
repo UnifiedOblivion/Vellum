@@ -152,21 +152,34 @@ fn show_window_no_activate(w: &WebviewWindow) {
     }
 }
 
+/// Apply portable WebView2 user-data directory when running in portable mode so every window
+/// shares the same self-contained browser profile inside `<exe_dir>\data\webview`.
+pub(crate) fn with_webview_profile<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    match settings::webview_data_dir() {
+        Some(dir) => builder.data_directory(dir),
+        None => builder,
+    }
+}
+
 fn build_main_window(app: &AppHandle, url: String, focused: bool) {
-    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
-        .title("Vellum")
-        .inner_size(1120.0, 740.0)
-        .min_inner_size(920.0, 620.0)
-        .decorations(false)
-        .shadow(true)
-        .theme(Some(tauri::Theme::Dark))
-        // Opaque ink ground: a transparent Mica webview dimmed every colour by ~25%.
-        .background_color(tauri::window::Color(11, 11, 15, 255))
-        .additional_browser_args(BROWSER_ARGS)
-        .center()
-        .focused(focused)
-        .visible(false)
-        .build();
+    let built = with_webview_profile(
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+            .title("Vellum")
+            .inner_size(1120.0, 740.0)
+            .min_inner_size(920.0, 620.0)
+            .decorations(false)
+            .shadow(true)
+            .theme(Some(tauri::Theme::Dark))
+            // Opaque ink ground: a transparent Mica webview dimmed every colour by ~25%.
+            .background_color(tauri::window::Color(11, 11, 15, 255))
+            .additional_browser_args(BROWSER_ARGS)
+            .center()
+            .focused(focused)
+            .visible(false),
+    )
+    .build();
     match built {
         Ok(w) => set_taskbar_icon(&w),
         Err(e) => {
@@ -224,21 +237,23 @@ fn main_ready(app: AppHandle) {
 }
 
 fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
-    let w = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
-        .title("Vellum overlay")
-        // Tall enough for the assistant's conversation card, or the pill's menu, above the pill.
-        // Transparent and click-through outside what is drawn (pill.rs).
-        .inner_size(520.0, 440.0)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .resizable(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .additional_browser_args(BROWSER_ARGS)
-        .build()?;
+    let w = with_webview_profile(
+        WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
+            .title("Vellum overlay")
+            // Tall enough for the assistant's conversation card, or the pill's menu, above the pill.
+            // Transparent and click-through outside what is drawn (pill.rs).
+            .inner_size(520.0, 440.0)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .additional_browser_args(BROWSER_ARGS),
+    )
+    .build()?;
     make_no_activate(&w);
     let _ = w.set_ignore_cursor_events(true);
     // Shown once, at startup, while nothing else has focus to lose.

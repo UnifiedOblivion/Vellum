@@ -53,6 +53,7 @@ jobs:
           # Subject and body only: a signed tag's PGP block stays out of the notes.
           git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$tag" > "$RUNNER_TEMP/notes.md"
           {
+            echo "version=$conf"
             echo "notes<<VELLUM_NOTES_END"
             cat "$RUNNER_TEMP/notes.md"
             echo "VELLUM_NOTES_END"
@@ -88,3 +89,28 @@ jobs:
           releaseDraft: true
           updaterJsonPreferNsis: true
           args: --config src-tauri/tauri.release.conf.json
+
+      - name: Package and upload portable zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $stage = Join-Path $env:RUNNER_TEMP "vellum-portable"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "src-tauri\target\release\vellum.exe" (Join-Path $stage "Vellum.exe")
+          New-Item -ItemType File -Force -Path (Join-Path $stage "portable") | Out-Null
+          @(
+            "Vellum $ver (Portable for Windows 11 x64)"
+            ""
+            "Extract this folder anywhere and run Vellum.exe - no installer needed."
+            ""
+            "Because the empty 'portable' marker file sits beside Vellum.exe:"
+            "- All settings, history, notes, logs, and WebView2 cache stay inside .\data\ next to Vellum.exe."
+            "- Start with Windows is off by default (you can enable it in Settings if you keep this folder in a fixed path)."
+            "- API keys stay in Windows Credential Manager (never plaintext on disk), or can be supplied via VELLUM_OPENROUTER_KEY."
+            "- To update later, download the newer portable zip from GitHub Releases and replace Vellum.exe while keeping your .\data\ folder."
+          ) | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
+          $zip = Join-Path $env:RUNNER_TEMP "Vellum_${ver}_x64-portable.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          gh release upload "${{ github.ref_name }}" $zip --clobber

@@ -216,7 +216,7 @@ fn publish(app: &AppHandle) {
 /// Returns true when this launch follows an update, so the main window opens even if the
 /// installer restarted Vellum with `--background`.
 pub fn start(app: &AppHandle) -> bool {
-    if !crate::sandbox::system() {
+    if !crate::sandbox::system() || crate::settings::is_portable() {
         return false;
     }
     let current = app.package_info().version.to_string();
@@ -283,6 +283,9 @@ fn show_tray(app: &AppHandle, visible: bool) {
 async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
     if !crate::sandbox::system() {
         return Err("Updates are off in a sandbox build.".into());
+    }
+    if crate::settings::is_portable() {
+        return Err("Portable builds update by replacing Vellum.exe from GitHub Releases (keep your data folder).".into());
     }
     // Mid-install, a check could swap the release out from under the download.
     if INSTALLING.load(Ordering::Acquire) {

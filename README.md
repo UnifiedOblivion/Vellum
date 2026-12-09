@@ -157,8 +157,11 @@ Vellum refuses a combination another action already uses, or one that would get 
 
 ### Install (Windows 11)
 
-1. **Download** the installer from [Releases](https://github.com/UnifiedOblivion/Vellum/releases/latest) and run it. It isn't code-signed yet, so Windows may warn you first: choose **More info › Run anyway**. Later updates are signature-checked by Vellum itself.
-2. **Add your OpenRouter key** in the welcome tour or in **Settings › Account**. It's stored in Windows Credential Manager.
+1. **Download** from [Releases](https://github.com/UnifiedOblivion/Vellum/releases/latest):
+   - **Installer (`Vellum_*_x64-setup.exe`):** standard Windows install with signature-checked in-app updates.
+   - **Portable (`Vellum_*_x64-portable.zip`):** extract anywhere and run `Vellum.exe` with no installer required. Keeps settings, history, notes, logs, and WebView2 data in `data\` next to the executable (leaves `Start with Windows` off by default; update by replacing `Vellum.exe` while keeping `data\`).
+   - Builds aren't code-signed yet, so Windows SmartScreen may warn on first run: choose **More info › Run anyway**.
+2. **Add your OpenRouter key** in the welcome tour or in **Settings › Account**. It's stored in Windows Credential Manager (never plaintext on disk), or can be supplied via `VELLUM_OPENROUTER_KEY`.
 3. **Hold <kbd>Ctrl</kbd>+<kbd>Win</kbd>** in any app, speak, and let go.
 
 Closing the window keeps Vellum in the system tray, and **Start with Windows** starts it there when you sign in.
@@ -175,7 +178,7 @@ Vellum is free and MIT-licensed: no subscription, no markup. You pay the model p
 
 Vellum has no telemetry, no analytics, and no Vellum backend server.
 
-### Local storage (`%APPDATA%\Vellum`)
+### Local storage (`%APPDATA%\Vellum`, or `.\data\` in portable mode)
 
 | Path | Contents |
 | --- | --- |
@@ -234,7 +237,7 @@ Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, the
 git tag -a v0.5.2 -m "Cohere Transcribe 2 defaults, ZDR-aware fallback, and stabilized live dictation preview with fast OpenRouter refinement" && git push origin v0.5.2
 ```
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) and drafts a GitHub Release with the installer, signature, and `latest.json`.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`), packages the standalone portable zip (`Vellum_<version>_x64-portable.zip`), and drafts a GitHub Release with the installer, signature, `latest.json`, and portable zip.
 
 </details>
 

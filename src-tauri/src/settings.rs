@@ -581,7 +581,7 @@ impl Default for Settings {
             restore_clipboard: true,
             trailing_space: true,
             smart_spacing: true,
-            launch_at_login: true,
+            launch_at_login: !is_portable(),
             overlay_position: OverlayPosition::BottomCenter,
             pill_style: PillStyle::Dock,
             answers_position: AnswersPosition::WithPill,
@@ -798,7 +798,52 @@ impl Settings {
     }
 }
 
+/// Resolve portable data folder for a given executable directory: active when a `portable` or
+/// `portable.txt` marker file or an existing `data` folder sits next to the executable.
+fn portable_dir_in(exe_dir: &std::path::Path) -> Option<PathBuf> {
+    if exe_dir.join("portable").exists() || exe_dir.join("portable.txt").exists() || exe_dir.join("data").is_dir() {
+        Some(exe_dir.join("data"))
+    } else {
+        None
+    }
+}
+
+/// When running as a portable copy (a `portable` / `portable.txt` marker or `data` folder beside
+/// `Vellum.exe`), returns `<exe_dir>\data` so all settings, databases, logs, and WebView2 cache
+/// stay self-contained next to the executable. Never activates in sandbox builds.
+pub fn portable_data_dir() -> Option<PathBuf> {
+    static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PORTABLE
+        .get_or_init(|| {
+            if crate::sandbox::ON {
+                return None;
+            }
+            let exe = std::env::current_exe().ok()?;
+            let dir = exe.parent()?;
+            let candidate = portable_dir_in(dir)?;
+            std::fs::create_dir_all(&candidate).ok()?;
+            Some(candidate)
+        })
+        .clone()
+}
+
+/// True when Vellum is running in portable mode (storing data beside the executable).
+pub fn is_portable() -> bool {
+    portable_data_dir().is_some()
+}
+
+/// Dedicated WebView2 user-data directory for portable mode (`<exe_dir>\data\webview`), or `None`
+/// for normal installs (which use WebView2's default `%LOCALAPPDATA%` location).
+pub fn webview_data_dir() -> Option<PathBuf> {
+    let dir = portable_data_dir()?.join("webview");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir)
+}
+
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = portable_data_dir() {
+        return dir;
+    }
     let dir = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join(crate::sandbox::data_folder());
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -1164,5 +1209,26 @@ mod tests {
         assert_eq!(s.cleanup_model, "openai/gpt-4.1-mini");
         assert_eq!(s.default_models_seen, DEFAULT_MODELS_REVISION);
         assert_eq!(check_default_models(&s), DefaultModelsDecision::UpToDate);
+    }
+
+    #[test]
+    fn portable_mode_detects_marker_files_and_data_folder() {
+        let root = std::env::temp_dir().join(format!("vellum-portable-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(portable_dir_in(&root), None);
+
+        std::fs::write(root.join("portable"), b"").unwrap();
+        assert_eq!(portable_dir_in(&root), Some(root.join("data")));
+        std::fs::remove_file(root.join("portable")).unwrap();
+
+        std::fs::write(root.join("portable.txt"), b"").unwrap();
+        assert_eq!(portable_dir_in(&root), Some(root.join("data")));
+        std::fs::remove_file(root.join("portable.txt")).unwrap();
+
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        assert_eq!(portable_dir_in(&root), Some(root.join("data")));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
