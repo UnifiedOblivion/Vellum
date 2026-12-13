@@ -42,9 +42,12 @@
 
   let {
     open = null,
+    onteach,
   }: {
     /** A dictation to show, with the search that found it (from the command palette). */
     open?: { id: number; query: string; at: number } | null;
+    /** Open Dictionary with a selected 1–3 word transcript phrase prefilled as "how it's often heard". */
+    onteach?: (heard: string) => void;
   } = $props();
 
   const PAGE = 40;
@@ -100,12 +103,35 @@
   /** Each waiting delete, so leaving the page can carry them out and Clear history can end them. */
   const waiting = new Map<number, Waiting>();
   let copied = $state<number | null>(null);
+  let copyTimer: number | undefined;
   let confirmClear = $state(false);
   let retryError = $state<Record<number, string>>({});
   let timer: number | undefined;
   let un: (() => void) | undefined;
   let listEl = $state<HTMLElement>();
   let searchEl = $state<HTMLInputElement>();
+  let inspBodyEl = $state<HTMLElement>();
+  /** A 1–3 word selection inside the inspector's transcript sheet, offered as "Teach spelling". */
+  let teachPhrase = $state("");
+  function syncTeachSelection() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) {
+      teachPhrase = "";
+      return;
+    }
+    const sheet = inspBodyEl?.querySelector(".sheet");
+    if (!sheet || !sheet.contains(sel.anchorNode) || !sheet.contains(sel.focusNode)) {
+      teachPhrase = "";
+      return;
+    }
+    const cleaned = sel
+      .toString()
+      .trim()
+      .replace(/^[\s.,!?;:"'()[\]{}“”‘’—–-]+|[\s.,!?;:"'()[\]{}“”‘’—–-]+$/g, "")
+      .replace(/\s+/g, " ");
+    const words = cleaned ? cleaned.split(" ") : [];
+    teachPhrase = words.length >= 1 && words.length <= 3 && cleaned.length >= 2 && cleaned.length <= 48 ? cleaned : "";
+  }
 
   type Ledger = {
     shown: Shown[] | null;
@@ -196,6 +222,7 @@
     more = page.length === PAGE;
     counts = read.c;
     loaded = true;
+    teachPhrase = "";
     // Diffs are kept for the rows the list holds, so what left it is not kept in memory.
     const here = new Set(page.map((e) => e.id));
     for (const id of [...ledgers.keys()]) if (!here.has(id)) ledgers.delete(id);
@@ -244,6 +271,7 @@
     focus = null;
     pinned = null;
     view = "edits";
+    teachPhrase = "";
   }
   function search() {
     clearTimeout(timer);
@@ -274,6 +302,7 @@
       if (gone) return;
       if (s.phase === "done" || s.phase === "answer" || s.phase === "error") load(true);
     }).then((u) => (gone ? u() : (un = u)));
+    document.addEventListener("selectionchange", syncTeachSelection);
     if (!open) load();
   });
   // A dictation asked for from outside: show the search that found it, with it selected.
@@ -292,10 +321,12 @@
   });
   onDestroy(() => {
     gone = true;
+    document.removeEventListener("selectionchange", syncTeachSelection);
     document.documentElement.style.removeProperty("--toast-bottom");
     if (showing === applyRetried) showing = null;
     // A search typed just before leaving would otherwise still run against a page that's gone.
     clearTimeout(timer);
+    clearTimeout(copyTimer);
     un?.();
     // A delete still waiting on its Undo goes through: its toast outlives the page otherwise.
     for (const w of [...waiting.values()]) void w.commit();
@@ -313,9 +344,10 @@
 
   async function copy(e: Entry) {
     await api.copyText(e.text);
+    clearTimeout(copyTimer);
     copied = e.id;
     toast("Copied to clipboard");
-    setTimeout(() => (copied = null), 1400);
+    copyTimer = window.setTimeout(() => (copied = null), 1400);
   }
   /** Answers kept as notes while this page is open: their button reads "Saved to Notes". */
   const noted = new SvelteSet<number>();
@@ -685,7 +717,7 @@
               </span>
             </header>
 
-            <div class="insp-body">
+            <div class="insp-body" bind:this={inspBodyEl}>
               {#if e.status === "failed"}
                 <p class="fail-line"><Icon name="alert" size={14} />Not transcribed</p>
                 <p class="err big">{e.error || "Transcription failed."} {#if canRetry(e)}The recording is saved on this PC, so you can retry without speaking again.{/if}</p>
@@ -815,6 +847,22 @@
 
             <footer class="insp-foot">
               <span class="foot-hint">{#if e.status === "ok"}<kbd class="key">Enter</kbd>copies{/if}<kbd class="key">Del</kbd>{e.status === "failed" ? "dismisses" : "deletes"}</span>
+              {#if teachPhrase && onteach && e.status === "ok"}
+                <button
+                  class="btn sm teach-btn"
+                  type="button"
+                  onmousedown={(ev) => ev.preventDefault()}
+                  onclick={() => {
+                    const phrase = teachPhrase;
+                    teachPhrase = "";
+                    onteach(phrase);
+                  }}
+                  title={`Teach Dictionary how to spell “${teachPhrase}”`}
+                  data-tip-desc="Open Dictionary with this selection prefilled as “how it's often heard”."
+                >
+                  <Icon name="book" size={14} />Teach spelling
+                </button>
+              {/if}
               {#if canRetry(e)}
                 <button class="btn sm" class:primary={e.status === "failed"} disabled={busy.has(e.id)} onclick={() => retry(e)} title="Retry transcription" data-tip-desc="Re-run transcription using the saved audio recording.">
                   {#if busy.has(e.id)}<Loader />Transcribing…{:else}<Icon name="retry" size={14} />Retry{/if}
@@ -1606,6 +1654,21 @@
   }
   .insp-foot .btn.done {
     color: var(--text-inv);
+  }
+  .sheet :global(.ms) {
+    user-select: text;
+    cursor: text;
+  }
+  .teach-btn {
+    animation: teach-in 120ms var(--ease-out);
+  }
+  @keyframes teach-in {
+    from {
+      opacity: 0;
+    }
+  }
+  :global(:root.calm) .teach-btn {
+    animation: none;
   }
 
   /* At the default window and below, a row's time steps out (the inspector's Total has it), so

@@ -110,7 +110,7 @@ impl Audio {
             (buf[first..last.max(first)].to_vec(), first, len)
         };
         let b = b.min(resampled_len(len, rate, TARGET_RATE));
-        resample_range(&window, first, len, ratio, a.min(b), b).into_iter().map(to_i16).collect()
+        resample_range_i16(&window, first, len, ratio, a.min(b), b)
     }
 
     /// The loudest level (RMS of one device buffer, 0..1) since the last call. Holding the peak
@@ -165,18 +165,27 @@ fn push_samples(shared: &Shared, mono: &[f32]) {
         let cap = (shared.rate.load(Ordering::Relaxed) * PREROLL_MS / 1000) as usize;
         let mut ring = shared.ring.lock();
         ring.extend(mono.iter().copied());
-        while ring.len() > cap {
-            ring.pop_front();
+        let excess = ring.len().saturating_sub(cap);
+        if excess > 0 {
+            ring.drain(..excess);
         }
     }
 }
 
 /// Mix one device buffer down to mono into `out`, which each stream's callback keeps and reuses:
 /// once it has grown to the device's buffer size, the callback (about 100 a second, warm or
-/// recording) allocates nothing.
+/// recording) allocates nothing. Specialized 1- and 2-channel paths avoid generic chunk division.
 fn downmix<T: Copy>(data: &[T], channels: usize, to_f32: impl Fn(T) -> f32, out: &mut Vec<f32>) {
     out.clear();
-    out.extend(data.chunks(channels).map(|f| f.iter().map(|&s| to_f32(s)).sum::<f32>() / channels as f32));
+    match channels {
+        0 => {}
+        1 => out.extend(data.iter().map(|&s| to_f32(s))),
+        2 => out.extend(data.chunks_exact(2).map(|f| (to_f32(f[0]) + to_f32(f[1])) * 0.5)),
+        _ => {
+            let inv = 1.0 / channels as f32;
+            out.extend(data.chunks_exact(channels).map(|f| f.iter().map(|&s| to_f32(s)).sum::<f32>() * inv));
+        }
+    }
 }
 
 fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stream, String> {
@@ -190,8 +199,21 @@ fn build_stream(device: &cpal::Device, shared: Arc<Shared>) -> Result<cpal::Stre
     };
     let stream_cfg: cpal::StreamConfig = cfg.clone().into();
     // Room for a typical device buffer (10 ms of 48 kHz) from the start; a larger one grows it once.
-    let mut mono: Vec<f32> = Vec::with_capacity(1024);
+    let mut mono: Vec<f32> = if channels == 1 && matches!(cfg.sample_format(), cpal::SampleFormat::F32) {
+        Vec::new()
+    } else {
+        Vec::with_capacity(1024)
+    };
     let stream = match cfg.sample_format() {
+        cpal::SampleFormat::F32 if channels == 1 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[f32], _| {
+                // Mono float32 mics feed straight into the buffer with zero intermediate copy.
+                push_samples(&shared, data);
+            },
+            err_fn,
+            None,
+        ),
         cpal::SampleFormat::F32 => device.build_input_stream(
             &stream_cfg,
             move |data: &[f32], _| {
@@ -252,8 +274,12 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>) {
                     }
                 }
                 {
+                    let rate = shared.rate.load(Ordering::Relaxed).max(TARGET_RATE) as usize;
                     let mut buf = shared.buf.lock();
                     buf.clear();
+                    // Pre-reserve 4 s so short dictations never reallocate under the audio lock;
+                    // Stop/Cancel always releases the Vec afterwards.
+                    buf.reserve(rate.saturating_mul(4));
                     buf.extend(shared.ring.lock().drain(..));
                 }
                 shared.recording.store(true, Ordering::Release);
@@ -270,7 +296,7 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>) {
                 let rate = shared.rate.load(Ordering::Relaxed).max(1);
                 let peak = raw.iter().fold(0f32, |m, s| m.max(s.abs()));
                 // No gain here: chunks cut with segment16() must match this sample-for-sample.
-                let samples = resample(&raw, rate, TARGET_RATE).into_iter().map(to_i16).collect();
+                let samples = resample_i16(&raw, rate, TARGET_RATE);
                 let _ = reply.send(Recording { samples, duration_ms: started_at.elapsed().as_millis() as u64, peak });
             }
             Cmd::Cancel => {
@@ -281,7 +307,9 @@ fn audio_thread(rx: Receiver<Cmd>, shared: Arc<Shared>) {
             Cmd::Cool => {
                 if !shared.recording.load(Ordering::Acquire) {
                     stream = None;
-                    shared.ring.lock().clear();
+                    let mut ring = shared.ring.lock();
+                    ring.clear();
+                    ring.shrink_to_fit();
                     shared.level.store(0, Ordering::Relaxed);
                 }
             }
@@ -316,6 +344,44 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
     }
     let out_len = resampled_len(input.len(), from, to);
     resample_range(input, 0, input.len(), from as f64 / to as f64, 0, out_len)
+}
+
+/// Anti-aliased resampling straight to 16-bit PCM without allocating an intermediate `Vec<f32>`.
+/// Bit-identical to `resample(input, from, to).into_iter().map(to_i16).collect()`.
+pub fn resample_i16(input: &[f32], from: u32, to: u32) -> Vec<i16> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    if from == to {
+        return input.iter().map(|&s| to_i16(s)).collect();
+    }
+    let out_len = resampled_len(input.len(), from, to);
+    resample_range_i16(input, 0, input.len(), from as f64 / to as f64, 0, out_len)
+}
+
+/// Output samples `a..b` of resampling a signal of `len` raw samples directly into `Vec<i16>`,
+/// given only the raw `window` that starts at raw index `offset`.
+fn resample_range_i16(window: &[f32], offset: usize, len: usize, ratio: f64, a: usize, b: usize) -> Vec<i16> {
+    if len == 0 || window.is_empty() || a >= b {
+        return Vec::new();
+    }
+    let w = filter_width(ratio);
+    let filtered = |k: usize| -> f32 {
+        let k = k.min(len - 1);
+        let lo = (k + 1).saturating_sub(w);
+        let (s, e) = (lo.saturating_sub(offset).min(window.len()), (k + 1 - offset.min(k + 1)).min(window.len()));
+        let n = (e - s).max(1);
+        window[s..e].iter().sum::<f32>() / n as f32
+    };
+    let mut out = Vec::with_capacity(b - a);
+    for i in a..b {
+        let pos = i as f64 * ratio;
+        let idx = pos as usize;
+        let frac = (pos - idx as f64) as f32;
+        let (x, y) = (filtered(idx), filtered(idx + 1));
+        out.push(to_i16(x + (y - x) * frac));
+    }
+    out
 }
 
 /// Output samples `a..b` of resampling a signal of `len` raw samples, given only the raw
@@ -356,15 +422,14 @@ pub fn normalize(input: &[i16]) -> Vec<i16> {
 
 /// Trim leading and trailing silence (keeps 200 ms of padding). Returns None when all silent.
 pub fn trim_silence(samples: &[i16], rate: u32) -> Option<&[i16]> {
-    let win = (rate / 50) as usize; // 20 ms
-    let threshold = 500f32; // ~ -36 dBFS
+    let win = (rate / 50).max(1) as usize; // 20 ms
+    let thresh_sq = 500.0_f64 * 500.0_f64; // ~ -36 dBFS
     let energetic = |chunk: &[i16]| {
         let sum: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
-        ((sum / chunk.len().max(1) as f64).sqrt() as f32) > threshold
+        sum > thresh_sq * chunk.len().max(1) as f64
     };
-    let chunks: Vec<&[i16]> = samples.chunks(win).collect();
-    let first = chunks.iter().position(|c| energetic(c))?;
-    let last = chunks.iter().rposition(|c| energetic(c))?;
+    let first = samples.chunks(win).position(energetic)?;
+    let last = samples.chunks(win).rposition(energetic)?;
     let pad = 10; // 200 ms
     let start = first.saturating_sub(pad) * win;
     let end = ((last + 1 + pad) * win).min(samples.len());
@@ -402,6 +467,17 @@ mod tests {
         let x = vec![0.0f32; 48_000];
         assert_eq!(resample(&x, 48_000, 16_000).len(), 16_000);
         assert_eq!(resample(&x, 16_000, 16_000).len(), 48_000);
+        assert_eq!(resample_i16(&x, 48_000, 16_000).len(), 16_000);
+        assert_eq!(resample_i16(&x, 16_000, 16_000).len(), 48_000);
+    }
+
+    #[test]
+    fn resample_i16_matches_f32_pipeline_bit_for_bit() {
+        for &(rate, n) in &[(48_000u32, 9_607usize), (44_100, 8_821), (16_000, 3_200), (8_000, 1_601)] {
+            let raw: Vec<f32> = (0..n).map(|i| ((i as f32 * 0.29).sin() * 0.85) + ((i % 5) as f32 - 2.0) * 0.04).collect();
+            let expected: Vec<i16> = resample(&raw, rate, TARGET_RATE).into_iter().map(to_i16).collect();
+            assert_eq!(resample_i16(&raw, rate, TARGET_RATE), expected, "mismatch at {rate} Hz");
+        }
     }
 
     #[test]

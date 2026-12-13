@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
+  import { flip } from "svelte/animate";
   import { api, on, type Entry, type Stats, type OverlayState } from "../lib/api";
   import { store, relTime, secs } from "../lib/store.svelte";
+  import { isCalm } from "../lib/motion";
   import { credit, dollars } from "../lib/credit.svelte";
   import { VoiceEnvelope, restingBars } from "../lib/level";
   import { wordDiff } from "../lib/diff";
@@ -67,8 +69,10 @@
   // At rest the ribbon shows a calm voice silhouette, not a dotted line.
   const rest = () => restingBars(BARS, 0.1, 0.42, 0.9);
   let phase = $state<"idle" | "live" | "writing" | "done" | "error">("idle");
-  // Raw: each level reading swaps in one new array instead of writing 48 tracked slots.
-  let bars = $state.raw<number[]>(rest());
+  // Raw: swap between two preallocated buffers so 21 Hz level ticks allocate zero arrays.
+  const barBufs: [number[], number[]] = [rest(), rest()];
+  let barBufIdx = 0;
+  let bars = $state.raw<number[]>(barBufs[0]);
   let lastMs = $state(0);
   let focused = $state(false);
   const env = new VoiceEnvelope();
@@ -132,7 +136,12 @@
       }),
       on<number>("vellum://level", (l) => {
         if (gone || phase !== "live") return;
-        bars = [...bars.slice(1), env.next(l)];
+        const cur = bars;
+        barBufIdx ^= 1;
+        const next = barBufs[barBufIdx];
+        for (let i = 0; i < BARS - 1; i++) next[i] = cur[i + 1];
+        next[BARS - 1] = env.next(l);
+        bars = next;
       }),
     ]).then((list) => (gone ? list.forEach((u) => u()) : unsubs.push(...list)));
     await refresh();
@@ -311,7 +320,7 @@
         <!-- Expanded editorial grid when Test dictation is tucked away: generous, clean prose cards. -->
         <ol class="grid-list">
           {#each recent.slice(0, 4) as e, i (e.id)}
-            <li class="rcard rise" class:failed={e.status === "failed"} style:--i={i}>
+            <li class="rcard rise" class:failed={e.status === "failed"} style:--i={i} animate:flip={{ duration: isCalm() ? 0 : 200 }}>
               <button class="entry" type="button" onclick={() => (onentry ? onentry(e.id) : onnavigate("history"))}>
                 <span class="meta">
                   {#if e.mode !== "dictate"}<span class="mode"><Icon name={modeIcon[e.mode] ?? "info"} size={12} />{modeLabel[e.mode] ?? e.mode}</span>{/if}
@@ -346,7 +355,7 @@
         <div class="feed" class:more={listH > feedH + 1} bind:clientHeight={feedH}>
           <ol class="list" bind:offsetHeight={listH}>
             {#each recent as e, i (e.id)}
-              <li class="rise" class:failed={e.status === "failed"} style:--i={i}>
+              <li class="rise" class:failed={e.status === "failed"} style:--i={i} animate:flip={{ duration: isCalm() ? 0 : 200 }}>
                 <button class="entry" type="button" onclick={() => (onentry ? onentry(e.id) : onnavigate("history"))}>
                   <span class="meta">
                     {#if e.mode !== "dictate"}<span class="mode"><Icon name={modeIcon[e.mode] ?? "info"} size={12} />{modeLabel[e.mode] ?? e.mode}</span>{/if}

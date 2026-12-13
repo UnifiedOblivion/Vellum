@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS entries (
   cost REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_entries_created ON entries(created_at);
+CREATE INDEX IF NOT EXISTS idx_entries_status_mode_id ON entries(status, mode, id DESC);
 ";
 
 fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<Entry> {
@@ -151,6 +152,10 @@ impl History {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "busy_timeout", 3000)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        // Cap page cache at 1 MiB (half SQLite's default 2 MiB) to keep resident RAM lean in tray.
+        conn.pragma_update(None, "cache_size", -1000)?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
@@ -302,8 +307,17 @@ impl History {
                 Ok(())
             },
         );
+        // A 2-day UTC lower bound lets SQLite use idx_entries_created before the local-date check,
+        // covering every UTC offset (-12..+14) without a full table scan.
         s.words_today = c
-            .query_row(&format!("SELECT COALESCE(SUM(words),0) FROM entries WHERE {ok} AND date(created_at,'localtime') = date('now','localtime')"), [], |r| r.get(0))
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(words),0) FROM entries
+                     WHERE {ok} AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 days') AND date(created_at,'localtime') = date('now','localtime')"
+                ),
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0);
         s.words_week = c
             .query_row(&format!("SELECT COALESCE(SUM(words),0) FROM entries WHERE {ok} AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')"), [], |r| r.get(0))

@@ -67,26 +67,30 @@
     return relTime(iso);
   }
 
-  /** Local calendar day header ("Today", "Yesterday", or "Mon, Dec 5") for day-grouped history. */
-  function dayLabel(iso: string): string {
-    void stamp;
+  /** Local calendar day key + header ("Today", "Yesterday", or "Mon, Dec 5") for day-grouped history. */
+  function dayGroup(iso: string, todayStart: number): { key: string; label: string } {
     const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "Earlier";
-    const now = new Date();
-    const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const diffDays = Math.round((startOf(now) - startOf(d)) / 86_400_000);
-    if (diffDays <= 0) return "Today";
-    if (diffDays === 1) return "Yesterday";
-    return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    if (Number.isNaN(d.getTime())) return { key: "earlier", label: "Earlier" };
+    const y = d.getFullYear();
+    const m = d.getMonth();
+    const day = d.getDate();
+    const key = `${y}-${m}-${day}`;
+    const diffDays = Math.round((todayStart - new Date(y, m, day).getTime()) / 86_400_000);
+    if (diffDays <= 0) return { key, label: "Today" };
+    if (diffDays === 1) return { key, label: "Yesterday" };
+    return { key, label: d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) };
   }
 
   const grouped = $derived.by(() => {
-    const out: { label: string; items: Entry[] }[] = [];
+    void stamp;
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const out: { key: string; label: string; items: Entry[] }[] = [];
     for (const e of answers) {
-      const label = dayLabel(e.createdAt);
+      const { key, label } = dayGroup(e.createdAt, todayStart);
       const last = out.at(-1);
-      if (last && last.label === label) last.items.push(e);
-      else out.push({ label, items: [e] });
+      if (last && last.key === key) last.items.push(e);
+      else out.push({ key, label, items: [e] });
     }
     return out;
   });
@@ -241,10 +245,10 @@
       </div>
     {:else}
       <div class="ans-list" role="list" aria-label="Recent assistant answers">
-        {#each grouped as group (group.label)}
+        {#each grouped as group (group.key)}
           <div class="ans-day" role="presentation">{group.label}</div>
           {#each group.items as e (e.id)}
-            <div class="ans-item" role="listitem">
+            <div class="ans-item" class:copied={copiedId === e.id} role="listitem">
               <button class="ans-open" type="button" title={rowTip(e)} onclick={() => (selectedId = e.id)}>
                 <span class="ans-q-row">
                   <span class="ans-q">{e.raw.trim() ? collapse(e.raw) : e.app || "Assistant"}</span>
@@ -316,7 +320,7 @@
     color: var(--text);
     overflow: visible;
     transform-origin: bottom center;
-    animation: ans-open 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
   .ans-surface {
     flex: 1;
@@ -325,72 +329,90 @@
     flex-direction: column;
     border-radius: inherit;
     overflow: hidden;
+    contain: layout style;
   }
   .answers-panel.top {
     transform-origin: top center;
-    animation: ans-open-top 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open-top 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
   .answers-panel.closing {
     pointer-events: none;
-    animation: ans-close 110ms var(--ease-std) forwards;
+    animation: ans-close 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   .answers-panel.top.closing {
-    animation: ans-close-top 110ms var(--ease-std) forwards;
+    animation: ans-close-top 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   /* Side-edge macOS notch drawer: pure jet-black bezel-fused housing with sweeping 18px concave
-     top/bottom shoulders and optional subtle atmospheric sheen. */
+     top/bottom shoulders and optional atmospheric horizon glow. Generous 456px max height inside
+     the 520px overlay window (scaling gracefully in smaller viewports) so both 18px ears and
+     soft cast shadows keep clean top & bottom clearance. */
   .answers-panel.dock-left,
   .answers-panel.dock-right {
-    width: 344px;
-    max-width: calc(100vw - 12px);
-    max-height: 396px;
+    box-sizing: border-box;
+    width: 348px;
+    max-width: calc(100vw - 16px);
+    min-height: min(300px, calc(100vh - 60px));
+    max-height: min(456px, calc(100vh - 56px));
     background: #000000;
   }
   .answers-panel.dock-left {
     border-radius: 0 26px 26px 0;
     padding: 8px 8px 8px 0;
     box-shadow:
-      16px 20px 50px -8px rgb(0 0 0 / 0.88),
-      4px 6px 18px -4px rgb(0 0 0 / 0.6);
+      16px 18px 46px -10px rgb(0 0 0 / 0.88),
+      4px 6px 16px -4px rgb(0 0 0 / 0.58);
     transform-origin: left center;
-    animation: ans-open-left 230ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open-left 500ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
   .answers-panel.dock-right {
     border-radius: 26px 0 0 26px;
     padding: 8px 0 8px 8px;
     box-shadow:
-      -16px 20px 50px -8px rgb(0 0 0 / 0.88),
-      -4px 6px 18px -4px rgb(0 0 0 / 0.6);
+      -16px 18px 46px -10px rgb(0 0 0 / 0.88),
+      -4px 6px 16px -4px rgb(0 0 0 / 0.58);
     transform-origin: right center;
-    animation: ans-open-right 230ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation: ans-open-right 500ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
   .answers-panel.dock-left .ans-surface {
     border-radius: 0 18px 18px 0;
-    background: #0c0d12;
+    background: #09090c;
     box-shadow:
-      inset -1px 0 0 rgb(255 255 255 / 0.08),
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset -1px 0 0 rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.095),
       inset 0 -1px 0 rgb(255 255 255 / 0.06);
   }
   .answers-panel.dock-right .ans-surface {
     border-radius: 18px 0 0 18px;
-    background: #0c0d12;
+    background: #09090c;
     box-shadow:
-      inset 1px 0 0 rgb(255 255 255 / 0.08),
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset 1px 0 0 rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.095),
       inset 0 -1px 0 rgb(255 255 255 / 0.06);
   }
-  /* Atmospheric: smoked obsidian with a breath of the main colour on the bottom horizon only. */
+  /* Atmospheric: deep smoked obsidian with only a whisper-slight accent breath at the foot,
+     preserving the overall dark aesthetic. */
   .answers-panel.atmospheric .ans-surface {
     background:
-      radial-gradient(110% 56% at 50% 114%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb, 94 76 199) / 0.026) 46%, transparent 72%),
-      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+      radial-gradient(110% 54% at 50% 118%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb, 94 76 199) / 0.025) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
+  }
+  .answers-panel.dock-left.atmospheric .ans-surface {
+    box-shadow:
+      inset -1px 0 0 rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.095),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06);
+  }
+  .answers-panel.dock-right.atmospheric .ans-surface {
+    box-shadow:
+      inset 1px 0 0 rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.095),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06);
   }
   .answers-panel.dock-left.closing {
-    animation: ans-close-left 140ms var(--ease-std) forwards;
+    animation: ans-close-left 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   .answers-panel.dock-right.closing {
-    animation: ans-close-right 140ms var(--ease-std) forwards;
+    animation: ans-close-right 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   /* Concave bezel-blending shoulders on left/right side notch. Pure static SVG, zero filter cost. */
   .side-ear {
@@ -425,49 +447,49 @@
   @keyframes ans-open-left {
     from {
       opacity: 0;
-      transform: translateX(-20px) scale(0.975);
+      transform: translateX(-40px) scaleX(0.925) scaleY(0.96);
     }
   }
   @keyframes ans-open-right {
     from {
       opacity: 0;
-      transform: translateX(20px) scale(0.975);
+      transform: translateX(40px) scaleX(0.925) scaleY(0.96);
     }
   }
   @keyframes ans-close-left {
     to {
       opacity: 0;
-      transform: translateX(-14px) scale(0.985);
+      transform: translateX(-34px) scaleX(0.94) scaleY(0.97);
     }
   }
   @keyframes ans-close-right {
     to {
       opacity: 0;
-      transform: translateX(14px) scale(0.985);
+      transform: translateX(34px) scaleX(0.94) scaleY(0.97);
     }
   }
   @keyframes ans-open {
     from {
       opacity: 0;
-      transform: translateY(8px) scale(0.97);
+      transform: translateY(10px) scale(0.97);
     }
   }
   @keyframes ans-open-top {
     from {
       opacity: 0;
-      transform: translateY(-8px) scale(0.97);
+      transform: translateY(-10px) scale(0.97);
     }
   }
   @keyframes ans-close {
     to {
       opacity: 0;
-      transform: translateY(5px) scale(0.985);
+      transform: translateY(8px) scale(0.98);
     }
   }
   @keyframes ans-close-top {
     to {
       opacity: 0;
-      transform: translateY(-5px) scale(0.985);
+      transform: translateY(-8px) scale(0.98);
     }
   }
 
@@ -486,7 +508,8 @@
     gap: 7px;
     height: 38px;
     padding: 0 8px 0 14px;
-    border-bottom: 1px solid var(--border-subtle);
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.01));
+    border-bottom: 1px solid rgb(255 255 255 / 0.075);
   }
   .ans-head.sub {
     padding-left: 6px;
@@ -806,8 +829,6 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    /* Reserves space for the two 22px action buttons on the top-right without shifting the row. */
-    padding-right: 54px;
     min-width: 0;
   }
   .ans-q {
@@ -816,18 +837,25 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font: 500 12px/1.35 var(--face-ui);
-    color: var(--text-3);
+    font: 550 12px/1.35 var(--face-ui);
+    color: rgb(244 244 246 / 0.72);
     transition: color var(--dur-fast) var(--ease-std);
   }
   .ans-item:hover .ans-q {
-    color: var(--text-2);
+    color: var(--text);
   }
+  /* Single-slot row end: timestamp at rest, action buttons crossfade into that slot on hover. */
   .ans-time {
     flex: none;
     font: 500 var(--t-2xs) / 1.35 var(--face-ui);
     color: var(--text-3);
     white-space: nowrap;
+    transition: opacity var(--dur-fast) var(--ease-std);
+  }
+  .ans-item:hover .ans-time,
+  .ans-item:focus-within .ans-time,
+  .ans-item.copied .ans-time {
+    opacity: 0;
   }
   /* Two lines of Literata spanning the full width of the row; clicking opens the full reader. */
   .ans-a {
@@ -852,6 +880,19 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(4px);
+    transition:
+      opacity var(--dur-fast) var(--ease-std),
+      transform var(--dur-fast) var(--ease-out);
+  }
+  .ans-item:hover .ans-acts,
+  .ans-item:focus-within .ans-acts,
+  .ans-item.copied .ans-acts {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
   }
   .ans-act {
     appearance: none;
@@ -861,13 +902,11 @@
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--text-3);
-    opacity: 0.48;
+    color: var(--text-2);
     display: grid;
     place-items: center;
     cursor: pointer;
     transition:
-      opacity var(--dur-fast) var(--ease-std),
       background var(--dur-fast) var(--ease-std),
       color var(--dur-fast) var(--ease-std),
       transform var(--dur-fast) var(--ease-std);
@@ -876,13 +915,8 @@
     width: 13px;
     height: 13px;
   }
-  .ans-item:hover .ans-act,
-  .ans-item:focus-within .ans-act,
-  .ans-act.ok {
-    opacity: 1;
-  }
   .ans-act:hover {
-    background: rgb(255 255 255 / 0.09);
+    background: rgb(255 255 255 / 0.11);
     color: var(--text);
   }
   .ans-act:active {
@@ -927,8 +961,8 @@
     align-items: center;
     gap: 6px;
     padding: 8px 14px;
-    border-top: 1px solid var(--border-subtle);
-    background: rgb(255 255 255 / 0.015);
+    border-top: 1px solid rgb(255 255 255 / 0.075);
+    background: rgb(0 0 0 / 0.18);
   }
 
   /* ---------- list footer ---------- */
@@ -939,8 +973,8 @@
     gap: 8px;
     height: 36px;
     padding: 0 14px 0 6px;
-    border-top: 1px solid var(--border-subtle);
-    background: rgb(255 255 255 / 0.015);
+    border-top: 1px solid rgb(255 255 255 / 0.075);
+    background: rgb(0 0 0 / 0.18);
   }
   .ans-foot-btn {
     appearance: none;

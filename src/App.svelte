@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
-  import { api, on, type OverlayState, type Settings as SettingsData } from "./lib/api";
+  import { api, on, type MemoryEventPayload, type OverlayState, type Settings as SettingsData } from "./lib/api";
   import { store } from "./lib/store.svelte";
   import { credit } from "./lib/credit.svelte";
   import { updates } from "./lib/update.svelte";
+  import { toast } from "./lib/toast.svelte";
+  import { UNDO_MS } from "./lib/undo";
   import Loader from "./components/Loader.svelte";
   import type { IconName } from "./lib/icons";
   import TitleBar from "./components/TitleBar.svelte";
@@ -70,6 +72,8 @@
   let historyTarget = $state<{ id: number; query: string; at: number } | null>(null);
   /** A setting to point at once its section is showing (the palette, by the row's label). */
   let settingTarget = $state<{ label: string; at: number } | null>(null);
+  /** A misheard phrase sent from History's "Teach spelling" action to Dictionary. */
+  let dictPrefill = $state<{ heard: string; at: number } | null>(null);
   let paletteOpen = $state(false);
   let hasKey = $state(true);
   let paused = $state(false);
@@ -99,7 +103,13 @@
     // same page included, starts clean: no old search run again, no row scrolled to and focused.
     historyTarget = null;
     settingTarget = null;
-    if (settingsSections.includes(target)) {
+    dictPrefill = null;
+    const assistView = /^assistant:(overview|voice|memory|reminders)$/.exec(target);
+    if (assistView) {
+      route = "assistant";
+      section = assistView[1];
+      sectionAt = Date.now();
+    } else if (settingsSections.includes(target)) {
       route = "settings";
       section = target;
       // Asking for the section already shown still scrolls to it.
@@ -128,6 +138,11 @@
   function openSetting(sectionId: string, label: string) {
     go(sectionId);
     settingTarget = { label, at: Date.now() };
+  }
+  /** From History's inspector: teach Dictionary a selected phrase. */
+  function teachSpelling(heard: string) {
+    go("dictionary");
+    dictPrefill = { heard, at: Date.now() };
   }
   // The selection sliver slides to the active row; measured, so group heads and scaling stay exact.
   let navEl = $state<HTMLElement>();
@@ -216,39 +231,75 @@
     intro = false;
   }
 
-  onMount(async () => {
+  onMount(() => {
+    let gone = false;
+    const unsubs: (() => void)[] = [];
+    const track = (p: Promise<() => void>) => p.then((u) => (gone ? u() : unsubs.push(u)));
     installPress();
     installTips();
-    await store.load();
-    hasKey = !!(await api.keyStatus()).masked;
-    credit.setHasKey(hasKey);
-    if (hasKey) credit.refresh(true);
-    go(location.hash.slice(1) || "home");
-    await on<string>("vellum://navigate", (t) => go(t));
-    // A setting changed from the pill's menu (microphone, sounds): take it into this window's copy.
-    await on<Partial<SettingsData>>("vellum://settings-patch", (p) => {
-      if (store.settings) Object.assign(store.settings, p);
-    });
-    // Paused can also change from the pill's menu or the tray; the dock follows either.
-    // Listening first, so a toggle that lands while the first read is out isn't missed.
-    await on<boolean>("vellum://paused", (p) => (paused = p));
-    paused = await api.getPaused().catch(() => paused);
-    void updates.start();
-    await on<OverlayState>("vellum://overlay", (s) => {
+    void (async () => {
+      await store.load();
+      if (gone) return;
+      hasKey = !!(await api.keyStatus()).masked;
+      if (gone) return;
+      credit.setHasKey(hasKey);
+      if (hasKey) credit.refresh(true);
+      go(location.hash.slice(1) || "home");
+      await track(on<string>("vellum://navigate", (t) => !gone && go(t)));
+      // A setting changed from the pill's menu (microphone, sounds): take it into this window's copy.
+      await track(
+        on<Partial<SettingsData>>("vellum://settings-patch", (p) => {
+          if (!gone && store.settings) Object.assign(store.settings, p);
+        }),
+      );
+      // Paused can also change from the pill's menu or the tray; the dock follows either.
+      // Listening first, so a toggle that lands while the first read is out isn't missed.
+      await track(on<boolean>("vellum://paused", (p) => { if (!gone) paused = p; }));
+      paused = await api.getPaused().catch(() => paused);
+      if (gone) return;
+      void updates.start();
+      // A background memory update (e.g. from dictation or after the answer card closed) shows a
+      // quiet Undo toast only when the main window is actually visible.
+      await track(
+        on<MemoryEventPayload | null>("vellum://memory", (ev) => {
+          if (gone || !ev || ev.onCard || !ev.changes?.length || document.hidden) return;
+          const first = ev.changes[0];
+          const verb = first.op === "updated" ? "Updated memory" : first.op === "forgot" ? "Forgot" : "Remembered";
+          const clipped = first.text.length > 56 ? `${first.text.slice(0, 55).trimEnd()}…` : first.text;
+          toast(`${verb}: ${clipped}`, "info", UNDO_MS, {
+            label: "Undo",
+            run: () => {
+              void api.memoryUndo(first.changeId).catch(() => {});
+            },
+          });
+        }),
+      );
+      await track(
+        on<OverlayState>("vellum://overlay", (s) => {
+          if (gone) return;
+          clearTimeout(settleTimer);
+          activity = s.phase === "listening" ? "live" : s.phase === "processing" ? "writing" : s.phase === "done" ? "done" : "ready";
+          // "Inserted" holds for a moment, then the dock settles back to ready.
+          if (activity === "done") settleTimer = window.setTimeout(() => (activity = "ready"), 1600);
+          if (s.phase === "done" || s.phase === "answer") credit.spent();
+          else if (s.phase === "error" && s.action === "openAccount" && hasKey) credit.refresh(true);
+        }),
+      );
+      if (gone) return;
+      applyMotion(store.settings?.motion);
+      intro = !isCalm() && (await api.takeIntro().catch(() => false));
+      if (gone) return;
+      held = intro;
+      brandStill = intro;
+      // Show only after first paint, so the window never flashes white.
+      requestAnimationFrame(() => void api.mainReady().catch(() => getCurrentWindow().show()));
+      if (intro) playIntro();
+    })();
+    return () => {
+      gone = true;
       clearTimeout(settleTimer);
-      activity = s.phase === "listening" ? "live" : s.phase === "processing" ? "writing" : s.phase === "done" ? "done" : "ready";
-      // "Inserted" holds for a moment, then the dock settles back to ready.
-      if (activity === "done") settleTimer = window.setTimeout(() => (activity = "ready"), 1600);
-      if (s.phase === "done" || s.phase === "answer") credit.spent();
-      else if (s.phase === "error" && s.action === "openAccount" && hasKey) credit.refresh(true);
-    });
-    applyMotion(store.settings?.motion);
-    intro = !isCalm() && (await api.takeIntro().catch(() => false));
-    held = intro;
-    brandStill = intro;
-    // Show only after first paint, so the window never flashes white.
-    requestAnimationFrame(() => void api.mainReady().catch(() => getCurrentWindow().show()));
-    if (intro) playIntro();
+      unsubs.forEach((u) => u());
+    };
   });
 
   /** The tour ends (finished or skipped): mark onboarding done and land on Home. */
@@ -371,14 +422,14 @@
           {#key route}
             <div class="page-inner" class:wide={WIDE.has(route)} class:full={FULL.has(route)}>
               {#if route === "home"}<Home onnavigate={go} onentry={(id) => openEntry(id, "")} {hasKey} />
-              {:else if route === "history"}<History open={historyTarget} />
-              {:else if route === "dictionary"}<Dictionary />
+              {:else if route === "history"}<History open={historyTarget} onteach={teachSpelling} />
+              {:else if route === "dictionary"}<Dictionary prefill={dictPrefill} />
               {:else if route === "styles"}<Styles />
-              {:else if route === "assistant"}<Assistant />
+              {:else if route === "assistant"}<Assistant {section} at={sectionAt} find={settingTarget} />
               {:else if route === "notes"}<Notes open={noteTarget} />
               {:else if route === "connectors"}<Connectors {section} at={sectionAt} />
               {:else if route === "shortcuts"}<Shortcuts />
-              {:else}<Settings {section} at={sectionAt} find={settingTarget} onkeychange={keyChanged} />{/if}
+              {:else}<Settings {section} at={sectionAt} find={settingTarget} onkeychange={keyChanged} onopensetting={openSetting} />{/if}
             </div>
           {/key}
         </main>

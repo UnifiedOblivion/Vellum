@@ -11,7 +11,7 @@
   import { api, type Entry, type NoteHit } from "../lib/api";
   import { store, relTime } from "../lib/store.svelte";
   import { ACTIONS, ACTION_LABEL } from "../lib/capture.svelte";
-  import { SECTIONS, SETTINGS, match, cut } from "../lib/settings-index";
+  import { SECTIONS, SETTINGS, settingIcon, settingPath, match, cut } from "../lib/settings-index";
   import { updates } from "../lib/update.svelte";
   import { isCalm } from "../lib/motion";
   import { toast } from "../lib/toast.svelte";
@@ -91,9 +91,6 @@
   const s = $derived(store.settings!);
   const q = $derived(query.trim());
 
-  const sectionLabel = (id: string) => (id === "calendar" ? "Connectors" : "Settings");
-  const sectionName = (id: string) => SECTIONS.find((x) => x.id === id)?.label ?? "Calendar";
-
   /** The lists that never leave memory: pages, settings, shortcuts and actions. */
   const fixed = $derived.by(() => {
     const pages: Item[] = PAGES.map((p) => ({ id: `page-${p.id}`, icon: p.icon, title: p.label, words: p.words, run: () => onnavigate(p.id) }));
@@ -103,8 +100,8 @@
       // target of aria-activedescendant, so a screen reader would not say the row.
       ...SETTINGS.map<Item>((x, i) => ({
         id: `set-${i}`,
-        icon: SECTIONS.find((y) => y.id === x.section)?.icon ?? "calendar",
-        path: x.section === "calendar" ? "Connectors" : `${sectionLabel(x.section)} › ${sectionName(x.section)}`,
+        icon: settingIcon(x.section),
+        path: settingPath(x.section),
         title: x.label,
         words: x.words,
         run: () => (x.section === "calendar" ? onnavigate("calendar") : onsetting(x.section, x.label)),

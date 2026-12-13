@@ -176,7 +176,12 @@ export async function start() {
     const page = { send, js, wait, key, type, click, heldBy, close: () => fetch(`http://127.0.0.1:${port}/json/close/${target.id}`).catch(() => {}) };
     await wait(
       "the app to load",
-      () => !!window.__harness && (!!document.querySelector('nav[aria-label="Sections"] .nav') || !!document.querySelector("#overlay .stage")),
+      () =>
+        !!window.__harness &&
+        (!!document.querySelector('nav[aria-label="Sections"] .nav') ||
+          !!document.querySelector("#overlay .stage") ||
+          // The ink layer (?ink=): its page says it is ready once it has loaded.
+          (!!document.querySelector("canvas#ink") && window.__harness.calls.some((c) => c.cmd === "ink_ready"))),
     );
     return page;
   }

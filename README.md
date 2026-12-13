@@ -86,12 +86,12 @@ Vellum refuses a combination another action already uses, or one that would get 
 
 | Feature | What it does |
 | --- | --- |
-| **Talks back** | Answers out loud a sentence at a time, lowering other apps' audio while it speaks. Your prompt streams live in the overlay as you speak, then hands off seamlessly into the answer card. Ask again within a minute to follow up. |
+| **Talks back** | Answers out loud a sentence at a time, lowering other apps' audio while it speaks. Your prompt streams live in the overlay as you speak, then hands off seamlessly into the answer card with an accurate 60-second follow-up hairline. |
 | **Sees what you mean** | Ask about the window in front of you, or circle up to 8 things on screen while you talk. |
 | **Researches** | Searches the web, reads the pages, tells you the answer, and saves a cited report to Notes. |
-| **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows, apps, files, weather, and power. |
-| **Works other apps** | Clicks through other apps' controls with each step highlighted (<kbd>Esc</kbd> stops), and hands coding tasks to agents you have installed, such as Claude Code, Codex, Gemini, Cursor, and OpenCode. |
-| **Remembers and reminds** | Timers, reminders, and alarms; a Google, Microsoft, or on-PC calendar (under **Connectors › Calendar**); Markdown notes; and a memory you can read and edit. Save any answer as a note with one click. |
+| **Runs your PC** | Wi-Fi, Bluetooth, dark mode, night light, Do Not Disturb, brightness, audio devices, media, volume, windows (including `next_monitor`), spoken app launching, files, weather, and power. |
+| **Works other apps** | Reads and drives native Windows and Electron/WebView2 apps—click, double-click, right-click, hover, type/paste (restoring your clipboard), key combos, scroll, and focus—with smart stability waits, double-cased on-screen step cues, amber confirmation holds, a live card step strip, and instant <kbd>Esc</kbd>/Stop abort. Also hands coding tasks to installed agents (Claude Code, Codex, Gemini, Cursor, OpenCode). |
+| **Automatic memory & reminders** | Background automatic memory (**Learn from conversations** on by default; opt-in **Learn from dictation**) extracts lasting user facts with grounding, secret/PII, dedupe, and daily rate guards, surfaces inline **Remembered · Undo** chips right on the overlay card, and manages timers, reminders, alarms, calendars (**Connectors › Calendar**), and Markdown notes. |
 | **Reads and sends email** | Built-in IMAP/SMTP mail connectors under **Connectors** for Gmail (app password), Proton Mail (through Proton Mail Bridge), Hostinger Mail, and any custom IMAP/SMTP server. Lists, searches, reads, sends, and replies — sending and replying always ask first. |
 | **Connects to your tools** | 23 ready-made MCP connectors (Notion, Linear, GitHub, Jira, Figma, Stripe, and more), plus any remote or local MCP server. |
 | **Asks before acting** | Anything that sends, posts, deletes, pays, notifies guests, or shuts down waits for your yes. The check lives in the app's core, so the model can't talk its way past it. |
@@ -106,11 +106,11 @@ Vellum refuses a combination another action already uses, or one that would get 
   <img src=".github/assets/demo-pill.gif" alt="Recording of the pill above the taskbar: at rest, opening into the ready pill with the Answers companion as the pointer comes near, its menu of recent dictations and switches, the Answers widget and reader, then one dictation through Dictating, Writing and Inserted" width="100%">
 </p>
 
-- **Pure-black hardware notch & floating pill:** choose **Dock**, **Compact**, or **Minimal** in **Settings › Appearance**, dock it flush at the top as a pure `#000000` hardware notch with sweeping concave shoulders (resting `• • • •` dots expanding to `Hold Ctrl Win to speak`), or float it above the taskbar.
-- **Customizable visuals & dark obsidian notch:** pick **Aurora** (living **Parchment Wisp** companion paired with a tapered luminous velvet silk ribbon wave), **Bars** (machined silver equalizer reeds), or **Halftone** (stepped dot sheet), and switch expanded notch cards between **Atmospheric** (dark smoked obsidian with a whisper-subtle accent horizon) and **Obsidian** (strictly matte dark). While web-searching or researching, the companion swaps into Vellum's sculpted **Celestial Meridian Globe**.
+- **Pure-black hardware notch & floating pill:** choose **Dock**, **Compact**, or **Minimal** in **Settings › Appearance** (with a live 16:9 desktop layout preview), dock it flush at the top as a pure `#000000` hardware notch with sweeping concave shoulders, unified in-notch menu, and smooth `540 ms` hover/unhover morphs, or float it above the taskbar.
+- **Customizable visuals & dark obsidian notch:** pick **Aurora** (living **Parchment Wisp** companion paired with a tapered luminous velvet silk ribbon wave), **Bars** (machined silver equalizer reeds), or **Halftone** (stepped dot sheet), and switch expanded notch cards between **Atmospheric** (deep smoked obsidian with a whisper-subtle accent horizon) and **Obsidian** (strictly matte dark). While web-searching or researching, the companion smoothly 3D-morphs into Vellum's sculpted **Celestial Meridian Globe**.
 - **Instant word-by-word live preview across Dictate, Edit, and Ask:** see words stream live as you speak in every voice mode—with mode-aware headers, icons, literal instruction/prompt formatting, and seamless `Ctrl+Win` chord upgrades—via stabilized local Windows 11 speech with fast progressive OpenRouter refinement (or an optional Deepgram Nova-3 BYOK streaming key), then watch Vellum's authoritative OpenRouter pass clean, edit, or hand off to the Assistant card on release.
-- **Visible side-edge sliver & auto-close:** dock **Answers** to the **Left edge** or **Right edge** to show a slim native Win32 resting edge sliver (~32 KB RAM, 0% idle CPU, zero extra WebView2) that glides open on hover, stays open when pinned, and auto-closes cleanly when your pointer moves away.
-- **Click it** for your last 4 dictations, the microphone switcher, live preview, sounds, pause shortcuts, and **Hide for 1 hour** — without ever stealing focus from the window you're typing in.
+- **Multi-monitor side-edge sliver & auto-close:** dock **Answers** to the **Left edge** (default) or **Right edge** to show a sleek native Win32 resting edge tab (~46 KB cached surface, 0% idle CPU, zero extra WebView2) on **every connected monitor**—with smart outer-edge vs. monitor-seam dwell, fullscreen and window-drag protection, smooth `500 ms / 380 ms` edge glides, pin lock, and leave auto-close.
+- **Light on resources:** zero-allocation global keyboard hook, adaptive deep-idle pointer backoff, zero-copy mono audio capture, and automatic idle working-set trimming keep Vellum quiet and responsive all day without ever stealing focus from the window you're typing in.
 
 ### Everything else
 
@@ -121,8 +121,8 @@ Vellum refuses a combination another action already uses, or one that would get 
 | Feature | What it does |
 | --- | --- |
 | **Command palette** | Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere in Vellum to jump to any page, setting, action, dictation, or note. Searches only this PC. |
-| **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), quiet editorial cleanup diffs, three detail views (Changes, Final text, and Original), a collapsible edit ledger, a monochrome stage timing rail, cost, **Save as note** on answers, **Retry** from saved audio for failed dictations, and 6-second **Undo** on delete. |
-| **Answers** | The last 20 assistant replies, grouped by day, one click from the pill or sliding out from a pinnable left or right screen-edge notch, with one-click **Save note** on both the live answer card and the reader. |
+| **History** | List and inspector view with filter chips (All, Dictation, Edits, Answers, Failed), quiet editorial cleanup diffs, three detail views (Changes, Final text, and Original), a collapsible edit ledger, a monochrome stage timing rail, cost, **Teach spelling** from any highlighted phrase straight into Dictionary, **Save as note** on answers, **Retry** from saved audio for failed dictations, and 6-second **Undo** on delete. |
+| **Answers** | The last 20 assistant replies, grouped by day, one click from the pill or sliding smoothly out from a pinnable left or right screen-edge notch on any monitor, with one-click **Save note** on both the live answer card and the reader. |
 | **Home** | An optional **Test dictation** pad (open during first-run setup, toggled from the top bar afterward), an expanded 2×2 **Recent** grid that opens directly in History, four 14-day dot-spark metrics, and an interactive 70-day activity horizon and hour-of-day grid. |
 | **Dictionary & snippets** | 216 built-in spellings of tech and AI terms, your own words with fixes for misheard ones, and spoken shortcuts that expand into text. |
 | **Styles & models** | Four cleanup levels from **Raw** to **Polished**; switches for fillers, repeats, self-corrections, and spoken commands like "new line"; four tones; per-app styles for code, chat, and email; a live Changes / Clean editorial proof sheet with Short and Long samples and word-reduction counts; and a measured cleanup model picker in **Settings › Models** (defaulting to **GLM 5.3 Flash**, alongside six other measured models). |
@@ -133,18 +133,28 @@ Vellum refuses a combination another action already uses, or one that would get 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screens/cleanup.png" alt="Styles page showing a live Redline/Clean proof sheet and per-app cleanup controls" width="100%">
-      <br><sub><strong>Styles</strong> — Live Redline / Clean proof sheet, independent switches, and per-app overrides.</sub>
+      <img src="docs/screens/appearance.png" alt="Settings Appearance page showing the live 16:9 desktop layout preview with the top hardware notch and left screen-edge tab, plus pill style and surface controls" width="100%">
+      <br><sub><strong>Appearance &amp; hardware notch</strong> — Live 16:9 desktop preview, top/bottom notch styles, and multi-monitor edge sliver controls.</sub>
     </td>
     <td width="50%">
-      <img src="docs/screens/history.png" alt="History page showing the list beside the inspector: a dictation's changes, its ledger of removed words, the dotted stage timing rail, and Retry on a failed dictation" width="100%">
-      <br><sub><strong>History &amp; retry</strong> — Word-level diff ledger, timing breakdown, cost, and one-click retry.</sub>
+      <img src="docs/screens/memory.png" alt="Assistant Memory page showing Memory, Learn from conversations, opt-in Learn from dictation, quick-add bar, and saved/learned fact cards" width="100%">
+      <br><sub><strong>Automatic memory</strong> — Curated long-term memory with conversation learning, opt-in dictation learning, locking, and instant undo.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screens/cleanup.png" alt="Styles page showing a live Changes/Clean proof sheet and per-app cleanup controls" width="100%">
+      <br><sub><strong>Styles</strong> — Live Changes / Clean proof sheet, independent switches, and per-app overrides.</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screens/history.png" alt="History page showing the list beside the inspector: a dictation's changes, its ledger of removed words, the stage timing rail, and Retry on a failed dictation" width="100%">
+      <br><sub><strong>History &amp; Teach spelling</strong> — Word-level diff ledger, timing breakdown, cost, Teach spelling, and one-click retry.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screens/assistant.png" alt="Assistant page showing the Ask composer, architecture map, and capability switches" width="100%">
-      <br><sub><strong>Voice assistant</strong> — Multi-step tool loop, screen context, research, PC control, and confirmation gates.</sub>
+      <br><sub><strong>Voice assistant &amp; PC control</strong> — Multi-step tool loop, screen context, research, app automation, and confirmation gates.</sub>
     </td>
     <td width="50%">
       <img src="docs/screens/shortcuts.png" alt="Shortcuts page showing the 75% Windows keyboard map and shortcut binding cards" width="100%">
@@ -234,7 +244,7 @@ Open `http://localhost:5199/dev/harness.html?demo#home` (`home`, `history`, `dic
 Match the version in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then push an annotated tag whose message becomes **What's new** (lightweight tags are refused):
 
 ```sh
-git tag -a v0.5.3 -m "Live preview across Edit and Ask modes, seamless chord upgrades, and Windows portable build" && git push origin v0.5.3
+git tag -a v0.6.0 -m "Hardware notch refinements, multi-monitor edge sidebar, automatic memory, upgraded PC/app control, and system resource optimizations" && git push origin v0.6.0
 ```
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) builds and signs the NSIS installer using `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`), packages the standalone portable zip (`Vellum_<version>_x64-portable.zip`), and drafts a GitHub Release with the installer, signature, `latest.json`, and portable zip.

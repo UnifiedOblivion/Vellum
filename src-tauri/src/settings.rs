@@ -196,10 +196,10 @@ pub enum PillStyle {
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AnswersPosition {
-    /// Companion button beside the pill on hover.
-    #[default]
+    /// Companion button beside the pill on hover (or inside the top notch).
     WithPill,
     /// Slides out from the middle of the left screen edge on pointer approach.
+    #[default]
     LeftEdge,
     /// Slides out from the middle of the right screen edge on pointer approach.
     RightEdge,
@@ -340,6 +340,9 @@ pub struct Settings {
     pub pill_style: PillStyle,
     #[serde(default)]
     pub answers_position: AnswersPosition,
+    /// Show the subtle obsidian sliver tab on the screen edge at rest when Assistant history is
+    /// docked to the left or right edge. When false, hovering the screen edge still opens the sidebar.
+    pub edge_sliver: bool,
     #[serde(default)]
     pub assistant_position: AssistantPosition,
     #[serde(default)]
@@ -405,6 +408,8 @@ pub struct Settings {
     pub assistant_memory: bool,
     /// Also pick up lasting facts from conversations on its own (curator.rs), on by default.
     pub assistant_auto_memory: bool,
+    /// Opt-in: also scan dictated text locally for plain first-person durable facts (off by default).
+    pub assistant_dictation_memory: bool,
     /// Loudness of the alarm sound, 0.0–1.0 (reminders use the start cue and the voice).
     pub alarm_volume: f32,
     /// MCP servers the assistant can use (Notion, Linear, a local server, ...).
@@ -584,7 +589,8 @@ impl Default for Settings {
             launch_at_login: !is_portable(),
             overlay_position: OverlayPosition::BottomCenter,
             pill_style: PillStyle::Dock,
-            answers_position: AnswersPosition::WithPill,
+            answers_position: AnswersPosition::LeftEdge,
+            edge_sliver: true,
             assistant_position: AssistantPosition::WithPill,
             voice_visual: VoiceVisual::Aurora,
             notch_surface: NotchSurface::Atmospheric,
@@ -617,6 +623,7 @@ impl Default for Settings {
             assistant_duck: true,
             assistant_memory: true,
             assistant_auto_memory: true,
+            assistant_dictation_memory: false,
             alarm_volume: 0.8,
             connectors: vec![],
             mail_accounts: vec![],
@@ -1036,7 +1043,8 @@ mod tests {
         assert_eq!(s.stt_model, DEFAULT_STT_MODEL);
         assert_eq!(s.cleanup.level, CleanupLevel::Standard);
         assert_eq!(s.pill_style, PillStyle::Dock);
-        assert_eq!(s.answers_position, AnswersPosition::WithPill);
+        assert_eq!(s.answers_position, AnswersPosition::LeftEdge);
+        assert!(s.edge_sliver);
         assert_eq!(s.assistant_position, AssistantPosition::WithPill);
         assert_eq!(s.voice_visual, VoiceVisual::Aurora);
         assert_eq!(s.notch_surface, NotchSurface::Atmospheric);
@@ -1046,18 +1054,20 @@ mod tests {
     #[test]
     fn widget_settings_round_trip_camel_case() {
         let s: Settings = serde_json::from_str(
-            r#"{"pillStyle":"minimal","answersPosition":"leftEdge","assistantPosition":"topCenter","voiceVisual":"bars","notchSurface":"obsidian","livePreview":false}"#,
+            r#"{"pillStyle":"minimal","answersPosition":"rightEdge","edgeSliver":false,"assistantPosition":"topCenter","voiceVisual":"bars","notchSurface":"obsidian","livePreview":false}"#,
         )
         .unwrap();
         assert_eq!(s.pill_style, PillStyle::Minimal);
-        assert_eq!(s.answers_position, AnswersPosition::LeftEdge);
+        assert_eq!(s.answers_position, AnswersPosition::RightEdge);
+        assert!(!s.edge_sliver);
         assert_eq!(s.assistant_position, AssistantPosition::TopCenter);
         assert_eq!(s.voice_visual, VoiceVisual::Bars);
         assert_eq!(s.notch_surface, NotchSurface::Obsidian);
         assert!(!s.live_preview);
         let j = serde_json::to_string(&s).unwrap();
         assert!(j.contains(r#""pillStyle":"minimal""#));
-        assert!(j.contains(r#""answersPosition":"leftEdge""#));
+        assert!(j.contains(r#""answersPosition":"rightEdge""#));
+        assert!(j.contains(r#""edgeSliver":false"#));
         assert!(j.contains(r#""assistantPosition":"topCenter""#));
         assert!(j.contains(r#""voiceVisual":"bars""#));
         assert!(j.contains(r#""notchSurface":"obsidian""#));

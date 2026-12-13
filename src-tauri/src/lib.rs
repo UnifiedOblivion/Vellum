@@ -242,7 +242,7 @@ fn create_overlay(app: &AppHandle) -> tauri::Result<()> {
             .title("Vellum overlay")
             // Tall enough for the assistant's conversation card, or the pill's menu, above the pill.
             // Transparent and click-through outside what is drawn (pill.rs).
-            .inner_size(520.0, 440.0)
+            .inner_size(520.0, 520.0)
             .decorations(false)
             .transparent(true)
             .shadow(false)
@@ -377,6 +377,7 @@ async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: 
     formats::set(&settings);
     let idle_pill = settings.idle_pill.clone();
     let answers_position = settings.answers_position;
+    let edge_sliver = settings.edge_sliver;
     let calendar_moved = prev.calendar != settings.calendar;
     let overlay_moved = prev.overlay_position != settings.overlay_position;
     if prev.dictate_hotkey != settings.dictate_hotkey {
@@ -394,6 +395,7 @@ async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: 
     }
     pill::set_mode(app, idle_pill);
     pill::set_answers_position(app, answers_position);
+    pill::set_edge_sliver(app, edge_sliver);
     // The new settings travel with the event, so the pill and ink layer don't each ask for them
     // back (a dragged slider saves about four times a second).
     let now = state.settings();
@@ -1007,7 +1009,21 @@ fn memory_add(text: String) -> Option<i64> {
 
 #[tauri::command]
 fn memory_update(id: i64, text: String) -> bool {
-    assistant::get().recall.update_fact(id, &text)
+    assistant::get().recall.update_fact_manual(id, &text)
+}
+
+#[tauri::command]
+fn memory_keep(id: i64) -> bool {
+    assistant::get().recall.keep_fact(id)
+}
+
+#[tauri::command]
+fn memory_undo(app: AppHandle, change_id: u64) -> bool {
+    let ok = curator::undo_change(&assistant::get().recall, change_id);
+    if ok {
+        let _ = app.emit_to("main", "vellum://memory", curator::MemoryEventPayload { changes: vec![], on_card: true });
+    }
+    ok
 }
 
 #[tauri::command]
@@ -1351,6 +1367,8 @@ pub fn run() {
             memory_list,
             memory_add,
             memory_update,
+            memory_keep,
+            memory_undo,
             memory_delete,
             memory_lock,
             memory_clear,
@@ -1409,12 +1427,14 @@ pub fn run() {
             pill::set_sender(tx.clone());
             pill::set_mode(&handle, settings.idle_pill.clone());
             pill::set_answers_position(&handle, settings.answers_position);
+            pill::set_edge_sliver(&handle, settings.edge_sliver);
             pill::start(handle.clone());
             hotkey::start(tx);
             let st = state.clone();
             let h2 = handle.clone();
             tauri::async_runtime::spawn(openrouter::keep_reasoning_catalog());
             tauri::async_runtime::spawn(assistant::run_reminders(handle.clone(), state.clone()));
+            curator::start(handle.clone(), state.clone());
             tauri::async_runtime::spawn(calendar::run_alerts(handle.clone(), state.clone()));
             let h3 = handle.clone();
             mcp::on_change(move |list| {

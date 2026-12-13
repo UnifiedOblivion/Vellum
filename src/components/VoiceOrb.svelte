@@ -36,7 +36,7 @@
    *  every loop below runs only in a live state and only on transform and opacity. */
   let {
     size = 22,
-    state = "idle",
+    state: mode = "idle",
     level = 0,
   }: {
     size?: number;
@@ -46,16 +46,66 @@
   } = $props();
 
   const id = `vo${uid++}`;
+  const isSearching = $derived(mode === "searching");
+  let morph = $state<"idle" | "to-globe" | "to-wisp">("idle");
+  /** True only when mounted directly in `searching` (no morph played); prevents replaying `g-in`
+   *  when a `to-globe` morph finishes and `morph` returns to `"idle"`. */
+  let globeFresh = $state(false);
+  let prevSearching = false;
+  let initialized = false;
+  let activeMorph: "idle" | "to-globe" | "to-wisp" = "idle";
+  let morphStartedAt = 0;
+
+  $effect(() => {
+    const now = isSearching;
+    if (!initialized) {
+      initialized = true;
+      prevSearching = now;
+      globeFresh = now;
+      return;
+    }
+    if (now === prevSearching) return;
+    prevSearching = now;
+    globeFresh = false;
+    if (typeof document !== "undefined" && document.documentElement.classList.contains("calm")) {
+      activeMorph = "idle";
+      morph = "idle";
+      return;
+    }
+    const elapsed = performance.now() - morphStartedAt;
+    // Fast flip before midpoint (< 240 ms): settle straight back to idle instead of popping the
+    // outgoing SVG from opacity 0 to 1. Read non-reactive `activeMorph` so `$effect` only tracks `isSearching`.
+    if ((!now && activeMorph === "to-globe" && elapsed < 240) || (now && activeMorph === "to-wisp" && elapsed < 240)) {
+      activeMorph = "idle";
+      morph = "idle";
+      return;
+    }
+    morphStartedAt = performance.now();
+    activeMorph = now ? "to-globe" : "to-wisp";
+    morph = activeMorph;
+    const t = setTimeout(() => {
+      activeMorph = "idle";
+      morph = "idle";
+    }, now ? 560 : 520);
+    return () => clearTimeout(t);
+  });
+
+  const showWisp = $derived(!isSearching || morph === "to-globe");
+  const showGlobe = $derived(isSearching || morph === "to-wisp");
+  const showHalo = $derived(morph !== "idle");
+
   const clamped = $derived(Math.min(1, Math.max(0, level)));
-  const dashShift = $derived(state === "listening" ? clamped * 4.2 : 0);
-  const lift = $derived(state === "listening" ? -clamped * 1.4 : 0);
-  const scale = $derived(state === "listening" ? 1 + clamped * 0.08 : 1);
+  const dashShift = $derived(mode === "listening" ? clamped * 4.2 : 0);
+  const lift = $derived(mode === "listening" ? -clamped * 1.4 : 0);
+  const scale = $derived(mode === "listening" ? 1 + clamped * 0.08 : 1);
   /** The head's specular catch brightens with the voice while listening. */
-  const sheen = $derived(state === "listening" ? 0.42 + clamped * 0.5 : 0.5);
+  const sheen = $derived(mode === "listening" ? 0.42 + clamped * 0.5 : 0.5);
 </script>
 
 <span
-  class="v-badge {state}"
+  class="v-badge {mode}"
+  class:to-globe={morph === "to-globe"}
+  class:to-wisp={morph === "to-wisp"}
   style:width="{size}px"
   style:height="{size}px"
   style:--lift="{lift.toFixed(2)}px"
@@ -64,65 +114,68 @@
   style:--sheen={sheen.toFixed(2)}
   aria-hidden="true"
 >
-  {#if state === "searching"}
+  {#if showHalo}
+    <span class="morph-halo"></span>
+  {/if}
+  {#if showGlobe}
     <!-- Celestial Meridian Globe: an obsidian-glass sphere turning on its axis inside a tilted
          orbit whose spark passes in front of it and behind it. -->
-    <svg class="globe-svg" viewBox="0 0 32 32">
+    <svg class="globe-svg" class:fresh={globeFresh} viewBox="0 0 32 32">
       <defs>
-        <radialGradient id="{id}gb" cx="38%" cy="31%" r="78%">
-          <stop offset="0" stop-color="#2d2d34" />
-          <stop offset="0.42" stop-color="#16161b" />
-          <stop offset="0.8" stop-color="#0a0a0d" />
-          <stop offset="1" stop-color="#050506" />
+        <radialGradient id="{id}gb" cx="34%" cy="28%" r="78%">
+          <stop offset="0" stop-color="#444456" />
+          <stop offset="0.38" stop-color="#22222f" />
+          <stop offset="0.76" stop-color="#0e0e15" />
+          <stop offset="1" stop-color="#060609" />
         </radialGradient>
-        <radialGradient id="{id}gd" cx="70%" cy="80%" r="58%">
-          <stop offset="0" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0.34" />
-          <stop offset="0.6" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0.08" />
+        <radialGradient id="{id}gd" cx="68%" cy="78%" r="62%">
+          <stop offset="0" style:stop-color="var(--live, #8b7af0)" stop-opacity="0.54" />
+          <stop offset="0.56" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0.18" />
           <stop offset="1" style:stop-color="var(--live-deep, #5e4cc7)" stop-opacity="0" />
         </radialGradient>
         <radialGradient id="{id}gf" cx="50%" cy="50%" r="50%">
-          <stop offset="0.74" stop-color="#ffffff" stop-opacity="0" />
-          <stop offset="0.93" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.12" />
-          <stop offset="1" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.26" />
+          <stop offset="0.68" stop-color="#ffffff" stop-opacity="0" />
+          <stop offset="0.9" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.28" />
+          <stop offset="1" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.48" />
         </radialGradient>
         <radialGradient id="{id}gs" cx="50%" cy="50%" r="50%">
-          <stop offset="0" stop-color="#ffffff" stop-opacity="0.5" />
-          <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.12" />
+          <stop offset="0" stop-color="#ffffff" stop-opacity="0.72" />
+          <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.2" />
           <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
         </radialGradient>
         <linearGradient id="{id}gr" x1="0.15" y1="0.08" x2="0.85" y2="0.95">
-          <stop offset="0" stop-color="#ffffff" stop-opacity="0.78" />
-          <stop offset="0.42" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.32" />
-          <stop offset="0.78" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.14" />
-          <stop offset="1" stop-color="#ffffff" stop-opacity="0.3" />
+          <stop offset="0" stop-color="#ffffff" stop-opacity="0.95" />
+          <stop offset="0.42" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.6" />
+          <stop offset="0.78" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.34" />
+          <stop offset="1" stop-color="#ffffff" stop-opacity="0.52" />
         </linearGradient>
         <linearGradient id="{id}gc" x1="0" y1="1" x2="1" y2="0">
           <stop offset="0" stop-color="#ffffff" stop-opacity="0" />
-          <stop offset="0.55" stop-color="#fffaf0" stop-opacity="0.82" />
+          <stop offset="0.55" stop-color="#fffaf0" stop-opacity="0.95" />
           <stop offset="1" stop-color="#ffffff" stop-opacity="0" />
         </linearGradient>
         <linearGradient id="{id}gm" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#ffffff" stop-opacity="0.92" />
-          <stop offset="0.5" stop-color="#f4f4f6" stop-opacity="0.74" />
-          <stop offset="1" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.5" />
+          <stop offset="0" stop-color="#ffffff" stop-opacity="1" />
+          <stop offset="0.52" stop-color="#f4f4f6" stop-opacity="0.92" />
+          <stop offset="1" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.76" />
         </linearGradient>
         <linearGradient id="{id}go" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.22" />
-          <stop offset="0.34" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.62" />
-          <stop offset="0.56" stop-color="#fff8ec" stop-opacity="0.92" />
-          <stop offset="1" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.2" />
+          <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.36" />
+          <stop offset="0.34" style:stop-color="var(--live-pale, #ddd6ff)" stop-opacity="0.86" />
+          <stop offset="0.56" stop-color="#fff8ec" stop-opacity="1" />
+          <stop offset="1" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.34" />
         </linearGradient>
         <radialGradient id="{id}gh" cx="50%" cy="50%" r="50%">
-          <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.55" />
-          <stop offset="0.45" style:stop-color="var(--live, #8b7af0)" stop-opacity="0.18" />
+          <stop offset="0" style:stop-color="var(--live-2, #b4a7ff)" stop-opacity="0.66" />
+          <stop offset="0.45" style:stop-color="var(--live, #8b7af0)" stop-opacity="0.22" />
           <stop offset="1" style:stop-color="var(--live, #8b7af0)" stop-opacity="0" />
         </radialGradient>
         <clipPath id="{id}gk"><circle cx="16" cy="16" r="10.4" /></clipPath>
         <g id="{id}spark">
-          <circle cx="16" cy="16" r="2.8" fill="url(#{id}gh)" />
-          <circle cx="16" cy="16" r="1.55" style:fill="var(--live-pale, #ddd6ff)" fill-opacity="0.5" />
-          <circle cx="16" cy="16" r="0.98" fill="#fff8ec" />
-          <circle cx="16" cy="16" r="0.46" fill="#ffffff" />
+          <circle cx="16" cy="16" r="3.0" fill="url(#{id}gh)" />
+          <circle cx="16" cy="16" r="1.65" style:fill="var(--live-pale, #ddd6ff)" fill-opacity="0.58" />
+          <circle cx="16" cy="16" r="1.05" fill="#fff8ec" />
+          <circle cx="16" cy="16" r="0.5" fill="#ffffff" />
         </g>
       </defs>
 
@@ -161,7 +214,8 @@
         <g class="g-ox"><g class="g-oy"><use class="g-spark front" href="#{id}spark" /></g></g>
       </g>
     </svg>
-  {:else}
+  {/if}
+  {#if showWisp}
     <!-- Living Parchment Wisp companion mark -->
     <svg class="wisp-svg" viewBox="4 8 92 86">
       <defs>
@@ -213,7 +267,7 @@
           <rect x="14" y="14" width="74" height="76" fill="url(#{id}wc)" />
           <!-- Specular catch on the crown: brightens with the voice, breathes while speaking. -->
           <rect class="w-sheen" x="14" y="14" width="74" height="76" fill="url(#{id}ws)" />
-          {#if state === "thinking"}
+          {#if mode === "thinking"}
             <!-- One slow pass of light across the body while the answer is being worked out. -->
             <g transform="skewX(-16)"><rect class="w-glint" x="-4" y="12" width="20" height="80" fill="url(#{id}wg)" /></g>
           {/if}
@@ -241,11 +295,59 @@
     overflow: visible;
   }
   .wisp-svg,
+  .globe-svg,
+  .morph-halo {
+    grid-area: 1 / 1;
+  }
+  .wisp-svg,
   .globe-svg {
     width: 100%;
     height: 100%;
     display: block;
     overflow: visible;
+    transform-origin: center;
+  }
+  /* Midpoint luminous ring pulse for the 3D rotational Wisp <-> Meridian Globe turn
+     (crisp ring, no haze; fits cleanly inside the 38px bezel header without clipping y = 0). */
+  .morph-halo {
+    box-sizing: border-box;
+    width: 114%;
+    height: 114%;
+    border-radius: 999px;
+    pointer-events: none;
+    border: 1.25px solid color-mix(in oklch, var(--live-pale, #ddd6ff) 72%, #ffffff);
+    background: radial-gradient(
+      circle,
+      color-mix(in oklch, var(--live-2, #b4a7ff) 24%, transparent) 0%,
+      transparent 68%
+    );
+    opacity: 0;
+  }
+  .v-badge.to-globe .morph-halo {
+    animation: v-morph-halo 560ms cubic-bezier(0.37, 0, 0.63, 1) forwards;
+  }
+  .v-badge.to-wisp .morph-halo {
+    animation: v-morph-halo 520ms cubic-bezier(0.37, 0, 0.63, 1) forwards;
+  }
+  /* Wisp -> Meridian Globe: anticipation gather, edge-on 3D turn, midpoint halo, globe unfold. */
+  .v-badge.to-globe .wisp-svg {
+    animation: v-wisp-out 560ms cubic-bezier(0.42, 0.04, 0.58, 0.96) forwards;
+  }
+  .v-badge.to-globe .w-eye {
+    animation: v-morph-blink 240ms ease-in-out forwards;
+  }
+  .v-badge.to-globe .w-dash {
+    animation: v-morph-tuck 240ms ease-in-out forwards;
+  }
+  .v-badge.to-globe .globe-svg {
+    animation: v-globe-in 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  /* Meridian Globe -> Wisp: symmetric reverse 3D turn back to the companion mark. */
+  .v-badge.to-wisp .globe-svg {
+    animation: v-globe-out 520ms cubic-bezier(0.42, 0.04, 0.58, 0.96) forwards;
+  }
+  .v-badge.to-wisp .wisp-svg {
+    animation: v-wisp-in 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   .w-group,
   .w-eye,
@@ -310,39 +412,39 @@
      spark rides an ellipse built from two sine-eased translations a quarter-turn apart, and a
      second copy of the spark drawn over the sphere is lit only for the near half of the orbit,
      so the far half is hidden behind the glass. Transform and opacity only; no filters. */
-  .globe-svg {
-    animation: g-in 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  .globe-svg.fresh {
+    animation: g-in 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
   .g-orbit {
     fill: none;
     stroke-linecap: round;
   }
   .g-orbit.back {
-    stroke: rgb(255 255 255 / 0.15);
-    stroke-width: 0.6;
+    stroke: rgb(255 255 255 / 0.24);
+    stroke-width: 0.7;
   }
   .g-orbit.front {
-    stroke-width: 0.8;
+    stroke-width: 1.05;
   }
   .g-rim {
     fill: none;
-    stroke-width: 0.62;
+    stroke-width: 0.85;
   }
   .g-catch {
     fill: none;
-    stroke-width: 0.55;
+    stroke-width: 0.68;
     stroke-linecap: round;
   }
   .g-lat {
-    stroke: rgb(244 244 246 / 0.15);
-    stroke-width: 0.5;
+    stroke: rgb(244 244 246 / 0.28);
+    stroke-width: 0.6;
   }
   .g-lat.eq {
-    stroke: rgb(244 244 246 / 0.26);
-    stroke-width: 0.55;
+    stroke: rgb(244 244 246 / 0.44);
+    stroke-width: 0.72;
   }
   .g-mer {
-    stroke-width: 0.62;
+    stroke-width: 0.9;
     transform-box: view-box;
     transform-origin: 16px 16px;
     transform: scaleX(var(--s, 0.5));
@@ -450,6 +552,113 @@
       transform: scale(0.84);
     }
   }
+  @keyframes v-morph-halo {
+    0% {
+      opacity: 0;
+      transform: scale(0.76);
+    }
+    48% {
+      opacity: 0.78;
+      transform: scale(1.06);
+    }
+    100% {
+      opacity: 0;
+      transform: scale(1.18);
+    }
+  }
+  @keyframes v-morph-blink {
+    0% {
+      transform: scaleY(1);
+    }
+    55%,
+    100% {
+      transform: scaleY(0.14);
+    }
+  }
+  @keyframes v-morph-tuck {
+    0% {
+      transform: translateX(0);
+    }
+    100% {
+      transform: translateX(-2.6px);
+    }
+  }
+  @keyframes v-wisp-out {
+    0% {
+      opacity: 1;
+      transform: translateY(0) rotate(0deg) scale(1, 1);
+    }
+    16% {
+      opacity: 1;
+      transform: translateY(0.5px) rotate(-0.8deg) scale(1.04, 0.94);
+    }
+    42% {
+      opacity: 0.72;
+      transform: translateY(0) rotate(-3.6deg) scale(0.32, 0.92);
+    }
+    52%,
+    100% {
+      opacity: 0;
+      transform: translateY(0) rotate(-4.5deg) scale(0.05, 0.9);
+    }
+  }
+  @keyframes v-globe-in {
+    0%,
+    44% {
+      opacity: 0;
+      transform: rotate(4.5deg) scale(0.05, 0.9);
+    }
+    58% {
+      opacity: 0.9;
+      transform: rotate(2.4deg) scale(0.48, 0.94);
+    }
+    84% {
+      opacity: 1;
+      transform: rotate(0.3deg) scale(1.02, 1.01);
+    }
+    100% {
+      opacity: 1;
+      transform: rotate(0deg) scale(1, 1);
+    }
+  }
+  @keyframes v-globe-out {
+    0% {
+      opacity: 1;
+      transform: rotate(0deg) scale(1, 1);
+    }
+    14% {
+      opacity: 1;
+      transform: rotate(0.8deg) scale(1.03, 0.96);
+    }
+    40% {
+      opacity: 0.72;
+      transform: rotate(3.6deg) scale(0.32, 0.92);
+    }
+    50%,
+    100% {
+      opacity: 0;
+      transform: rotate(4.5deg) scale(0.05, 0.9);
+    }
+  }
+  @keyframes v-wisp-in {
+    0%,
+    44% {
+      opacity: 0;
+      transform: rotate(-4.5deg) scale(0.05, 0.9);
+    }
+    60% {
+      opacity: 0.9;
+      transform: rotate(-2.2deg) scale(0.54, 0.95);
+    }
+    86% {
+      opacity: 1;
+      transform: rotate(-0.3deg) scale(1.02, 1.01);
+    }
+    100% {
+      opacity: 1;
+      transform: rotate(0deg) scale(1, 1);
+    }
+  }
   @keyframes g-sweep {
     from {
       transform: scaleX(-1);
@@ -520,9 +729,14 @@
   :global(:root.calm) .w-group,
   :global(:root.calm) .w-dash,
   :global(:root.calm) .w-eye,
-  :global(:root.calm) .globe-svg {
+  :global(:root.calm) .wisp-svg,
+  :global(:root.calm) .globe-svg,
+  :global(:root.calm) .morph-halo {
     animation: none !important;
     transform: none !important;
+  }
+  :global(:root.calm) .morph-halo {
+    display: none;
   }
   :global(:root.calm) .w-sheen {
     animation: none !important;
@@ -548,6 +762,9 @@
     opacity: 1;
   }
   @media (forced-colors: active) {
+    .morph-halo {
+      display: none;
+    }
     .w-group rect:not(.w-eye),
     .w-group path {
       fill: CanvasText !important;

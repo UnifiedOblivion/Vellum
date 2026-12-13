@@ -2,6 +2,32 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.6.0
+
+Refined macOS-style hardware notch widgets and multi-monitor screen-edge Assistant sidebar, reliable automatic memory with inline undo, dramatically upgraded PC and in-app assistant automation with on-screen step cues, smoother extended transitions, and deep CPU/RAM optimizations.
+
+### What's new
+
+- **Hardware notch polish, 3D Wisp↔Globe morph, and Appearance preview (`Overlay.svelte`, `VoiceOrb.svelte`, `Settings.svelte`):**
+  - Unified the top-anchored hardware notch menu cleanly inside the `#000000` bezel (with inline **Answers** button avoiding shoulder overlap), calibrated dark-first smoked-obsidian surfaces with only a whisper-subtle atmospheric horizon, and replaced status dots with drawn three-reed telemetry and ring spinners.
+  - Smoothly 3D-rotates the Parchment Wisp companion into Vellum's sculpted **Celestial Meridian Globe** strictly during built-in web search and deep research (never false-triggering on MCP connectors or replaying double entrances).
+  - Added a live 16:9 **Desktop layout** preview and **Show edge tab at rest** toggle in **Settings › Appearance**.
+- **Multi-monitor edge-hover Assistant History sidebar (`pill.rs`, `sliver.rs`, `AnswersPanel.svelte`):**
+  - Defaulted Assistant History to **Left edge** and enabled left/right edge docking on **every connected monitor** (with smart 90 ms outer-edge vs. 165 ms monitor-seam dwell so cursor crossings never misfire), enlarged the resting native sliver (`118 × 22` logical px) and expanded drawer (`456 px` max height inside a `520 × 520` overlay), and added fullscreen suppression (`SHQueryUserNotificationState`), mouse-drag protection, and hysteresis re-arming.
+- **Reliable Automatic Memory & cohesive UX upgrades (`curator.rs`, `recall.rs`, `assistant.rs`, `Assistant.svelte`, `History.svelte`, `Home.svelte`, `Overlay.svelte`):**
+  - Rebuilt automatic memory extraction around a non-blocking bounded curator queue with reasoning-model token headroom, third-person rubric, user-word grounding, secret/PII blocking, token-overlap deduplication, daily learned-add caps, usage-aware eviction, 180-day decay, and priority prompt ranking (locked facts and preferences always stay in context).
+  - Added **Learn from conversations** (on by default) and opt-in **Learn from dictation** (off by default, skipping password managers and private windows), **Keep** promotion from Learned to Saved, inline **Remembered / Updated / Forgot · Undo** chips right on the overlay card, an honest 60-second follow-up hairline, searchable Assistant settings via `Find a setting` and `Ctrl+K`, **Teach spelling** from highlighted History text straight into Dictionary, and smooth Home/Reminders row transitions.
+- **Upgraded PC & third-party app automation with visual cues (`operate.rs`, `ink.rs`, `tools.rs`, `src/ink.ts`, `src/lib/inkcue.ts`, `Overlay.svelte`):**
+  - Wakes Electron, Chromium, and WebView2 accessibility trees, supports click, double-click, right-click, hover, typing/replace/append with clipboard-restoring paste, multi-key combos, scrolling, and focus, replaces fixed sleeps with 70 ms stability polling, resolves spoken app names, adds `next_monitor` window movement, and enforces confirmation and password-field safety gates across every acting path.
+  - Draws double-cased on-screen step cues on the active monitor with non-overlapping keycap/step pills, amber pause frames for held confirmations, and a live `Working in <app>` step strip with one-click **Stop** and **Confirm / Cancel** controls in the overlay card.
+
+### Performance & transitions
+
+- **Unhurried, silky animation timing (`Overlay.svelte`, `AnswersPanel.svelte`, `pill.rs`):** Extended resting↔ready↔menu morphs and concave shoulder scaling to `540 ms` (`cubic-bezier(0.16, 1, 0.3, 1)`), edge sidebar glides to `500 ms` open / `380 ms` close (synced with `430 ms` sliver restore and `440 ms` leave grace), and Assistant card entrances/exits to `360–380 ms` / `240 ms` while keeping reduced motion instant.
+- **System resource reductions across idle and live states (`memory.rs`, `hotkey.rs`, `pill.rs`, `audio.rs`, `pipeline.rs`, `assistant.rs`, `ink.ts`, `Overlay.svelte`, `Home.svelte`):**
+  - Added idle/minimised working-set trimming (`K32EmptyWorkingSet`), cutting settled idle `vellum.exe` working set RAM by ~80%.
+  - Eliminated per-keystroke heap allocations in `WH_KEYBOARD_LL` with flat reused key buffers, added a deep-idle backoff tier (`110 ms / 260 ms`) and `1 s` stationary heartbeat in `pill.rs`, added a zero-copy mono `f32` audio path + bulk pre-roll ring draining + zero-allocation `trim_silence` in `audio.rs`, gated `21 Hz` level IPC while the main window is minimised, coalesced rapid Assistant SSE micro-chunks, double-buffered frontend visualizer arrays, gated overlay hitbox `report()` reflows, and prevented idle ink canvas reallocation on font load.
+
 ## v0.5.3
 
 Live dictation preview across Edit and Ask modes alongside Dictate, seamless chord-upgrade tracking, and Windows portable builds published alongside the signed installer.

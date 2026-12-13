@@ -23,6 +23,12 @@ pub struct Fact {
     pub locked: bool,
     /// Picked up from a conversation by the curator, rather than told or typed in.
     pub learned: bool,
+    /// Category tag ("person", "place", "work", "routine", "tool", "preference", or "").
+    pub kind: String,
+    /// Origin ("", "ask", or "dictation").
+    pub source: String,
+    /// How many times later conversations confirmed or relied on this fact.
+    pub uses: i64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -128,6 +134,9 @@ fn migrate(c: &Connection) -> rusqlite::Result<()> {
                 ("locked", "ALTER TABLE facts ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"),
                 ("learned", "ALTER TABLE facts ADD COLUMN learned INTEGER NOT NULL DEFAULT 0"),
                 ("touched", "ALTER TABLE facts ADD COLUMN touched TEXT"),
+                ("kind", "ALTER TABLE facts ADD COLUMN kind TEXT NOT NULL DEFAULT ''"),
+                ("source", "ALTER TABLE facts ADD COLUMN source TEXT NOT NULL DEFAULT ''"),
+                ("uses", "ALTER TABLE facts ADD COLUMN uses INTEGER NOT NULL DEFAULT 0"),
             ][..],
         ),
         (
@@ -166,6 +175,19 @@ fn setup_fts(c: &Connection) -> bool {
 
 const REMINDER_COLS: &str = "id, due, text, timer, repeat, kind, paused, missed, done";
 
+fn fact_row(r: &rusqlite::Row) -> rusqlite::Result<Fact> {
+    Ok(Fact {
+        id: r.get(0)?,
+        text: r.get(1)?,
+        created: r.get(2)?,
+        locked: r.get::<_, i64>(3)? != 0,
+        learned: r.get::<_, i64>(4)? != 0,
+        kind: r.get(5)?,
+        source: r.get(6)?,
+        uses: r.get(7)?,
+    })
+}
+
 fn reminder_row(r: &rusqlite::Row) -> rusqlite::Result<Reminder> {
     Ok(Reminder {
         id: r.get(0)?,
@@ -198,6 +220,11 @@ fn note_row(r: &rusqlite::Row) -> rusqlite::Result<Note> {
 impl Recall {
     pub fn open(path: &std::path::Path) -> anyhow::Result<Self> {
         let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "busy_timeout", 3000)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -1000)?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
         let fts = setup_fts(&conn);
@@ -214,49 +241,179 @@ impl Recall {
 
     pub fn facts(&self) -> Vec<Fact> {
         let c = self.conn.lock();
-        let mut st = c.prepare("SELECT id, text, created, locked, learned FROM facts ORDER BY id").unwrap();
-        st.query_map([], |r| Ok(Fact { id: r.get(0)?, text: r.get(1)?, created: r.get(2)?, locked: r.get::<_, i64>(3)? != 0, learned: r.get::<_, i64>(4)? != 0 }))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect()
+        let mut st = c.prepare("SELECT id, text, created, locked, learned, kind, source, uses FROM facts ORDER BY id").unwrap();
+        st.query_map([], fact_row).unwrap().filter_map(Result::ok).collect()
     }
 
-    /// Store a fact the user told or typed; an identical one is not stored twice. Returns its id.
+    #[cfg(test)]
+    pub fn fact(&self, id: i64) -> Option<Fact> {
+        let c = self.conn.lock();
+        c.query_row("SELECT id, text, created, locked, learned, kind, source, uses FROM facts WHERE id = ?1", [id], fact_row)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Facts selected for the assistant's system prompt, up to `limit` lines:
+    /// locked facts first (up to half the budget), then standing preferences, then most recently
+    /// confirmed/touched facts. Keeps core facts visible even past 60+ stored memories.
+    pub fn facts_for_prompt(&self, limit: usize) -> Vec<Fact> {
+        if limit == 0 {
+            return vec![];
+        }
+        let c = self.conn.lock();
+        let locked_cap = (limit / 2).max(1);
+        let mut out: Vec<Fact> = Vec::with_capacity(limit);
+        let mut seen = std::collections::HashSet::with_capacity(limit);
+        let mut push_query = |sql: &str, cap: usize| {
+            if out.len() >= limit || cap == 0 {
+                return;
+            }
+            if let Ok(mut st) = c.prepare(sql) {
+                if let Ok(rows) = st.query_map([cap as i64], fact_row) {
+                    for f in rows.filter_map(Result::ok) {
+                        if out.len() >= limit {
+                            break;
+                        }
+                        if seen.insert(f.id) {
+                            out.push(f);
+                        }
+                    }
+                }
+            }
+        };
+        push_query(
+            "SELECT id, text, created, locked, learned, kind, source, uses FROM facts
+             WHERE locked = 1 ORDER BY COALESCE(touched, created) DESC, id DESC LIMIT ?1",
+            locked_cap,
+        );
+        push_query(
+            "SELECT id, text, created, locked, learned, kind, source, uses FROM facts
+             WHERE kind = 'preference' ORDER BY COALESCE(touched, created) DESC, uses DESC, id DESC LIMIT ?1",
+            limit,
+        );
+        push_query(
+            "SELECT id, text, created, locked, learned, kind, source, uses FROM facts
+             ORDER BY COALESCE(touched, created) DESC, uses DESC, id DESC LIMIT ?1",
+            limit,
+        );
+        out
+    }
+
+    /// Store a fact the user told or typed; an identical one is not stored twice. Returns its id,
+    /// or `None` when the text is empty or all 200 slots are occupied by typed/locked facts.
     pub fn remember(&self, text: &str) -> Option<i64> {
-        self.insert(text, false)
+        self.insert_with(text, false, "", "")
     }
 
     /// Store a fact the curator picked up from a conversation.
+    #[cfg(test)]
     pub fn learn(&self, text: &str) -> Option<i64> {
-        self.insert(text, true)
+        self.insert_with(text, true, "", "ask")
     }
 
-    fn insert(&self, text: &str, learned: bool) -> Option<i64> {
+    /// Store a fact picked up automatically with its category (`kind`) and `source` ("ask" or "dictation").
+    pub fn learn_with(&self, text: &str, kind: &str, source: &str) -> Option<i64> {
+        self.insert_with(text, true, kind, source)
+    }
+
+    fn insert_with(&self, text: &str, learned: bool, kind: &str, source: &str) -> Option<i64> {
         let text = text.trim();
         if text.is_empty() {
             return None;
         }
         if let Some(f) = self.facts().into_iter().find(|f| f.text.eq_ignore_ascii_case(text)) {
-            self.touch(f.id);
+            if !learned && f.learned {
+                let _ = self.keep_fact(f.id);
+            } else {
+                self.touch(f.id);
+            }
             return Some(f.id);
         }
         let c = self.conn.lock();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM facts", [], |r| r.get(0)).unwrap_or(0);
         if n as usize >= MAX_FACTS {
-            // Make room by letting go of the oldest fact that isn't locked.
-            let _ = c.execute("DELETE FROM facts WHERE id = (SELECT MIN(id) FROM facts WHERE locked = 0)", []);
+            // Only evict learned, unlocked facts (least used, then oldest touched) so typed or
+            // locked facts are never silently deleted.
+            let evicted = c
+                .execute(
+                    "DELETE FROM facts WHERE id = (
+                        SELECT id FROM facts WHERE learned = 1 AND locked = 0
+                        ORDER BY uses ASC, COALESCE(touched, created) ASC, id ASC LIMIT 1
+                    )",
+                    [],
+                )
+                .unwrap_or(0);
+            if evicted == 0 {
+                return None;
+            }
         }
         let at = now();
-        c.execute("INSERT INTO facts (text, created, learned, touched) VALUES (?1, ?2, ?3, ?2)", params![text, at, learned as i64]).ok()?;
+        c.execute(
+            "INSERT INTO facts (text, created, learned, touched, kind, source, uses) VALUES (?1, ?2, ?3, ?2, ?4, ?5, 0)",
+            params![text, at, learned as i64, kind, source],
+        )
+        .ok()?;
         Some(c.last_insert_rowid())
     }
 
-    fn touch(&self, id: i64) {
-        let _ = self.conn.lock().execute("UPDATE facts SET touched = ?1 WHERE id = ?2", params![now(), id]);
+    /// Record that a later exchange confirmed or relied on this fact, refreshing its decay window.
+    pub fn touch(&self, id: i64) -> bool {
+        self.conn
+            .lock()
+            .execute("UPDATE facts SET touched = ?1, uses = uses + 1 WHERE id = ?2", params![now(), id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
     }
 
+    /// Promote an automatically learned fact to a saved fact (no longer decays automatically).
+    pub fn keep_fact(&self, id: i64) -> bool {
+        self.conn
+            .lock()
+            .execute("UPDATE facts SET learned = 0, touched = ?1 WHERE id = ?2", params![now(), id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
     pub fn update_fact(&self, id: i64, text: &str) -> bool {
-        self.conn.lock().execute("UPDATE facts SET text = ?1, touched = ?2 WHERE id = ?3", params![text.trim(), now(), id]).map(|n| n > 0).unwrap_or(false)
+        self.conn
+            .lock()
+            .execute("UPDATE facts SET text = ?1, touched = ?2 WHERE id = ?3", params![text.trim(), now(), id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    /// Update a fact from the curator (optionally setting `kind` if non-empty).
+    pub fn update_fact_with_kind(&self, id: i64, text: &str, kind: &str) -> bool {
+        let c = self.conn.lock();
+        if kind.is_empty() {
+            c.execute("UPDATE facts SET text = ?1, touched = ?2 WHERE id = ?3", params![text.trim(), now(), id])
+        } else {
+            c.execute("UPDATE facts SET text = ?1, kind = ?2, touched = ?3 WHERE id = ?4", params![text.trim(), kind, now(), id])
+        }
+        .map(|n| n > 0)
+        .unwrap_or(false)
+    }
+
+    /// Manual user edit: saves the new text and promotes a learned fact to Saved.
+    pub fn update_fact_manual(&self, id: i64, text: &str) -> bool {
+        self.conn
+            .lock()
+            .execute("UPDATE facts SET text = ?1, learned = 0, touched = ?2 WHERE id = ?3", params![text.trim(), now(), id])
+            .map(|n| n > 0)
+            .unwrap_or(false)
+    }
+
+    /// Restore a previously deleted fact (used by automatic-memory Undo).
+    pub fn restore_fact(&self, f: &Fact) -> Option<i64> {
+        let c = self.conn.lock();
+        c.execute(
+            "INSERT INTO facts (text, created, locked, learned, touched, kind, source, uses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![f.text, f.created, f.locked as i64, f.learned as i64, now(), f.kind, f.source, f.uses],
+        )
+        .ok()?;
+        Some(c.last_insert_rowid())
     }
 
     /// Lock or unlock a fact. Locked facts are never pruned or changed by the curator.
@@ -897,5 +1054,64 @@ mod tests {
         let long = "word ".repeat(100);
         let s = snippet_of(&long);
         assert!(s.chars().count() <= 161 && s.ends_with('…'));
+    }
+
+    #[test]
+    fn eviction_drops_only_learned_unlocked_facts_and_never_typed_or_locked() {
+        let r = Recall::memory();
+        let typed = r.remember("The user's name is Jordan.").unwrap();
+        let locked_learned = r.learn_with("The user lives in Austin.", "place", "ask").unwrap();
+        r.set_locked(locked_learned, true);
+        let used_learned = r.learn_with("The user uses Rust daily.", "tool", "ask").unwrap();
+        r.touch(used_learned);
+        let unused_learned = r.learn_with("The user likes dark roast coffee.", "preference", "ask").unwrap();
+        // Fill remaining slots up to MAX_FACTS with typed facts.
+        for i in 4..MAX_FACTS {
+            assert!(r.remember(&format!("Typed fact number {i}.")).is_some());
+        }
+        assert_eq!(r.facts().len(), MAX_FACTS);
+        // Next insert must evict `unused_learned` (learned, unlocked, uses == 0), keeping typed & locked & higher-use.
+        let added = r.learn_with("The user works on Vellum.", "work", "ask");
+        assert!(added.is_some());
+        let ids: Vec<i64> = r.facts().into_iter().map(|f| f.id).collect();
+        assert!(!ids.contains(&unused_learned), "least-used learned unlocked fact should be evicted first");
+        assert!(ids.contains(&typed));
+        assert!(ids.contains(&locked_learned));
+        assert!(ids.contains(&used_learned));
+        // Now lock all remaining learned facts: once none are evictable, adds return None rather than evicting typed rows.
+        for f in r.facts() {
+            if f.learned {
+                r.set_locked(f.id, true);
+            }
+        }
+        assert_eq!(r.remember("Should not evict typed rows."), None);
+        assert_eq!(r.learn_with("Should not evict typed rows either.", "work", "ask"), None);
+    }
+
+    #[test]
+    fn prompt_ranking_keeps_locked_and_preferences_ahead_of_recency() {
+        let r = Recall::memory();
+        let old_locked = r.remember("The user's partner is Sam.").unwrap();
+        r.set_locked(old_locked, true);
+        let pref = r.learn_with("The user prefers short direct answers.", "preference", "ask").unwrap();
+        for i in 0..55 {
+            r.learn_with(&format!("Routine detail number {i}."), "routine", "ask");
+        }
+        let chosen = r.facts_for_prompt(40);
+        assert_eq!(chosen.len(), 40);
+        assert!(chosen.iter().any(|f| f.id == old_locked), "older locked fact must stay in prompt budget");
+        assert!(chosen.iter().any(|f| f.id == pref), "standing preference must stay in prompt budget");
+    }
+
+    #[test]
+    fn keep_fact_and_touch_update_metadata() {
+        let r = Recall::memory();
+        let id = r.learn_with("The user works with Priya.", "person", "ask").unwrap();
+        let before = r.fact(id).unwrap();
+        assert!(before.learned && before.uses == 0 && before.kind == "person" && before.source == "ask");
+        assert!(r.touch(id));
+        assert_eq!(r.fact(id).unwrap().uses, 1);
+        assert!(r.keep_fact(id));
+        assert!(!r.fact(id).unwrap().learned);
     }
 }

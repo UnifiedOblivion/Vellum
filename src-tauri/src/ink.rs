@@ -11,6 +11,12 @@
 //! On release, each circle is captured at full resolution with the text inside it (Windows OCR,
 //! on this PC) and the name of the control under its centre (UI Automation), plus one view of the
 //! whole display with the circles drawn in. The ink layer itself is excluded from capture.
+//!
+//! The same layer shows what app control (operate.rs) is doing: one cue a step, on the control
+//! it acts on (`cue`), held in amber while a step waits for the user's yes, and a short "Done"
+//! when the run ends (`finish`). A cue is drawn on the display its control is on, in that
+//! display's own physical pixels. Nothing here runs between cues: the window is hidden when the
+//! last one has faded and closed after `KEEP_WINDOW` unused.
 
 use crate::context;
 use parking_lot::Mutex;
@@ -172,58 +178,246 @@ pub fn resync(app: &AppHandle) {
     }
 }
 
-// ---------- app control: the box around the control being acted on ----------
+// ---------- app control: the cue on the control being acted on ----------
 
 static FOCUS_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_FOCUS: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::new(None);
+/// The cue that is being held for the user's yes (its FOCUS_GEN), 0 when none is.
+static HOLD: AtomicU64 = AtomicU64::new(0);
+/// Kept from the first cue, so a held one can be let go from code that has no handle
+/// (assistant::interrupt).
+static APP: once_cell::sync::OnceCell<AppHandle> = once_cell::sync::OnceCell::new();
 
-/// App control (operate.rs) is about to act on a control: draw a soft violet box around it with a
-/// short label ("Clicking “Send”"), which fades on its own. `rect` is the control's screen
-/// rectangle in physical pixels. Skipped while a circle-to-point recording owns the layer.
-pub fn focus(app: &AppHandle, (x, y, w, h): (i32, i32, i32, i32), label: &str) {
-    if SESSION.lock().is_some() || w <= 0 || h <= 0 {
+/// A cue is drawn for this long, then the layer is hidden (ink.ts fades it within the time).
+const CUE_SHOWN: Duration = Duration::from_millis(2300);
+/// A cue held for the user's yes is let go after this long if nobody answered.
+const HOLD_MAX: Duration = Duration::from_secs(75);
+/// How long the layer stays up after a run ends: the "Done" mark, or a plain fade.
+const DONE_SHOWN: Duration = Duration::from_millis(1100);
+const FADE_SHOWN: Duration = Duration::from_millis(280);
+
+/// What app control (operate.rs) shows on screen for one step. Rectangles and points are screen
+/// coordinates in physical pixels, as UI Automation and the pointer use them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cue<'a> {
+    /// click, double, right, hover, type, key, scroll, window, launch or confirm.
+    pub act: &'a str,
+    /// The control (or the window) the step is about.
+    pub rect: (i32, i32, i32, i32),
+    /// Where the pointer lands, for a click.
+    pub point: Option<(i32, i32)>,
+    /// The step's line, "Clicking “Send”".
+    pub label: &'a str,
+    /// The step's number in the run, from 1; 0 for none.
+    pub step: usize,
+    /// For a key step, the keys as shown: "Ctrl+K Ctrl+S".
+    pub keys: &'a str,
+    /// For a scroll, up, down, left or right.
+    pub dir: &'a str,
+    /// The app's window, so a cue with no control of its own is set against it.
+    pub window: Option<(i32, i32, i32, i32)>,
+    /// Stay up (in amber) until let go: the step is waiting for the user's yes.
+    pub hold: bool,
+}
+
+/// A rectangle relative to a display's top-left corner. Both are in physical pixels, so this is
+/// exact on any display at any scaling; a display left of or above the main one has a negative
+/// corner, which the subtraction takes care of.
+pub(crate) fn relative(r: (i32, i32, i32, i32), display: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    (r.0 - display.0, r.1 - display.1, r.2, r.3)
+}
+
+fn overlap(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> i64 {
+    let w = ((a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0)).max(0) as i64;
+    let h = ((a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1)).max(0) as i64;
+    w * h
+}
+
+/// Which display a cue is drawn on: the one holding the point the pointer lands on, else the one
+/// holding most of the control, else the nearest. A control on a second display is always
+/// drawn there, never on the display the pointer or the app's first window happens to be on.
+pub(crate) fn pick_display(displays: &[(i32, i32, i32, i32)], rect: (i32, i32, i32, i32), point: Option<(i32, i32)>) -> Option<usize> {
+    let holds = |d: &(i32, i32, i32, i32), (x, y): (i32, i32)| x >= d.0 && x < d.0 + d.2 && y >= d.1 && y < d.1 + d.3;
+    if let Some(p) = point {
+        if let Some(i) = displays.iter().position(|d| holds(d, p)) {
+            return Some(i);
+        }
+    }
+    let best = displays.iter().enumerate().map(|(i, d)| (overlap(rect, *d), i)).max_by_key(|(area, i)| (*area, std::cmp::Reverse(*i)));
+    if let Some((area, i)) = best {
+        if area > 0 {
+            return Some(i);
+        }
+    }
+    // Wholly off every display (a window dragged out of sight): the nearest by its middle.
+    let (cx, cy) = (rect.0 as i64 + rect.2 as i64 / 2, rect.1 as i64 + rect.3 as i64 / 2);
+    displays
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, d)| {
+            let dx = (d.0 as i64 - cx).max(0).max(cx - (d.0 as i64 + d.2 as i64));
+            let dy = (d.1 as i64 - cy).max(0).max(cy - (d.1 as i64 + d.3 as i64));
+            dx * dx + dy * dy
+        })
+        .map(|(i, _)| i)
+}
+
+/// Every display's rectangle, physical pixels.
+fn displays() -> Vec<(i32, i32, i32, i32)> {
+    crate::tools::monitors().iter().map(|m| m.rect).collect()
+}
+
+/// What the ink page is sent for a cue: everything relative to the display it is drawn on.
+pub(crate) fn cue_payload(c: &Cue<'_>, display: (i32, i32, i32, i32)) -> serde_json::Value {
+    let (x, y, w, h) = relative(c.rect, display);
+    let mut p = json!({ "kind": "focus", "act": c.act, "x": x, "y": y, "w": w, "h": h, "label": c.label, "step": c.step, "hold": c.hold });
+    if let Some((px, py)) = c.point {
+        p["px"] = json!(px - display.0);
+        p["py"] = json!(py - display.1);
+    }
+    if !c.keys.is_empty() {
+        p["keys"] = json!(c.keys);
+    }
+    if !c.dir.is_empty() {
+        p["dir"] = json!(c.dir);
+    }
+    if let Some(win) = c.window {
+        let (wx, wy, ww, wh) = relative(win, display);
+        p["win"] = json!([wx, wy, ww, wh]);
+    }
+    p
+}
+
+/// App control is about to act: draw the step's cue (a frame on the control, a mark where the
+/// pointer lands, the keys being pressed, the way a scroll goes) with its label. It fades on its
+/// own unless `hold` keeps it up for the user's yes. Skipped while a circle-to-point recording
+/// owns the layer.
+pub fn cue(app: &AppHandle, c: Cue<'_>) {
+    if SESSION.lock().is_some() || c.rect.2 <= 0 || c.rect.3 <= 0 {
         return;
     }
+    let _ = APP.set(app.clone());
     let gen = FOCUS_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    HOLD.store(if c.hold { gen } else { 0 }, Ordering::Release);
     *LAST_USE.lock() = Some(Instant::now());
-    let display = display_at(x + w / 2, y + h / 2);
-    let payload = json!({ "kind": "focus", "x": x - display.0, "y": y - display.1, "w": w, "h": h, "label": label });
+    let all = displays();
+    let display = pick_display(&all, c.rect, c.point).map(|i| all[i]).unwrap_or_else(|| display_at(c.rect.0 + c.rect.2 / 2, c.rect.1 + c.rect.3 / 2));
+    let payload = cue_payload(&c, display);
     *LAST_FOCUS.lock() = Some((Instant::now(), payload.clone()));
+    let hold = c.hold;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if place_window(&app, display).is_none() {
             return;
         }
         emit(&app, payload);
-        // Hide once the box has faded, unless another step (or a recording) came along.
-        tokio::time::sleep(Duration::from_millis(2300)).await;
+        // Hide once the cue has faded, unless another step (or a recording) came along.
+        tokio::time::sleep(if hold { HOLD_MAX } else { CUE_SHOWN }).await;
         if FOCUS_GEN.load(Ordering::Acquire) != gen || SESSION.lock().is_some() {
             return;
         }
-        if let Some(w) = app.get_webview_window("ink") {
-            let _ = w.hide();
-        }
-        tokio::time::sleep(KEEP_WINDOW).await;
-        let idle = LAST_USE.lock().map(|t| t.elapsed() >= KEEP_WINDOW).unwrap_or(true);
-        if idle && SESSION.lock().is_none() && FOCUS_GEN.load(Ordering::Acquire) == gen {
-            if let Some(w) = app.get_webview_window("ink") {
-                let _ = w.close();
+        if hold {
+            // Nobody answered: let it go, with its fade.
+            HOLD.store(0, Ordering::Release);
+            emit(&app, json!({ "kind": "focus-end", "ok": false }));
+            tokio::time::sleep(FADE_SHOWN).await;
+            if FOCUS_GEN.load(Ordering::Acquire) != gen || SESSION.lock().is_some() {
+                return;
             }
         }
+        rest(&app, gen).await;
     });
+}
+
+/// Hide the layer, then close its window after a long idle (it is a whole renderer process).
+async fn rest(app: &AppHandle, gen: u64) {
+    if let Some(w) = app.get_webview_window("ink") {
+        let _ = w.hide();
+    }
+    tokio::time::sleep(KEEP_WINDOW).await;
+    let idle = LAST_USE.lock().map(|t| t.elapsed() >= KEEP_WINDOW).unwrap_or(true);
+    if idle && SESSION.lock().is_none() && FOCUS_GEN.load(Ordering::Acquire) == gen {
+        if let Some(w) = app.get_webview_window("ink") {
+            let _ = w.close();
+        }
+    }
+}
+
+/// The run ended: the cue on screen leaves, after a white check and "Done" when it finished
+/// (`ok`), with a plain fade otherwise. Nothing happens when no cue is up.
+pub fn finish(app: &AppHandle, ok: bool) {
+    // A held cue is let go whatever else is true (a recording that took the layer clears it).
+    let held = HOLD.swap(0, Ordering::AcqRel) != 0;
+    let shown = held || LAST_FOCUS.lock().as_ref().is_some_and(|(at, _)| at.elapsed() < CUE_SHOWN);
+    *LAST_FOCUS.lock() = None;
+    if !shown || SESSION.lock().is_some() || app.get_webview_window("ink").is_none() {
+        return;
+    }
+    let gen = FOCUS_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    *LAST_USE.lock() = Some(Instant::now());
+    emit(app, json!({ "kind": "focus-end", "ok": ok }));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(if ok { DONE_SHOWN } else { FADE_SHOWN }).await;
+        if FOCUS_GEN.load(Ordering::Acquire) != gen || SESSION.lock().is_some() {
+            return;
+        }
+        rest(&app, gen).await;
+    });
+}
+
+/// Let go of a cue held for the user's yes: they answered, stopped it or closed the card.
+/// Does nothing when no cue is being held.
+pub fn dismiss() {
+    if HOLD.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if let Some(app) = APP.get() {
+        finish(app, false);
+    }
 }
 
 // ---------- the window ----------
 
+/// Whether a window's frame is exactly a display's rectangle.
+pub(crate) fn covers(window: (i32, i32, i32, i32), display: (i32, i32, i32, i32)) -> bool {
+    window == display
+}
+
 /// Build the ink window if needed, cover the display with it and show it without taking focus.
-fn place_window(app: &AppHandle, (x, y, w, h): (i32, i32, i32, i32)) -> Option<tauri::WebviewWindow> {
+///
+/// The window is put in place in physical pixels and then checked. Moving it to a display with
+/// another scaling makes Windows tell it its scaling changed while it is still being moved, and
+/// the window then resizes itself to keep its size in scaled units, which leaves it larger or
+/// smaller than the display it landed on. So the frame is read back and set again until it is the
+/// display's own (the second time it is already on that display, and nothing rescales it).
+fn place_window(app: &AppHandle, display: (i32, i32, i32, i32)) -> Option<tauri::WebviewWindow> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW};
+    let (x, y, w, h) = display;
     let win = match app.get_webview_window("ink") {
         Some(w) => w,
         None => build_window(app)?,
     };
-    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-    let _ = win.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
-    crate::show_no_activate(&win);
+    let Some(hwnd) = crate::hwnd_of(&win) else {
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        let _ = win.set_size(tauri::PhysicalSize::new(w as u32, h as u32));
+        crate::show_no_activate(&win);
+        return Some(win);
+    };
+    for attempt in 0..4 {
+        unsafe {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok() && covers((r.left, r.top, r.right - r.left, r.bottom - r.top), display) {
+                if attempt > 0 {
+                    log::info!("ink: placed on the display at {x},{y} ({w}x{h}) on try {}", attempt + 1);
+                }
+                return Some(win);
+            }
+        }
+    }
+    log::warn!("ink: the layer would not take the display at {x},{y} ({w}x{h})");
     Some(win)
 }
 
@@ -808,6 +1002,96 @@ mod tests {
             (300.0 + if (i / 8) % 2 == 0 { s } else { 63.0 - s }, 300.0 + leg * 2.0)
         }).collect();
         assert!(matches!(feed(&mut d, &zig), Some(Hit::Scribble(..))));
+    }
+
+    // ---------- app control cues: which display, and where on it ----------
+
+    /// Main display 2560x1440 at 0,0; a 4K one to its left at 150% (so a negative corner); a
+    /// 1080p one above the main.
+    const MAIN: (i32, i32, i32, i32) = (0, 0, 2560, 1440);
+    const LEFT: (i32, i32, i32, i32) = (-3840, -360, 3840, 2160);
+    const ABOVE: (i32, i32, i32, i32) = (320, -1080, 1920, 1080);
+
+    #[test]
+    fn a_cue_is_drawn_on_the_display_its_control_is_on() {
+        let all = [MAIN, LEFT, ABOVE];
+        // Where the pointer lands decides, whatever the rectangle says.
+        assert_eq!(pick_display(&all, (100, 100, 80, 30), Some((-200, 500))), Some(1));
+        assert_eq!(pick_display(&all, (-3000, 0, 80, 30), Some((400, -20))), Some(2));
+        // The edges belong to one display each: the main one starts at 0, the left one ends at -1.
+        assert_eq!(pick_display(&all, (0, 0, 1, 1), Some((0, 700))), Some(0));
+        assert_eq!(pick_display(&all, (0, 0, 1, 1), Some((-1, 700))), Some(1));
+        assert_eq!(pick_display(&all, (0, 0, 1, 1), Some((2559, 1439))), Some(0));
+        // No point: the display holding most of the control.
+        assert_eq!(pick_display(&all, (-2000, 200, 300, 40), None), Some(1));
+        assert_eq!(pick_display(&all, (-100, 500, 300, 40), None), Some(0), "two thirds of it is on the main display");
+        assert_eq!(pick_display(&all, (-250, 500, 300, 40), None), Some(1));
+        assert_eq!(pick_display(&all, (600, -40, 200, 60), None), Some(2), "40 of its 60 rows are on the one above");
+        // An even split goes to the first listed, so it never flickers between two.
+        assert_eq!(pick_display(&all, (-150, 500, 300, 40), None), Some(0));
+        // A point on no display (a window dragged out of sight) falls back to the rectangle.
+        assert_eq!(pick_display(&all, (-2000, 200, 300, 40), Some((9000, 9000))), Some(1));
+        // Wholly off every display: the nearest one.
+        assert_eq!(pick_display(&all, (5000, 600, 200, 100), None), Some(0));
+        assert_eq!(pick_display(&all, (-9000, 0, 200, 100), None), Some(1));
+        assert_eq!(pick_display(&all, (900, -4000, 200, 100), None), Some(2));
+        assert_eq!(pick_display(&[], (0, 0, 10, 10), Some((1, 1))), None);
+        assert_eq!(pick_display(&[MAIN], (-500, -500, 10, 10), None), Some(0));
+    }
+
+    #[test]
+    fn a_cue_is_placed_in_its_display_s_own_pixels() {
+        // On the left display a control at screen -3000,-100 is 840 px in and 260 px down.
+        assert_eq!(relative((-3000, -100, 120, 44), LEFT), (840, 260, 120, 44));
+        assert_eq!(relative((400, -1000, 50, 20), ABOVE), (80, 80, 50, 20));
+        assert_eq!(relative((10, 20, 30, 40), MAIN), (10, 20, 30, 40));
+        // Every corner of a display maps onto the layer's own corners.
+        for d in [MAIN, LEFT, ABOVE] {
+            assert_eq!(relative(d, d), (0, 0, d.2, d.3));
+            assert_eq!(relative((d.0 + d.2 - 1, d.1 + d.3 - 1, 1, 1), d), (d.2 - 1, d.3 - 1, 1, 1));
+        }
+    }
+
+    #[test]
+    fn the_page_is_sent_the_step_relative_to_the_display() {
+        let c = Cue {
+            act: "click",
+            rect: (-3000, -100, 120, 44),
+            point: Some((-2940, -78)),
+            label: "Clicking “Send”",
+            step: 3,
+            window: Some((-3500, -300, 1600, 1200)),
+            ..Default::default()
+        };
+        let p = cue_payload(&c, LEFT);
+        assert_eq!(p, json!({ "kind": "focus", "act": "click", "x": 840, "y": 260, "w": 120, "h": 44, "label": "Clicking “Send”", "step": 3, "hold": false, "px": 900, "py": 282, "win": [340, 60, 1600, 1200] }));
+        // Keys and a direction ride along only when the step has them; a held cue says so.
+        let k = cue_payload(&Cue { act: "key", rect: (0, 0, 800, 600), keys: "Ctrl+K Ctrl+S", step: 1, ..Default::default() }, MAIN);
+        assert_eq!(k["keys"], "Ctrl+K Ctrl+S");
+        assert!(k.get("px").is_none() && k.get("dir").is_none() && k.get("win").is_none());
+        let s = cue_payload(&Cue { act: "scroll", rect: (0, 0, 800, 600), dir: "down", ..Default::default() }, MAIN);
+        assert_eq!(s["dir"], "down");
+        assert!(s.get("keys").is_none());
+        let h = cue_payload(&Cue { act: "confirm", rect: (5, 5, 10, 10), hold: true, ..Default::default() }, MAIN);
+        assert_eq!(h["hold"], true);
+    }
+
+    #[test]
+    fn the_layer_counts_as_placed_only_when_it_is_exactly_the_display() {
+        assert!(covers(LEFT, LEFT));
+        // What a scaling change during the move leaves behind: right corner, wrong size.
+        assert!(!covers((-3840, -360, 5760, 3240), LEFT));
+        assert!(!covers((-3840, -360, 2560, 1440), LEFT));
+        assert!(!covers((-3839, -360, 3840, 2160), LEFT));
+    }
+
+    /// The layer is closed when unused, never kept: the idle cost of app control is nothing.
+    #[test]
+    fn a_cue_never_outlives_its_time_and_the_window_is_closed_when_idle() {
+        assert!(CUE_SHOWN <= Duration::from_millis(2500));
+        assert!(DONE_SHOWN <= Duration::from_millis(1500) && FADE_SHOWN <= Duration::from_millis(400));
+        assert!(HOLD_MAX < Duration::from_secs(180), "a held cue goes before its question expires");
+        assert_eq!(KEEP_WINDOW, Duration::from_secs(300));
     }
 
     #[test]

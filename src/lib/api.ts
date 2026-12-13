@@ -77,6 +77,8 @@ export interface Settings {
   overlayPosition: "bottomCenter" | "topCenter";
   pillStyle: "dock" | "compact" | "minimal";
   answersPosition: "withPill" | "leftEdge" | "rightEdge" | "hidden";
+  /** Show the subtle resting obsidian tab on the screen edge when Assistant history is docked to an edge. */
+  edgeSliver: boolean;
   assistantPosition: "withPill" | "topCenter" | "bottomCenter";
   /** Dictation animation visual in the pill / notch. */
   voiceVisual: "aurora" | "bars" | "halftone";
@@ -119,6 +121,8 @@ export interface Settings {
   assistantMemory: boolean;
   /** Pick up durable facts from conversations without being asked. */
   assistantAutoMemory: boolean;
+  /** Opt-in: also scan dictated text locally for plain first-person durable facts. */
+  assistantDictationMemory: boolean;
   /** Loudness of the alarm sound, 0–1. */
   alarmVolume: number;
   connectors: Connector[];
@@ -301,8 +305,26 @@ export interface Fact {
   created: string;
   /** Never changed or let go automatically. */
   locked: boolean;
-  /** Picked up from a conversation rather than told or typed in. */
+  /** Picked up automatically rather than told or typed in. */
   learned: boolean;
+  /** Category tag ("person", "place", "work", "routine", "tool", "preference", or ""). */
+  kind?: string;
+  /** Origin ("", "ask", or "dictation"). */
+  source?: string;
+  /** How many times later exchanges confirmed or relied on this fact. */
+  uses?: number;
+}
+
+export interface MemoryChange {
+  changeId: number;
+  op: "added" | "updated" | "forgot";
+  id: number;
+  text: string;
+}
+
+export interface MemoryEventPayload {
+  changes: MemoryChange[];
+  onCard: boolean;
 }
 
 export interface Reminder {
@@ -352,7 +374,7 @@ export interface Source {
 
 /** The overlay conversation card's event stream. */
 export type AssistantEvent =
-  | { kind: "start"; question: string; newThread: boolean; app: string; reminder: boolean }
+  | { kind: "start"; turn?: number; question: string; newThread: boolean; app: string; reminder: boolean }
   | { kind: "delta"; text: string }
   | { kind: "tool"; id: string; label: string; state: "running" | "ok" | "failed" | "ask" }
   | { kind: "sources"; items: Source[] }
@@ -364,7 +386,16 @@ export type AssistantEvent =
   /** A button on the answer card that opens part of the app ("openCalendar", "openNote:12"). */
   | { kind: "action"; action: string; label: string }
   /** The card's title for this turn in place of "Reminder" ("Research ready"). */
-  | { kind: "heading"; title: string };
+  | { kind: "heading"; title: string }
+  /** Automatic memory updates applied after a turn, rendered as quiet chips with Undo. */
+  | { kind: "memory"; turn: number; changes: MemoryChange[] }
+  /** App control at work in another app: which app, the step it is on and what that step does.
+   *  `id` is the tool row it belongs to; `step` counts from 1 (0 while the app is opening) up to
+   *  `max`, the most steps one run takes. */
+  | { kind: "operate"; id: string; app: string; step: number; max: number; act: OperateAct; label: string; state: OperateState };
+
+export type OperateAct = "" | "read" | "launch" | "click" | "double" | "right" | "hover" | "type" | "key" | "scroll" | "window" | "wait";
+export type OperateState = "reading" | "acting" | "confirm" | "done" | "failed" | "stopped";
 
 export interface Entry {
   id: number;
@@ -567,6 +598,8 @@ export const api = {
   memoryList: () => invoke<Fact[]>("memory_list"),
   memoryAdd: (text: string) => invoke<number | null>("memory_add", { text }),
   memoryUpdate: (id: number, text: string) => invoke<boolean>("memory_update", { id, text }),
+  memoryKeep: (id: number) => invoke<boolean>("memory_keep", { id }),
+  memoryUndo: (changeId: number) => invoke<boolean>("memory_undo", { changeId }),
   memoryDelete: (id: number) => invoke<boolean>("memory_delete", { id }),
   memoryClear: () => invoke<void>("memory_clear"),
   memoryLock: (id: number, locked: boolean) => invoke<boolean>("memory_lock", { id, locked }),

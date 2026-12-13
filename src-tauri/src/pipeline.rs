@@ -711,11 +711,10 @@ async fn on_tick(app: &AppHandle, state: &Arc<AppState>, rec: &mut Option<Record
     let level = state.audio.level();
     r.peak_level = r.peak_level.max(level);
     let _ = app.emit_to("overlay", "vellum://level", level);
-    // Home's try-it stage shows the same wave whenever the main window is open, minimised too, so
-    // a window restored mid-dictation shows the live wave at once. The main window is never
-    // hidden, only minimised or closed, so this needs no UI-thread round trip (`is_visible`
-    // waited on one every tick, and said yes while minimised).
-    if app.get_webview_window("main").is_some() {
+    // Home's try-it stage shows the same wave while the main window is visible. Skip emitting
+    // 21 Hz level ticks while minimised behind the taskbar (memory::main_resized tracks that
+    // lock-free without a UI-thread round trip).
+    if !crate::memory::main_is_minimised() && app.get_webview_window("main").is_some() {
         let _ = app.emit_to("main", "vellum://level", level);
     }
 
@@ -1501,6 +1500,9 @@ async fn process(app: &AppHandle, state: &Arc<AppState>, mut r: Recording, mut r
         let (process, path) = (r.ctx.process.clone(), r.ctx.path.clone());
         tokio::task::spawn_blocking(move || crate::appicon::remember(&process, &path));
     }
+    if r.mode == Action::Dictate && s.assistant_memory && s.assistant_auto_memory && s.assistant_dictation_memory {
+        crate::curator::note_dictation(&final_text, &r.ctx);
+    }
     *state.overlay_result.lock() = Some((final_text.clone(), r.ctx.clone()));
     if let Ok(o) = &outcome {
         if unpasted {
@@ -1669,7 +1671,7 @@ fn position_overlay_on_monitor(app: &AppHandle, anchor: OverlayAnchor, mon: wind
     }
     let wa = mi.rcWork;
     let work = (wa.left, wa.top, wa.right, wa.bottom);
-    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(520, 440));
+    let size = w.outer_size().unwrap_or(tauri::PhysicalSize::new(520, 520));
     let from = w.scale_factor().unwrap_or(1.0);
     // An unknown monitor DPI keeps the window's own scale: placed as before this change.
     let to = if dpi == 0 { from } else { f64::from(dpi) / 96.0 };

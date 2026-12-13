@@ -65,6 +65,13 @@ export const icons = {
   timer: s(`${bars([7.5, 2.45, 5])}${f("M10 11.25V7.5a3.75 3.75 0 0 1 3.75 3.75Z")}<circle cx="10" cy="11.25" r="5.75"/><path d="M10 4.05v1.5"/>`),
   eye: s(`<circle cx="10" cy="10" r="2.25" fill="currentColor" stroke="none"/><path d="M2.25 10Q10 2.25 17.75 10 10 17.75 2.25 10Z"/>`),
   pin: s(`${bars([6.25, 2.45, 7.5])}<path d="M8.25 4.05v4.2l-3 3.5h9.5l-3-3.5v-4.2"/><path d="M10 11.75v6"/>`),
+  // app control: what a step does in another app
+  /** The pointer: a solid arrow head on its tail. */
+  pointer: s(f("M5 2.5v13.75l3.4-3.1 2.2 4.6 2.15-1-2.2-4.6h4.7Z")),
+  /** Typing: the text caret beside the line it writes. */
+  textCaret: s(`${bars([2.5, 7.45, 6.25], [2.5, 10.95, 3.75])}<path d="M12 4.25h4.5M14.25 4.25v11.5M12 15.75h4.5"/>`),
+  /** Scrolling: a chevron each way. */
+  scroll: s(`<path d="m5.75 8 4.25-4.25L14.25 8M5.75 12l4.25 4.25L14.25 12"/>`),
 
   // states
   /** A shield with a solid chief; the tick is its last path (Settings draws it in). */

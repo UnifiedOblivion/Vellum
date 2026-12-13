@@ -40,6 +40,22 @@ fn set_level(w: &WebviewWindow, low: bool) {
 
 static MAIN_MINIMISED: AtomicBool = AtomicBool::new(false);
 
+/// True while the main window is minimised behind the taskbar so callers (e.g. `pipeline.rs`
+/// 21 Hz audio level ticks) can skip dead IPC emissions to a hidden WebView2 page.
+pub fn main_is_minimised() -> bool {
+    MAIN_MINIMISED.load(Ordering::Relaxed)
+}
+
+/// Hint Windows' memory manager to shed cold pages from Vellum's own working set into Standby RAM
+/// once idle or after the main window minimises/closes. Hot pages stay resident; zero disk I/O.
+fn trim_working_set() {
+    use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 /// The main window was resized, which includes being minimised and restored. wry never tells
 /// WebView2 a minimised window is out of sight, so it kept painting, running animations and timers
 /// at full rate behind the taskbar (measured: 146 frames a second while minimised). Minimised, the
@@ -81,6 +97,7 @@ pub fn main_resized(app: &AppHandle) {
             }
             if minimised {
                 let _ = controller.SetIsVisible(false);
+                trim_working_set();
             }
         });
     });
@@ -109,6 +126,7 @@ pub fn main_showing(w: &WebviewWindow) {
 /// The main window closed: the next one starts out restored.
 pub fn main_closed() {
     MAIN_MINIMISED.store(false, Ordering::SeqCst);
+    trim_working_set();
 }
 
 /// Something is about to be drawn: full resources now.
@@ -139,6 +157,7 @@ pub fn overlay_idle_soon(app: &AppHandle) {
                 if let Some(w) = h.get_webview_window("overlay") {
                     set_level(&w, true);
                 }
+                trim_working_set();
             }
         });
     });

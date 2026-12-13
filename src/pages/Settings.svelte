@@ -19,7 +19,7 @@
   import VoiceOrb from "../components/VoiceOrb.svelte";
   import PageActions from "../components/PageActions.svelte";
   import AccentPicker from "../components/AccentPicker.svelte";
-  import { SECTIONS, SETTINGS, sectionFor, match, cut, type SettingRef } from "../lib/settings-index";
+  import { SECTIONS, SETTINGS, sectionFor, settingWhere, match, cut, type SettingRef } from "../lib/settings-index";
   import { CLEANUP_MODELS, DEFAULT_CLEANUP_MODEL, MEASURED_ON } from "../lib/cleanup-models";
   import { toast } from "../lib/toast.svelte";
   import { applyMotion } from "../lib/motion";
@@ -34,12 +34,15 @@
     at = 0,
     find = null,
     onkeychange,
+    onopensetting,
   }: {
     section?: string | null;
     at?: number;
     /** A setting to point at once its section is showing (the command palette), by its label. */
     find?: { label: string; at: number } | null;
     onkeychange?: (has: boolean) => void;
+    /** Open a setting that lives on another page (Assistant or Connectors). */
+    onopensetting?: (section: string, label: string) => void;
   } = $props();
 
   const s = $derived(store.settings!);
@@ -102,7 +105,7 @@
   const hits = $derived.by(() => {
     const q = query.trim();
     if (!q) return [];
-    const name = (x: SettingRef) => (x.section === "calendar" ? "Connectors" : (sections.find((y) => y.id === x.section)?.label ?? ""));
+    const name = (x: SettingRef) => settingWhere(x.section);
     return SETTINGS.map((x) => ({ x, where: name(x), n: Math.max(match(x.label, q) * 2, match(`${name(x)} ${x.label} ${x.words}`, q)) }))
       .filter((h) => h.n > 0)
       .sort((a, b) => b.n - a.n);
@@ -124,7 +127,11 @@
     pointTimer = window.setTimeout(() => row.classList.remove("found"), 1800);
   }
   async function openHit(x: SettingRef) {
-    if (x.section === "calendar") return void emit("vellum://navigate", "calendar");
+    if (x.section === "calendar" || x.section.startsWith("assistant:")) {
+      query = "";
+      if (onopensetting) return void onopensetting(x.section, x.label);
+      return void emit("vellum://navigate", x.section);
+    }
     await show(x.section);
     await pointAt(x.label);
   }
@@ -770,6 +777,66 @@
           </div>
         {:else if active === "appearance"}
           <h3 class="group-title">Pill &amp; widgets</h3>
+          {@const assistTop = s.assistantPosition === "topCenter" || (s.assistantPosition === "withPill" && s.overlayPosition === "topCenter")}
+          {@const edgeDocked = s.answersPosition === "leftEdge" || s.answersPosition === "rightEdge"}
+          <div class="desk-preview" aria-hidden="true">
+            <div class="dp-screen">
+              {#if s.overlayPosition === "topCenter" || assistTop}
+                <div class="dp-top-notch" class:expanded={s.livePreview || assistTop} class:atmospheric={s.notchSurface === "atmospheric"} class:style-compact={s.pillStyle === "compact"} class:style-minimal={s.pillStyle === "minimal"}>
+                  <span class="dp-ear left"></span>
+                  <span class="dp-ear right"></span>
+                  <div class="dp-notch-bar">
+                    <span class="dp-wisp-reed"></span>
+                    {#if s.overlayPosition === "topCenter" && s.answersPosition === "withPill"}
+                      <span class="dp-inline-ans"></span>
+                    {/if}
+                    <span class="dp-bar-meta"></span>
+                  </div>
+                  {#if s.livePreview || assistTop}
+                    <div class="dp-notch-card">
+                      <span class="dp-line lg"></span>
+                      <span class="dp-line sm"></span>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+              {#if edgeDocked}
+                <div class="dp-edge" class:left={s.answersPosition === "leftEdge"} class:right={s.answersPosition === "rightEdge"} class:ghost={!s.edgeSliver}>
+                  <span class="dp-edge-sliver">
+                    <i></i><i class="mid"></i><i></i>
+                  </span>
+                </div>
+              {/if}
+              {#if s.overlayPosition === "bottomCenter"}
+                <div class="dp-bottom-stack">
+                  {#if s.livePreview || !assistTop}
+                    <div class="dp-float-card" class:atmospheric={s.notchSurface === "atmospheric"}>
+                      <span class="dp-line lg"></span>
+                      <span class="dp-line sm"></span>
+                    </div>
+                  {/if}
+                  <div class="dp-bottom-row">
+                    {#if s.answersPosition === "withPill"}
+                      <span class="dp-ans-chip"></span>
+                    {/if}
+                    <span class="dp-pill" class:style-compact={s.pillStyle === "compact"} class:style-minimal={s.pillStyle === "minimal"} class:muted={s.idlePill === "never"}>
+                      <span class="dp-pill-wave"></span>
+                    </span>
+                  </div>
+                </div>
+              {/if}
+              <div class="dp-taskbar"></div>
+            </div>
+            <div class="dp-summary">
+              <div class="dp-sum-title">Desktop layout</div>
+              <dl class="dp-facts">
+                <div><dt>Dictation</dt><dd>{s.overlayPosition === "topCenter" ? "Top notch" : "Bottom pill"} · {s.pillStyle === "minimal" ? "Minimal" : s.pillStyle === "compact" ? "Compact" : "Dock"}</dd></div>
+                <div><dt>Assistant</dt><dd>{assistTop ? "Top hardware notch" : "Bottom obsidian card"}</dd></div>
+                <div><dt>History</dt><dd>{s.answersPosition === "leftEdge" ? (s.edgeSliver ? "Left edge tab" : "Left edge hover") : s.answersPosition === "rightEdge" ? (s.edgeSliver ? "Right edge tab" : "Right edge hover") : s.answersPosition === "withPill" ? "With pill" : "Off"}</dd></div>
+                <div><dt>Surface</dt><dd>{s.notchSurface === "atmospheric" ? "Atmospheric horizon" : "Matte obsidian"}</dd></div>
+              </dl>
+            </div>
+          </div>
           <div class="rows">
             <div class="row">
               <div>
@@ -825,19 +892,25 @@
               </div>
             </div>
             <div class="row">
-              <div><div class="row-label">Overlay position</div></div>
+              <div>
+                <div class="row-label">Overlay position</div>
+                <div class="row-help">
+                  {#if s.overlayPosition === "topCenter"}Docks flush against the top screen bezel as a macOS-style hardware notch with concave shoulders.
+                  {:else}Floats as a machined obsidian pill centered just above the Windows taskbar.{/if}
+                </div>
+              </div>
               <div class="row-control">
-                <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom" }, { value: "topCenter", label: "Top" }]} />
+                <Segmented label="Overlay position" bind:value={s.overlayPosition} onchange={save} options={[{ value: "bottomCenter", label: "Bottom pill" }, { value: "topCenter", label: "Top notch" }]} />
               </div>
             </div>
             <div class="row">
               <div>
                 <div class="row-label">Assistant history</div>
                 <div class="row-help">
-                  {#if s.answersPosition === "leftEdge"}A slim tab rests on the left screen edge — hover to slide out day-grouped answers, and move away to auto-close (unless pinned).
-                  {:else if s.answersPosition === "rightEdge"}A slim tab rests on the right screen edge — hover to slide out day-grouped answers, and move away to auto-close (unless pinned).
+                  {#if s.answersPosition === "leftEdge"}{s.edgeSliver ? "A slim obsidian tab rests on the left screen edge — hover to slide out past answers, and move away to close (unless pinned)." : "Hover the middle of the left screen edge to slide out past answers, and move away to close (unless pinned)."}
+                  {:else if s.answersPosition === "rightEdge"}{s.edgeSliver ? "A slim obsidian tab rests on the right screen edge — hover to slide out past answers, and move away to close (unless pinned)." : "Hover the middle of the right screen edge to slide out past answers, and move away to close (unless pinned)."}
                   {:else if s.answersPosition === "hidden"}Hidden from the desktop overlay. Past answers stay saved in History.
-                  {:else}Appears as an Answers button beside the pill when you hover over it.{/if}
+                  {:else}{s.overlayPosition === "topCenter" ? "Shows an Answers button right inside the top notch when you hover over it." : "Appears as an Answers button beside the pill when you hover over it."}{/if}
                 </div>
               </div>
               <div class="row-control">
@@ -846,12 +919,27 @@
                   bind:value={s.answersPosition}
                   onchange={save}
                   options={[
-                    { value: "withPill", label: "With pill" },
                     { value: "leftEdge", label: "Left edge" },
                     { value: "rightEdge", label: "Right edge" },
+                    { value: "withPill", label: "With pill" },
                     { value: "hidden", label: "Off" },
                   ]}
                 />
+              </div>
+            </div>
+            <div class="row" class:dim-row={!edgeDocked}>
+              <div>
+                <div class="row-label">Show edge tab at rest</div>
+                <div class="row-help">
+                  {#if edgeDocked}
+                    Keep a slim obsidian tab visible on the {s.answersPosition === "leftEdge" ? "left" : "right"} screen edge. Turn off to keep the edge clear until you hover it.
+                  {:else}
+                    Available when Assistant history is set to Left edge or Right edge.
+                  {/if}
+                </div>
+              </div>
+              <div class="row-control">
+                <Switch label="Show edge tab at rest" disabled={!edgeDocked} bind:checked={s.edgeSliver} onchange={save} />
               </div>
             </div>
             <div class="row">
@@ -870,7 +958,7 @@
                   onchange={save}
                   options={[
                     { value: "withPill", label: "With pill" },
-                    { value: "topCenter", label: "Top" },
+                    { value: "topCenter", label: "Top notch" },
                     { value: "bottomCenter", label: "Bottom" },
                   ]}
                 />
@@ -2202,7 +2290,307 @@
     flex: 1;
     min-width: 0;
   }
+  /* Live desktop widget layout preview in Settings › Appearance (16:9 monitor silhouette,
+     strictly neutral obsidian desktop, pure CSS, zero idle animations). */
+  .dim-row .row-label,
+  .dim-row .row-help {
+    opacity: 0.52;
+  }
+  .desk-preview {
+    margin-bottom: 12px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .dp-screen {
+    position: relative;
+    flex: none;
+    width: 248px;
+    height: 140px;
+    border-radius: 8px;
+    overflow: hidden;
+    background:
+      radial-gradient(85% 90% at 24% 16%, rgb(255 255 255 / 0.05), transparent 62%),
+      linear-gradient(180deg, #17171d 0%, #101015 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.08),
+      inset 0 1px 0 rgb(255 255 255 / 0.09);
+  }
+  .dp-top-notch {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 68px;
+    padding: 3px 4px 4px;
+    border-radius: 0 0 8px 8px;
+    background: #000000;
+    transition: width 220ms var(--ease-out);
+  }
+  .dp-top-notch.expanded {
+    width: 118px;
+    border-radius: 0 0 11px 11px;
+  }
+  .dp-top-notch.style-compact:not(.expanded) {
+    width: 54px;
+  }
+  .dp-top-notch.style-minimal:not(.expanded) {
+    width: 42px;
+    padding-bottom: 2px;
+  }
+  .dp-ear {
+    position: absolute;
+    top: 0;
+    width: 7px;
+    height: 7px;
+    overflow: hidden;
+  }
+  .dp-ear::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 0 100%, transparent 6.5px, #000000 7px);
+  }
+  .dp-ear.left {
+    left: -6.5px;
+  }
+  .dp-ear.right {
+    right: -6.5px;
+    transform: scaleX(-1);
+  }
+  .dp-notch-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 11px;
+    padding: 0 3px;
+  }
+  .dp-wisp-reed {
+    width: 8px;
+    height: 3px;
+    border-radius: 1.5px;
+    background: linear-gradient(90deg, var(--live-2), #fff8ec);
+    flex: none;
+  }
+  .dp-inline-ans {
+    width: 14px;
+    height: 5px;
+    border-radius: 2.5px;
+    background: rgb(255 255 255 / 0.18);
+  }
+  .dp-bar-meta {
+    margin-left: auto;
+    width: 14px;
+    height: 3px;
+    border-radius: 1.5px;
+    background: rgb(255 255 255 / 0.24);
+  }
+  .dp-notch-card {
+    margin-top: 2px;
+    padding: 6px 7px 7px;
+    border-radius: 6px;
+    background: #0a0a0e;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .dp-top-notch.atmospheric .dp-notch-card,
+  .dp-float-card.atmospheric {
+    background:
+      radial-gradient(110% 60% at 50% 118%, rgb(var(--live-rgb) / 0.1) 0%, rgb(var(--live-deep-rgb) / 0.04) 46%, transparent 74%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.1);
+  }
+  .dp-line {
+    display: block;
+    height: 3px;
+    border-radius: 1.5px;
+    background: rgb(244 244 246 / 0.52);
+  }
+  .dp-line.lg {
+    width: 82%;
+  }
+  .dp-line.sm {
+    width: 54%;
+    background: rgb(244 244 246 / 0.26);
+  }
+  .dp-edge {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+  }
+  .dp-edge.left {
+    left: 0;
+  }
+  .dp-edge.right {
+    right: 0;
+  }
+  .dp-edge-sliver {
+    width: 7px;
+    height: 34px;
+    background: #000000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2.5px;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+  }
+  .dp-edge.left .dp-edge-sliver {
+    border-radius: 0 4px 4px 0;
+  }
+  .dp-edge.right .dp-edge-sliver {
+    border-radius: 4px 0 0 4px;
+  }
+  .dp-edge-sliver i {
+    width: 1.5px;
+    height: 4px;
+    border-radius: 1px;
+    background: rgb(244 244 246 / 0.48);
+  }
+  .dp-edge-sliver i.mid {
+    height: 6px;
+    background: rgb(244 244 246 / 0.86);
+  }
+  .dp-edge.ghost .dp-edge-sliver {
+    background: transparent;
+    border: 1px dashed rgb(255 255 255 / 0.24);
+    box-shadow: none;
+  }
+  .dp-edge.ghost .dp-edge-sliver i {
+    opacity: 0.35;
+  }
+  .dp-bottom-stack {
+    position: absolute;
+    bottom: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .dp-float-card {
+    width: 112px;
+    padding: 6px 7px;
+    border-radius: 6px;
+    background: #0a0a0e;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.1),
+      0 6px 14px rgb(0 0 0 / 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .dp-bottom-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .dp-ans-chip {
+    width: 22px;
+    height: 11px;
+    border-radius: 999px;
+    background: #0b0b0f;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+  }
+  .dp-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 12px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: #09090b;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.22),
+      0 3px 10px rgb(0 0 0 / 0.65);
+  }
+  .dp-pill.style-compact {
+    height: 10px;
+    padding: 0 5px;
+  }
+  .dp-pill.style-minimal {
+    height: 6px;
+    padding: 0 7px;
+  }
+  .dp-pill.muted {
+    opacity: 0.4;
+  }
+  .dp-pill-wave {
+    width: 24px;
+    height: 2px;
+    border-radius: 1px;
+    background: linear-gradient(90deg, rgb(var(--live-rgb) / 0.45), #ffffff, rgb(var(--live-rgb) / 0.45));
+  }
+  .dp-taskbar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    background: rgb(255 255 255 / 0.04);
+    border-top: 1px solid rgb(255 255 255 / 0.06);
+  }
+  .dp-summary {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .dp-sum-title {
+    font: 600 12.5px/1.2 var(--face-ui);
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+  .dp-facts {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .dp-facts > div {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    font: 450 12px/1.3 var(--face-ui);
+  }
+  .dp-facts dt {
+    width: 66px;
+    flex: none;
+    color: var(--text-3);
+  }
+  .dp-facts dd {
+    margin: 0;
+    color: var(--text-2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   @media (forced-colors: active) {
+    .desk-preview,
+    .dp-screen,
+    .dp-top-notch,
+    .dp-pill,
+    .dp-edge-sliver,
+    .dp-float-card {
+      border: 1px solid CanvasText;
+      box-shadow: none;
+    }
+    .dp-ear {
+      display: none;
+    }
     .pill-preview,
     .pp-lead {
       border: 1px solid CanvasText;

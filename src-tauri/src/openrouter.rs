@@ -364,11 +364,7 @@ fn is_length_truncated(choice: &Value) -> bool {
             .is_some_and(|r| r.eq_ignore_ascii_case("length") || r.eq_ignore_ascii_case("max_tokens"))
 }
 
-pub async fn chat(key: &str, model: &str, messages: &[ChatMessage], o: &ChatOptions) -> Result<(String, u64), OrError> {
-    chat_priced(key, model, messages, o).await.map(|(text, ms, _)| (text, ms))
-}
-
-/// `chat`, plus what OpenRouter charged for the call in USD (0 when it doesn't say).
+/// Chat completion plus what OpenRouter charged for the call in USD (0 when it doesn't say).
 pub async fn chat_priced(key: &str, model: &str, messages: &[ChatMessage], o: &ChatOptions) -> Result<(String, u64, f64), OrError> {
     let r = chat_priced_detailed(key, model, messages, o).await?;
     Ok((r.text, r.ms, r.cost))

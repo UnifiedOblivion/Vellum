@@ -24,7 +24,40 @@ export const sectionFor = (id: string | null | undefined): SectionId | null =>
  *  (a section drawn as a card, like Account, has no row to point at and just opens). `words` are
  *  other things someone might type for it. The calendar is listed too, though it lives on the
  *  Connectors page. */
-export type SettingRef = { label: string; section: SectionId | "calendar"; words: string };
+export type AssistantSection = "assistant:overview" | "assistant:voice" | "assistant:memory" | "assistant:reminders";
+export type SettingTarget = SectionId | "calendar" | AssistantSection;
+export type SettingRef = { label: string; section: SettingTarget; words: string };
+
+const ASSISTANT_VIEW_LABEL: Record<AssistantSection, string> = {
+  "assistant:overview": "Overview",
+  "assistant:voice": "Voice",
+  "assistant:memory": "Memory",
+  "assistant:reminders": "Reminders",
+};
+
+/** Human-readable breadcrumb path for any indexed setting (e.g. "Settings › Appearance", "Assistant › Memory"). */
+export function settingPath(section: SettingTarget): string {
+  if (section === "calendar") return "Connectors";
+  if (section in ASSISTANT_VIEW_LABEL) return `Assistant › ${ASSISTANT_VIEW_LABEL[section as AssistantSection]}`;
+  return `Settings › ${SECTIONS.find((s) => s.id === section)?.label ?? ""}`;
+}
+
+/** Short area label used beside results in Settings' "Find a setting" list. */
+export function settingWhere(section: SettingTarget): string {
+  if (section === "calendar") return "Connectors";
+  if (section in ASSISTANT_VIEW_LABEL) return `Assistant · ${ASSISTANT_VIEW_LABEL[section as AssistantSection]}`;
+  return SECTIONS.find((s) => s.id === section)?.label ?? "";
+}
+
+/** Icon representing the section a setting lives in. */
+export function settingIcon(section: SettingTarget): IconName {
+  if (section === "calendar") return "calendar";
+  if (section === "assistant:voice") return "voice";
+  if (section === "assistant:reminders") return "alarm";
+  if (section.startsWith("assistant:")) return "spark";
+  return SECTIONS.find((s) => s.id === section)?.icon ?? "gear";
+}
+
 export const SETTINGS: SettingRef[] = [
   { label: "OpenRouter API key", section: "account", words: "key replace remove credential sign in" },
   { label: "Credit left", section: "account", words: "balance money spend budget openrouter" },
@@ -47,8 +80,9 @@ export const SETTINGS: SettingRef[] = [
 
   { label: "Show the pill", section: "appearance", words: "overlay indicator hide idle" },
   { label: "Pill style", section: "appearance", words: "dock compact minimal bar widget" },
-  { label: "Overlay position", section: "appearance", words: "pill top bottom" },
-  { label: "Assistant history", section: "appearance", words: "answers edge left right side dock notch sliver widget" },
+  { label: "Overlay position", section: "appearance", words: "pill top bottom notch" },
+  { label: "Assistant history", section: "appearance", words: "answers edge left right side dock notch sliver sidebar widget" },
+  { label: "Show edge tab at rest", section: "appearance", words: "edge sliver tab hide sidebar hover left right" },
   { label: "Assistant responses", section: "appearance", words: "assistant card notch top bottom live" },
   { label: "Dictation visual", section: "appearance", words: "aurora orb wave bars halftone animation visual" },
   { label: "Notch surface", section: "appearance", words: "atmospheric obsidian glow glass card style" },
@@ -73,6 +107,24 @@ export const SETTINGS: SettingRef[] = [
   { label: "Data folder", section: "about", words: "files logs memory version" },
 
   { label: "Calendar", section: "calendar", words: "google outlook events connect" },
+
+  { label: "Search the web", section: "assistant:overview", words: "assistant internet lookup sources web" },
+  { label: "Deep research", section: "assistant:overview", words: "assistant report sources notes background research" },
+  { label: "Screen context", section: "assistant:overview", words: "assistant screenshot active window view" },
+  { label: "Circle to point", section: "assistant:overview", words: "assistant mouse circle ink highlight screen" },
+  { label: "Coding agents", section: "assistant:overview", words: "assistant claude codex gemini terminal t3 code" },
+
+  { label: "Memory", section: "assistant:memory", words: "assistant facts remember recall personalize" },
+  { label: "Learn from conversations", section: "assistant:memory", words: "automatic memory auto learn curator facts assistant" },
+  { label: "Learn from dictation", section: "assistant:memory", words: "automatic memory auto learn dictation first person facts" },
+
+  { label: "Speak answers", section: "assistant:voice", words: "assistant voice tts read aloud mute text only" },
+  { label: "Voice provider", section: "assistant:voice", words: "assistant openrouter elevenlabs tts speech voice" },
+  { label: "Volume", section: "assistant:voice", words: "assistant voice loudness speaker audio" },
+  { label: "Speed", section: "assistant:voice", words: "assistant voice rate pace faster slower" },
+  { label: "Lower other audio while speaking", section: "assistant:voice", words: "assistant duck media volume quiet" },
+
+  { label: "Alarm volume", section: "assistant:reminders", words: "assistant reminder alarm ring loudness chime" },
 ];
 
 /** How well `text` answers a search, 0 for not at all. Every word of the query must appear;

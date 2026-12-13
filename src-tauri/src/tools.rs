@@ -102,9 +102,9 @@ pub fn schemas() -> Vec<Value> {
         ),
         tool(
             "window",
-            "Manage open windows. 'app' matches a program or window title (e.g. 'chrome', 'notepad'); leave it empty for the window the user is in. 'list' returns open windows. 'close' asks the app to close, so it keeps its own save prompts.",
+            "Manage open windows. 'app' matches a program or window title (e.g. 'chrome', 'notepad'); leave it empty for the window the user is in. 'focus' switches to it (restoring it if minimized). 'next_monitor' moves it to the other screen. 'list' returns open windows. 'close' asks the app to close, so it keeps its own save prompts. A window for an app that open_app just started is waited for.",
             json!({
-                "action": { "type": "string", "enum": ["focus", "minimize", "maximize", "restore", "close", "snap_left", "snap_right", "list"] },
+                "action": { "type": "string", "enum": ["focus", "minimize", "maximize", "restore", "close", "snap_left", "snap_right", "next_monitor", "list"] },
                 "app": { "type": "string", "description": "Program or window title; empty for the current window." }
             }),
             &["action"],
@@ -412,11 +412,127 @@ fn start_apps() -> Vec<StartApp> {
     apps
 }
 
+/// What people say for an app, and the names Start lists it under (the first that is installed
+/// wins). Only for names the plain matcher gets wrong or cannot reach: a short spoken name that
+/// several apps contain ("chrome" is also in "Chrome Remote Desktop"), or one that shares no
+/// word with the listed name ("files", "cmd", "vs code").
+const SPOKEN: &[(&[&str], &[&str])] = &[
+    (&["chrome", "google chrome"], &["Google Chrome"]),
+    (&["edge", "microsoft edge"], &["Microsoft Edge"]),
+    (&["firefox", "mozilla firefox"], &["Firefox", "Mozilla Firefox"]),
+    (&["vs code", "vscode", "v s code", "visual studio code"], &["Visual Studio Code"]),
+    (&["word", "ms word", "microsoft word"], &["Word", "Microsoft Word"]),
+    (&["excel", "ms excel", "microsoft excel"], &["Excel", "Microsoft Excel"]),
+    (&["powerpoint", "power point", "ppt"], &["PowerPoint", "Microsoft PowerPoint"]),
+    (&["outlook", "mail", "email", "e mail"], &["Outlook", "Outlook (new)", "Outlook (classic)", "Mail"]),
+    (&["teams", "microsoft teams", "ms teams"], &["Microsoft Teams", "Teams"]),
+    (&["explorer", "file explorer", "files", "file manager", "windows explorer", "this pc", "my computer"], &["File Explorer"]),
+    (&["terminal", "windows terminal"], &["Terminal", "Windows Terminal"]),
+    (&["command prompt", "cmd", "command line"], &["Command Prompt"]),
+    (&["powershell", "power shell"], &["Windows PowerShell", "PowerShell"]),
+    (&["calc", "calculator"], &["Calculator"]),
+    (&["snipping tool", "snip", "screenshot tool"], &["Snipping Tool"]),
+    (&["store", "app store", "microsoft store", "windows store"], &["Microsoft Store"]),
+    (&["photos", "photo viewer"], &["Photos", "Microsoft Photos"]),
+    (&["paint", "ms paint"], &["Paint"]),
+    (&["task manager"], &["Task Manager"]),
+    (&["settings", "windows settings", "pc settings"], &["Settings"]),
+    (&["control panel"], &["Control Panel"]),
+    (&["notepad plus plus", "notepad++"], &["Notepad++"]),
+    (&["clock", "alarms", "alarms and clock"], &["Clock", "Alarms & Clock"]),
+    (&["media player", "windows media player"], &["Media Player", "Windows Media Player Legacy"]),
+    (&["to do", "todo", "microsoft to do"], &["Microsoft To Do", "To Do"]),
+    (&["sticky notes"], &["Sticky Notes"]),
+    (&["onedrive", "one drive"], &["OneDrive"]),
+    (&["vlc"], &["VLC media player"]),
+    (&["zoom"], &["Zoom Workplace", "Zoom"]),
+    (&["obs"], &["OBS Studio"]),
+    (&["docker"], &["Docker Desktop"]),
+    (&["acrobat", "adobe reader", "pdf reader"], &["Adobe Acrobat", "Acrobat Reader"]),
+    (&["photoshop"], &["Adobe Photoshop"]),
+];
+
+/// The listed names a spoken app name stands for, if it is one of the known ones.
+fn spoken_names(query: &str) -> &'static [&'static str] {
+    let q = words(query).join(" ");
+    SPOKEN.iter().find(|(said, _)| said.iter().any(|s| words(s).join(" ") == q)).map(|(_, names)| *names).unwrap_or(&[])
+}
+
+/// How well a Start entry answers what was said: the plain match, or (one point under an exact
+/// one) the match of a known spoken name's listed names, earlier names first.
+fn app_score(query: &str, name: &str) -> u32 {
+    let own = match_score(query, name);
+    let via = spoken_names(query).iter().enumerate().map(|(i, n)| match_score(n, name).saturating_sub(1 + i as u32)).max().unwrap_or(0);
+    // A known spoken name only ever means its own apps, not whatever else contains the word.
+    if via >= 3000 {
+        via.max(if own == 6000 { own } else { 0 })
+    } else {
+        own.max(via)
+    }
+}
+
 fn resolve_app(query: &str, apps: &[StartApp]) -> Result<StartApp, Vec<String>> {
-    match best_match(apps, |a| match_score(query, &a.name)) {
+    match best_match(apps, |a| app_score(query, &a.name)) {
         Some(i) => Ok(apps[i].clone()),
         None => Err(closest_names(query, apps.iter().map(|a| a.name.as_str()), 5)),
     }
+}
+
+/// Programs that ship with Windows but that Start does not always list, by what people call
+/// them: started by their own name when no Start entry matched. A fixed list, never a name the
+/// model made up.
+const BUILT_IN: &[(&[&str], &str, &str)] = &[
+    (&["task manager"], "taskmgr.exe", "Task Manager"),
+    (&["file explorer", "explorer", "files", "file manager", "windows explorer", "this pc", "my computer"], "explorer.exe", "File Explorer"),
+    (&["notepad"], "notepad.exe", "Notepad"),
+    (&["paint", "ms paint"], "mspaint.exe", "Paint"),
+    (&["calculator", "calc"], "calc.exe", "Calculator"),
+    (&["command prompt", "cmd", "command line"], "cmd.exe", "Command Prompt"),
+    (&["powershell", "power shell"], "powershell.exe", "PowerShell"),
+    (&["control panel"], "control.exe", "Control Panel"),
+    (&["snipping tool", "snip", "screenshot tool"], "snippingtool.exe", "Snipping Tool"),
+    (&["settings", "windows settings", "pc settings"], "ms-settings:", "Settings"),
+    (&["character map"], "charmap.exe", "Character Map"),
+    (&["magnifier"], "magnify.exe", "Magnifier"),
+    (&["on screen keyboard", "onscreen keyboard"], "osk.exe", "On-Screen Keyboard"),
+];
+
+fn built_in(query: &str) -> Option<(&'static str, &'static str)> {
+    let q = words(query).join(" ");
+    BUILT_IN.iter().find(|(said, _, _)| said.iter().any(|s| words(s).join(" ") == q)).map(|(_, cmd, label)| (*cmd, *label))
+}
+
+/// The app that open_app last started, so a `window` call right behind it waits for its window
+/// instead of finding none.
+static LAUNCHED: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// How long after a launch a missing window is still "on its way".
+const LAUNCH_GRACE: Duration = Duration::from_secs(10);
+
+/// After a launch: remember it, and make sure its window ends up in front. Windows sometimes
+/// opens an app behind the others when the launch came from a background process; if the user
+/// has not moved to another window meanwhile, the new window is brought forward. Runs for a few
+/// seconds on a thread of its own and then ends.
+fn launched(said: &str, label: &str) {
+    *LAUNCHED.lock() = Some((label.to_string(), Instant::now()));
+    let (said, label) = (said.to_string(), label.to_string());
+    let before: Vec<isize> = top_windows().iter().map(|w| w.hwnd).collect();
+    let was_front = unsafe { GetForegroundWindow() }.0 as isize;
+    let _ = std::thread::Builder::new().name("vellum-launch".into()).spawn(move || {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(150));
+            let wins = top_windows();
+            let new = wins.iter().find(|w| !before.contains(&w.hwnd) && (window_score(&said, w) > 0 || window_score(&label, w) > 0));
+            let Some(w) = new else { continue };
+            let front = unsafe { GetForegroundWindow() }.0 as isize;
+            // Already in front, or the user went somewhere else: leave it.
+            if front != w.hwnd && (front == was_front || front == 0) {
+                std::thread::sleep(Duration::from_millis(120));
+                let _ = focus_window(HWND(w.hwnd as *mut _));
+            }
+            return;
+        }
+    });
 }
 
 async fn open_app(args: &Value) -> ToolOutput {
@@ -426,25 +542,50 @@ async fn open_app(args: &Value) -> ToolOutput {
     }
     blocking(move || {
         let apps = start_apps();
-        if apps.is_empty() {
-            return ToolOutput::fail("Could not read the installed app list.");
-        }
-        match resolve_app(&name, &apps) {
+        let found = if apps.is_empty() { Err(vec![]) } else { resolve_app(&name, &apps) };
+        match found {
             Ok(app) => {
                 unsafe {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
                 }
                 let r = std::process::Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{}", app.id)).spawn();
                 match r {
-                    Ok(_) => ToolOutput::done(format!("Opened {}.", app.name), format!("Opened {}", app.name)),
+                    Ok(_) => {
+                        launched(&name, &app.name);
+                        ToolOutput::done(format!("Opened {}.", app.name), format!("Opened {}", app.name))
+                    }
                     Err(e) => {
                         log::warn!("launch {} failed: {e}", app.id);
                         ToolOutput::fail(format!("Found {} but could not launch it: {e}", app.name))
                     }
                 }
             }
-            Err(close) if close.is_empty() => ToolOutput::fail(format!("No installed app matches '{name}'.")),
-            Err(close) => ToolOutput::fail(format!("No installed app matches '{name}'. Closest: {}.", close.join(", "))),
+            Err(close) => {
+                // Not in Start: a program that ships with Windows, by its own name.
+                if let Some((cmd, label)) = built_in(&name) {
+                    if shell_open(cmd) {
+                        launched(&name, label);
+                        return ToolOutput::done(format!("Opened {label}."), format!("Opened {label}"));
+                    }
+                }
+                // Or one that is running without a Start entry (a portable app): bring it forward.
+                let wins = top_windows();
+                if let Some(i) = best_match(&wins, |w| if window_score(&name, w) >= 3000 { window_score(&name, w) } else { 0 }) {
+                    let label = label(&wins[i]);
+                    return if focus_window(HWND(wins[i].hwnd as *mut _)) {
+                        ToolOutput::done(format!("{label} was already open; it is in front now."), format!("Switched to {label}"))
+                    } else {
+                        ToolOutput::fail(format!("{label} is open but Windows did not let it come to the front; it may be flashing in the taskbar."))
+                    };
+                }
+                if apps.is_empty() {
+                    ToolOutput::fail("Could not read the installed app list.")
+                } else if close.is_empty() {
+                    ToolOutput::fail(format!("No installed app matches '{name}'."))
+                } else {
+                    ToolOutput::fail(format!("No installed app matches '{name}'. Closest: {}.", close.join(", ")))
+                }
+            }
         }
     })
     .await
@@ -1127,13 +1268,35 @@ pub(crate) struct Win {
 /// Names people say for programs whose exe name differs; the first is the display label.
 const EXE_ALIASES: &[(&str, &[&str])] = &[
     ("msedge", &["Edge", "Microsoft Edge"]),
-    ("code", &["VS Code", "Visual Studio Code"]),
+    ("chrome", &["Chrome", "Google Chrome"]),
+    ("firefox", &["Firefox", "Mozilla Firefox"]),
+    ("code", &["VS Code", "Visual Studio Code", "VSCode"]),
+    ("devenv", &["Visual Studio"]),
     ("winword", &["Word", "Microsoft Word"]),
-    ("powerpnt", &["PowerPoint"]),
-    ("olk", &["Outlook"]),
-    ("ms-teams", &["Teams"]),
+    ("excel", &["Excel", "Microsoft Excel"]),
+    ("powerpnt", &["PowerPoint", "Microsoft PowerPoint"]),
+    ("onenote", &["OneNote"]),
+    ("outlook", &["Outlook", "Mail", "Email"]),
+    ("olk", &["Outlook", "Mail", "Email"]),
+    ("hxoutlook", &["Mail", "Email"]),
+    ("ms-teams", &["Teams", "Microsoft Teams"]),
+    ("teams", &["Teams", "Microsoft Teams"]),
     ("windowsterminal", &["Terminal", "Windows Terminal"]),
+    ("cmd", &["Command Prompt", "cmd"]),
+    ("powershell", &["PowerShell", "Windows PowerShell"]),
+    ("pwsh", &["PowerShell"]),
     ("explorer", &["File Explorer", "Files", "Explorer"]),
+    ("taskmgr", &["Task Manager"]),
+    ("mspaint", &["Paint"]),
+    ("calculatorapp", &["Calculator"]),
+    ("systemsettings", &["Settings", "Windows Settings"]),
+    ("snippingtool", &["Snipping Tool"]),
+    ("photos", &["Photos"]),
+    ("notepad++", &["Notepad++", "Notepad plus plus"]),
+    ("acrobat", &["Acrobat", "Adobe Acrobat", "Adobe Reader"]),
+    ("acrord32", &["Adobe Reader", "Acrobat"]),
+    ("vlc", &["VLC", "VLC media player"]),
+    ("steamwebhelper", &["Steam"]),
 ];
 
 fn aliases(exe: &str) -> &'static [&'static str] {
@@ -1232,7 +1395,7 @@ pub(crate) fn focus_window(hwnd: HWND) -> bool {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        if GetForegroundWindow() == hwnd {
+        if in_front(hwnd) {
             return true;
         }
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -1244,15 +1407,113 @@ pub(crate) fn focus_window(hwnd: HWND) -> bool {
         if attached {
             let _ = AttachThreadInput(me, fg_thread, false);
         }
-        if GetForegroundWindow() != hwnd {
+        if !in_front(hwnd) {
             // A no-op mouse move makes Vellum the last process to send input, which also grants
             // foreground rights.
             let nudge = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 } } };
             SendInput(&[nudge], std::mem::size_of::<INPUT>() as i32);
             let _ = SetForegroundWindow(hwnd);
         }
-        GetForegroundWindow() == hwnd
+        if !in_front(hwnd) {
+            // What Alt+Tab itself calls: it switches where SetForegroundWindow only flashes the
+            // taskbar button.
+            SwitchToThisWindow(hwnd, true);
+        }
+        // The switch lands a moment after the call returns (and a window being restored from the
+        // taskbar takes its animation's time): look for up to a fifth of a second.
+        for _ in 0..10 {
+            if in_front(hwnd) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        in_front(hwnd)
     }
+}
+
+/// Whether a window is the one in front: itself, or a dialog it owns (Save As over the app).
+fn in_front(hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && (fg == hwnd || GetAncestor(fg, GA_ROOTOWNER) == hwnd)
+    }
+}
+
+/// A display: its whole rectangle and the part not taken by the taskbar, physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Monitor {
+    pub rect: (i32, i32, i32, i32),
+    pub work: (i32, i32, i32, i32),
+}
+
+unsafe extern "system" fn collect_monitor(m: windows::Win32::Graphics::Gdi::HMONITOR, _: windows::Win32::Graphics::Gdi::HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    let v = &mut *(data.0 as *mut Vec<Monitor>);
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetMonitorInfoW(m, &mut info).as_bool() {
+        let (r, w) = (info.rcMonitor, info.rcWork);
+        v.push(Monitor { rect: (r.left, r.top, r.right - r.left, r.bottom - r.top), work: (w.left, w.top, w.right - w.left, w.bottom - w.top) });
+    }
+    BOOL(1)
+}
+
+/// Every display, left to right then top to bottom.
+pub(crate) fn monitors() -> Vec<Monitor> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC};
+    let mut out: Vec<Monitor> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(collect_monitor), LPARAM(&mut out as *mut Vec<Monitor> as isize));
+    }
+    out.sort_by_key(|m| (m.rect.0, m.rect.1));
+    out
+}
+
+/// Where a window goes on another display: the same place and share of the work area it had on
+/// the one it leaves, kept wholly inside the new one. Displays differ in size and scaling, so the
+/// window keeps its proportions rather than its pixels.
+pub(crate) fn remap(win: (i32, i32, i32, i32), from: (i32, i32, i32, i32), to: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let fx = to.2 as f64 / from.2.max(1) as f64;
+    let fy = to.3 as f64 / from.3.max(1) as f64;
+    let w = ((win.2 as f64 * fx).round() as i32).clamp(200.min(to.2), to.2);
+    let h = ((win.3 as f64 * fy).round() as i32).clamp(120.min(to.3), to.3);
+    let x = to.0 + ((win.0 - from.0) as f64 * fx).round() as i32;
+    let y = to.1 + ((win.1 - from.1) as f64 * fy).round() as i32;
+    (x.clamp(to.0, to.0 + to.2 - w), y.clamp(to.1, to.1 + to.3 - h), w, h)
+}
+
+/// Move a window to the next display (the first again after the last), keeping it maximized if
+/// it was. Err(true) when the PC has only one display.
+fn next_monitor(hwnd: HWND) -> Result<(), bool> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    let all = monitors();
+    if all.len() < 2 {
+        return Err(true);
+    }
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return Err(false);
+        }
+        let here = (mi.rcMonitor.left, mi.rcMonitor.top);
+        let at = all.iter().position(|m| (m.rect.0, m.rect.1) == here).unwrap_or(0);
+        let (from, to) = (all[at].work, all[(at + 1) % all.len()].work);
+        let maximized = IsZoomed(hwnd).as_bool();
+        if maximized || IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return Err(false);
+        }
+        let (x, y, w, h) = remap((r.left, r.top, r.right - r.left, r.bottom - r.top), from, to);
+        if SetWindowPos(hwnd, HWND::default(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE).is_err() {
+            return Err(false);
+        }
+        if maximized {
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
+    }
+    Ok(())
 }
 
 /// Fill the left or right half of the window's monitor work area, compensating for the
@@ -1299,18 +1560,50 @@ pub(crate) fn label(w: &Win) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
+/// Whether a window call that found nothing should wait: the app it names was started by
+/// open_app a moment ago and its window is still on its way.
+pub(crate) fn just_launched(app: &str, launched: Option<&(String, Instant)>) -> bool {
+    launched.is_some_and(|(name, at)| at.elapsed() < LAUNCH_GRACE && (match_score(app, name) > 0 || match_score(name, app) > 0 || spoken_names(app).iter().any(|n| match_score(n, name) >= 3000)))
+}
+
 fn window_blocking(action: &str, app: &str) -> ToolOutput {
-    let wins = top_windows();
+    let mut wins = top_windows();
     if action == "list" {
-        let list: Vec<Value> = wins.iter().take(15).map(|w| json!({ "app": label(w), "title": w.title })).collect();
+        let list: Vec<Value> = wins
+            .iter()
+            .take(15)
+            .map(|w| {
+                let mut v = json!({ "app": label(w), "title": w.title });
+                if unsafe { IsIconic(HWND(w.hwnd as *mut _)) }.as_bool() {
+                    v["minimized"] = json!(true);
+                }
+                v
+            })
+            .collect();
         return ToolOutput::done(Value::Array(list).to_string(), String::new());
     }
+    let pick = |wins: &[Win]| best_match(wins, |w| window_score(app, w)).map(|i| wins[i].clone());
     let target = if app.is_empty() {
         let fg = unsafe { GetForegroundWindow() }.0 as isize;
         // When Vellum's own window is in front, act on the window behind it.
         wins.iter().find(|w| w.hwnd == fg).or_else(|| wins.first()).cloned()
     } else {
-        best_match(&wins, |w| window_score(app, w)).map(|i| wins[i].clone())
+        let mut found = pick(&wins);
+        // "Open Calculator and snap it left": the app was started a moment ago and has no window
+        // yet. Wait for it rather than report that nothing matches.
+        if found.is_none() && just_launched(app, LAUNCHED.lock().as_ref()) {
+            let t0 = Instant::now();
+            while found.is_none() && t0.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(120));
+                wins = top_windows();
+                found = pick(&wins);
+            }
+            if found.is_some() {
+                // Let it finish arriving before it is moved or resized.
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        found
     };
     let Some(w) = target else {
         if app.is_empty() {
@@ -1321,6 +1614,16 @@ fn window_blocking(action: &str, app: &str) -> ToolOutput {
     };
     let hwnd = HWND(w.hwnd as *mut _);
     let name = label(&w);
+    if action == "next_monitor" {
+        return match next_monitor(hwnd) {
+            Ok(()) => {
+                let done = format!("Moved {name} to the other screen");
+                ToolOutput::done(format!("{done} ({}).", w.title), done)
+            }
+            Err(true) => ToolOutput::fail("This PC has one screen, so there is nowhere to move the window."),
+            Err(false) => ToolOutput::fail(format!("Could not move {name}.")),
+        };
+    }
     let (ok, done) = unsafe {
         match action {
             "focus" => (focus_window(hwnd), format!("Switched to {name}")),
@@ -1345,9 +1648,20 @@ fn window_blocking(action: &str, app: &str) -> ToolOutput {
     }
 }
 
+/// The window action a loose model reply means: "switch to", "Snap-Left", "move to other monitor".
+pub(crate) fn window_action(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+        "switch" | "switch_to" | "show" | "activate" | "bring_to_front" => "focus".to_string(),
+        "minimise" | "hide" => "minimize".to_string(),
+        "maximise" | "fullscreen" | "full_screen" => "maximize".to_string(),
+        "next_monitor" | "other_monitor" | "move_monitor" | "move_to_next_monitor" | "move_to_other_monitor" | "next_screen" | "other_screen" | "next_display" | "other_display" => "next_monitor".to_string(),
+        other => other.to_string(),
+    }
+}
+
 async fn window(args: &Value) -> ToolOutput {
-    let action = arg(args, "action").to_ascii_lowercase();
-    const ACTIONS: [&str; 8] = ["focus", "minimize", "maximize", "restore", "close", "snap_left", "snap_right", "list"];
+    let action = window_action(&arg(args, "action"));
+    const ACTIONS: [&str; 9] = ["focus", "minimize", "maximize", "restore", "close", "snap_left", "snap_right", "next_monitor", "list"];
     if action.is_empty() {
         return missing("action", "window");
     }
@@ -1691,6 +2005,111 @@ mod tests {
 
         let apps = names(&["Calculator", "Calendar"]);
         assert_eq!(resolve_app("calc", &apps).unwrap().name, "Calculator");
+    }
+
+    #[test]
+    fn a_spoken_name_opens_its_own_app_not_whatever_contains_the_word() {
+        let apps = names(&["Chrome Remote Desktop", "Google Chrome", "Chrome Apps"]);
+        assert_eq!(resolve_app("chrome", &apps).unwrap().name, "Google Chrome");
+        assert_eq!(resolve_app("the Chrome app", &apps).unwrap().name, "Google Chrome");
+        let apps = names(&["Files Go", "File Explorer", "Visual Studio 2022", "Visual Studio Code", "Command Prompt"]);
+        assert_eq!(resolve_app("files", &apps).unwrap().name, "File Explorer");
+        assert_eq!(resolve_app("vs code", &apps).unwrap().name, "Visual Studio Code");
+        assert_eq!(resolve_app("VSCode", &apps).unwrap().name, "Visual Studio Code");
+        assert_eq!(resolve_app("cmd", &apps).unwrap().name, "Command Prompt");
+        // The first listed name that is installed wins; the exact name said always does.
+        let apps = names(&["Mailbird", "Outlook (new)"]);
+        assert_eq!(resolve_app("mail", &apps).unwrap().name, "Outlook (new)");
+        let apps = names(&["Mailbird", "Outlook (new)", "Mail"]);
+        assert_eq!(resolve_app("mail", &apps).unwrap().name, "Mail");
+        // A name that is not a known spoken one is matched as before.
+        assert!(spoken_names("spotify").is_empty());
+        assert_eq!(spoken_names("the Chrome app"), ["Google Chrome"]);
+        // The spoken name's app is not installed: the plain match still finds what there is.
+        let apps = names(&["Chrome Remote Desktop"]);
+        assert_eq!(resolve_app("chrome", &apps).unwrap().name, "Chrome Remote Desktop");
+    }
+
+    #[test]
+    fn built_in_programs_come_from_a_fixed_list() {
+        assert_eq!(built_in("Task Manager"), Some(("taskmgr.exe", "Task Manager")));
+        assert_eq!(built_in("the calculator app"), Some(("calc.exe", "Calculator")));
+        assert_eq!(built_in("settings"), Some(("ms-settings:", "Settings")));
+        assert_eq!(built_in("File Explorer").map(|b| b.0), Some("explorer.exe"));
+        // Never a name the model made up, and never anything with arguments.
+        for q in ["regedit", "format c", "powershell -c calc", "cmd /c del", "notepad secrets.txt", ""] {
+            assert_eq!(built_in(q), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn a_running_app_is_found_by_what_people_call_it() {
+        let win = |exe: &str, title: &str| Win { hwnd: 1, exe: exe.into(), title: title.into() };
+        assert_eq!(window_score("outlook", &win("olk", "Inbox - Maya")), 6000);
+        assert_eq!(label(&win("olk", "Inbox - Maya")), "Outlook");
+        assert_eq!(window_score("calculator", &win("calculatorapp", "")), 6000);
+        assert_eq!(window_score("command prompt", &win("cmd", "C:\\Windows\\system32\\cmd.exe")), 6000);
+        assert_eq!(label(&win("cmd", "")), "Command Prompt");
+        assert!(window_score("teams", &win("ms-teams", "Chat | Design")) >= 6000);
+        assert_eq!(window_score("excel", &win("olk", "Inbox")), 0);
+    }
+
+    #[test]
+    fn a_window_keeps_its_place_and_share_on_another_display() {
+        // Work areas: the main display, a smaller one to its left, a smaller one to its right.
+        let main = (0, 0, 2560, 1400);
+        let left = (-1920, 0, 1920, 1040);
+        let right = (2560, 0, 1920, 1040);
+        assert_eq!(remap((640, 350, 1280, 700), main, left), (-1440, 260, 960, 520));
+        // Moving it back gives the frame it started with.
+        assert_eq!(remap((-1440, 260, 960, 520), left, main), (640, 350, 1280, 700));
+        // A window hanging off the edge is brought wholly inside the new display.
+        let moved = remap((2400, 1300, 800, 600), main, right);
+        assert_eq!(moved, (3880, 594, 600, 446));
+        assert!(moved.0 >= right.0 && moved.0 + moved.2 <= right.0 + right.2 && moved.1 + moved.3 <= right.1 + right.3);
+        // It never shrinks to nothing on a much smaller display.
+        assert_eq!(remap((0, 0, 300, 200), (0, 0, 3000, 3000), (5000, 0, 1000, 1000)), (5000, 0, 200, 120));
+        // The same display: no change.
+        assert_eq!(remap((100, 100, 800, 600), (0, 0, 1920, 1040), (0, 0, 1920, 1040)), (100, 100, 800, 600));
+    }
+
+    #[test]
+    fn a_window_call_waits_only_for_the_app_just_started() {
+        let now = ("Calculator".to_string(), Instant::now());
+        assert!(just_launched("calc", Some(&now)));
+        assert!(just_launched("Calculator", Some(&now)));
+        assert!(!just_launched("spotify", Some(&now)));
+        assert!(!just_launched("calc", None));
+        let chrome = ("Google Chrome".to_string(), Instant::now());
+        assert!(just_launched("chrome", Some(&chrome)));
+        let files = ("File Explorer".to_string(), Instant::now());
+        assert!(just_launched("files", Some(&files)));
+        // Long enough ago and a missing window is just missing.
+        if let Some(then) = Instant::now().checked_sub(LAUNCH_GRACE + Duration::from_secs(1)) {
+            assert!(!just_launched("calc", Some(&("Calculator".to_string(), then))));
+        }
+    }
+
+    #[test]
+    fn loose_window_actions_are_read() {
+        for (said, means) in [
+            ("Switch to", "focus"),
+            ("bring-to-front", "focus"),
+            ("Snap-Left", "snap_left"),
+            ("snap right", "snap_right"),
+            ("maximise", "maximize"),
+            ("Full Screen", "maximize"),
+            ("minimise", "minimize"),
+            ("move to other monitor", "next_monitor"),
+            ("next screen", "next_monitor"),
+            (" list ", "list"),
+            ("close", "close"),
+        ] {
+            assert_eq!(window_action(said), means, "{said}");
+        }
+        // Anything else is passed through, and refused by the tool as unknown.
+        assert_eq!(window_action("explode"), "explode");
+        assert_eq!(window_action(""), "");
     }
 
     #[test]

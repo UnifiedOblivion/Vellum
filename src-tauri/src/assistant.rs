@@ -41,8 +41,6 @@ pub struct Assistant {
     turn_no: AtomicU64,
     /// Actions that asked the user for a yes: canonical call -> the turn that asked.
     asked: Mutex<std::collections::HashMap<String, u64>>,
-    /// The last finished exchange, handed to the memory curator as context for the next one.
-    last_exchange: Mutex<Option<(Instant, crate::curator::Exchange)>>,
 }
 
 #[derive(Default)]
@@ -63,7 +61,6 @@ pub fn init(recall: Recall) {
         process: Mutex::new(String::new()),
         turn_no: AtomicU64::new(0),
         asked: Mutex::new(Default::default()),
-        last_exchange: Mutex::new(None),
     });
 }
 
@@ -79,6 +76,8 @@ pub fn interrupt() {
     speech::stop();
     // A ringing alarm goes quiet too, but stays known so "snooze" by voice still works.
     crate::alarm::silence();
+    // A step app control was holding on screen for the user's yes: they answered or stopped it.
+    crate::ink::dismiss();
 }
 
 /// Reminders changed (set, cancelled, snoozed, gone off): wake the reminder loop and refresh the
@@ -103,7 +102,7 @@ pub fn end_conversation() {
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
-    Start { question: String, new_thread: bool, app: String, reminder: bool },
+    Start { turn: u64, question: String, new_thread: bool, app: String, reminder: bool },
     Delta { text: String },
     Tool { id: String, label: String, state: &'static str },
     Sources { items: Vec<Source> },
@@ -118,6 +117,13 @@ pub enum Event {
     Action { action: String, label: String },
     /// The card's title for this turn, in place of "Reminder" ("Research ready").
     Heading { title: String },
+    /// Automatic memory changes applied after a turn (curator.rs), rendered as quiet chips with Undo.
+    Memory { turn: u64, changes: Vec<crate::curator::MemoryChange> },
+    /// App control at work (operate.rs): the app, the step it is on and what that step does, for
+    /// the tool row `id`. `act` is click, double, right, hover, type, key, scroll, window, wait,
+    /// launch or read; `state` is reading, acting, confirm, done, failed or stopped. `max` is the
+    /// most steps one run takes.
+    Operate { id: String, app: String, step: u32, max: u32, act: &'static str, label: String, state: &'static str },
 }
 
 /// Bumped each time the card closes and the conversation ends, so a background job (research)
@@ -138,6 +144,21 @@ fn emit(app: &AppHandle, e: Event) {
 /// calendar tool finds none set up (calendar.rs).
 pub(crate) fn offer(app: &AppHandle, action: &str, label: &str) {
     emit(app, Event::Action { action: action.to_string(), label: label.to_string() });
+}
+
+/// True while the overlay card still holds a live conversation containing `turn` (not closed since).
+pub(crate) fn is_turn_on_card(turn: u64) -> bool {
+    let Some(a) = ASSISTANT.get() else { return false };
+    if turn == 0 {
+        return false;
+    }
+    let c = a.convo.lock();
+    !c.messages.is_empty() && a.turn_no.load(Ordering::Acquire) >= turn
+}
+
+/// Send newly applied automatic memory changes to the overlay card for `turn`.
+pub(crate) fn emit_memory(app: &AppHandle, turn: u64, changes: Vec<crate::curator::MemoryChange>) {
+    emit(app, Event::Memory { turn, changes });
 }
 
 /// The voice answers are spoken in: the chosen platform with its key, or the Windows voice when
@@ -258,7 +279,7 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
     };
 
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", app: input.ctx.app_name.clone(), ..Default::default() });
-    emit(app, Event::Start { question: input.question.clone(), new_thread, app: input.ctx.app_name.clone(), reminder: false });
+    emit(app, Event::Start { turn: turn_no, question: input.question.clone(), new_thread, app: input.ctx.app_name.clone(), reminder: false });
     crate::alarm::card_closed();
 
     let system = json!({ "role": "system", "content": system_prompt(&s, &input.ctx, &a.recall) });
@@ -288,8 +309,6 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
     let mut sources: Vec<Source> = vec![];
     let mut cost = 0.0;
     let mut first_ms = 0;
-    // The model already changed memory itself this turn, so the curator stays out of it.
-    let mut memory_tool_used = false;
     let opts = ChatOptions { max_tokens: 700, web_search: false, zdr: s.zero_data_retention, timeout: Duration::from_secs(30) };
 
     let mut result: Result<(), OrError> = Ok(());
@@ -299,12 +318,20 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
         }
         // The last step gets no tools, so the model has to answer.
         let tools_now: &[Value] = if step + 1 == MAX_STEPS { &[] } else { &tool_list };
+        let mut pending_delta = String::new();
+        let mut last_emit = Instant::now();
         let streamed = or::chat_stream(key, &s.ask_model, &messages, tools_now, &opts, |t| {
             if a.cancel.load(Ordering::Acquire) != my {
                 return;
             }
             answer.push_str(t);
-            emit(app, Event::Delta { text: t.to_string() });
+            pending_delta.push_str(t);
+            // Send the very first token with zero delay, then coalesce rapid SSE micro-chunks
+            // (~24 ms / >= 32 bytes) to cut WebView2 IPC + DOM span churn without changing visuals.
+            if pending_delta.len() >= 32 || last_emit.elapsed() >= Duration::from_millis(24) || answer.len() == t.len() {
+                emit(app, Event::Delta { text: std::mem::take(&mut pending_delta) });
+                last_emit = Instant::now();
+            }
             if let Some(u) = &utter {
                 for piece in sentences.push(t) {
                     u.say(piece);
@@ -312,6 +339,9 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
             }
         })
         .await;
+        if !pending_delta.is_empty() && a.cancel.load(Ordering::Acquire) == my {
+            emit(app, Event::Delta { text: std::mem::take(&mut pending_delta) });
+        }
         let st = match streamed {
             Ok(st) => st,
             Err(e) => {
@@ -372,7 +402,6 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
                 };
                 args["confirmed"] = json!(granted);
             }
-            memory_tool_used |= call.name == "remember" || call.name == "forget";
             emit(app, Event::Tool { id: call.id.clone(), label: running_label(&call.name, &args), state: "running" });
             let out = run_tool(app, state, key, &s, &call.name, &args, &mut sources, &mut screenshot, &call.id, my).await;
             log::info!("tool {} -> {}", call.name, if out.ok { "ok" } else { "failed" });
@@ -474,6 +503,13 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
             log::info!("assistant: turn {turn_no} was replaced before it finished; its exchange is dropped");
         }
     }
+    // Enqueue memory curation before waiting on TTS playback and even if the turn was replaced or
+    // the card was closed: the user's own words still stand, and the curator runs in a serialized
+    // FIFO background queue (curator.rs) so it never delays speech or races later turns.
+    let answer = answer.trim().to_string();
+    if result.is_ok() && s.assistant_memory && s.assistant_auto_memory && !input.question.trim().is_empty() {
+        crate::curator::enqueue_ask(turn_no, crate::curator::Exchange { question: input.question.clone(), answer: answer.clone() });
+    }
     if let Some(u) = utter {
         u.finish().await;
     }
@@ -486,33 +522,8 @@ pub async fn turn(app: &AppHandle, state: &Arc<AppState>, key: &str, input: Turn
     }
     result?;
     log::info!("assistant: first token {first_ms} ms, turn {} ms", t0.elapsed().as_millis());
-    let answer = answer.trim().to_string();
     let replaced = a.turn_no.load(Ordering::Acquire) != turn_no;
-    if !replaced {
-        learn_from(app, key, &s, &input.question, &answer, memory_tool_used);
-    }
     Ok(TurnResult { text: answer, llm_ms: first_ms, cost, replaced })
-}
-
-/// Hand a finished exchange to the memory curator in the background (curator.rs). The previous
-/// exchange goes along when it ended within half an hour.
-fn learn_from(app: &AppHandle, key: &str, s: &Settings, question: &str, answer: &str, memory_tool_used: bool) {
-    let latest = crate::curator::Exchange { question: question.to_string(), answer: answer.to_string() };
-    let previous = {
-        let mut last = get().last_exchange.lock();
-        let prev = last.take().filter(|(at, _)| at.elapsed() < crate::curator::PREVIOUS_WITHIN).map(|(_, e)| e);
-        *last = Some((Instant::now(), latest.clone()));
-        prev
-    };
-    if !s.assistant_memory || !s.assistant_auto_memory || memory_tool_used || answer.is_empty() {
-        return;
-    }
-    let (app, key, model, zdr) = (app.clone(), key.to_string(), s.ask_model.clone(), s.zero_data_retention);
-    tokio::spawn(async move {
-        if crate::curator::curate(&key, &model, zdr, &get().recall, previous.as_ref(), &latest).await.is_some() {
-            let _ = app.emit_to("main", "vellum://memory", ());
-        }
-    });
 }
 
 /// The tool name and its arguments without `confirmed`, keys sorted, so the asking call and the
@@ -578,6 +589,7 @@ pub(crate) fn system_prompt(s: &Settings, ctx: &AppContext, recall: &Recall) -> 
          words; it works the app on screen. After a yes to its question, call it again with exactly the same app and task plus \
          confirmed=true.\n",
     );
+    p.push_str(&routing_prompt());
     let connected: Vec<String> = s.connectors.iter().filter(|c| c.enabled).map(|c| c.name.clone()).collect();
     if !connected.is_empty() {
         p.push_str(&format!(
@@ -614,16 +626,31 @@ pub(crate) fn system_prompt(s: &Settings, ctx: &AppContext, recall: &Recall) -> 
         ));
     }
     if s.assistant_memory {
-        let facts = recall.facts();
+        let facts = recall.facts_for_prompt(40);
         p.push_str("Use remember when the user tells you a lasting fact or preference about themselves, or asks you to remember something about them; forget when they ask. Content they want kept is a note, not memory.\n");
         if !facts.is_empty() {
             p.push_str("What you know about the user:\n");
-            for f in facts.iter().rev().take(60) {
+            for f in &facts {
                 p.push_str(&format!("[{}] {}\n", f.id, f.text));
             }
         }
     }
     p
+}
+
+/// Which tool does a PC task: the quick, exact one whenever there is one, app control only for
+/// what has to be done on screen.
+pub(crate) fn routing_prompt() -> String {
+    "Pick the most direct tool, since each does its job at once and exactly: volume and media for sound and playback; window to \
+     switch to, minimize, maximize, snap, close or move a window to the other screen; open_app, open_target and open_settings to \
+     open an app, a file, a folder, a web page or a Settings page; windows_setting for the switches above; type_text to put \
+     text where the cursor already is; clipboard to copy or read. Use operate_app only for what needs clicking or typing inside \
+     an app's own window, and never for something one of those tools does. operate_app opens the app itself, so don't call \
+     open_app first; give it the whole task in one call (\"open the Downloads folder in File Explorer and sort it by date\"), \
+     and a task across two apps as one call naming the app it ends in. When the user wants an app opened and then something \
+     done in it, that is one operate_app call. After any tool, say what was done in a few words, in the past tense, without \
+     listing the steps.\n"
+        .to_string()
 }
 
 pub(crate) fn tool_schemas(s: &Settings) -> Vec<Value> {
@@ -850,14 +877,14 @@ async fn run_tool(
         // The Assistant page refreshes its memory list on this event instead of polling.
         "remember" => match a.recall.remember(args["fact"].as_str().unwrap_or_default()) {
             Some(id) => {
-                let _ = app.emit_to("main", "vellum://memory", ());
+                let _ = app.emit_to("main", "vellum://memory", crate::curator::MemoryEventPayload { changes: vec![], on_card: true });
                 ok(format!("saved as [{id}]"), "Saved to memory".into())
             }
-            None => fail("fact was empty"),
+            None => fail("fact was empty or memory is full"),
         },
         "forget" => {
             if a.recall.forget(args["id"].as_i64().unwrap_or(-1)) {
-                let _ = app.emit_to("main", "vellum://memory", ());
+                let _ = app.emit_to("main", "vellum://memory", crate::curator::MemoryEventPayload { changes: vec![], on_card: true });
                 ok("forgotten".into(), "Removed from memory".into())
             } else {
                 fail("no fact with that id")
@@ -906,7 +933,11 @@ async fn run_tool(
             let live = move || get().cancel.load(Ordering::Acquire) == my;
             let (app2, id) = (app.clone(), call_id.to_string());
             let progress = move |label: String| emit(&app2, Event::Tool { id: id.clone(), label, state: "running" });
-            let cx = crate::operate::Ctx { app, key, model: &s.ask_model, zdr: s.zero_data_retention, progress: &progress, live: &live };
+            let (app3, id3) = (app.clone(), call_id.to_string());
+            let status = move |st: crate::operate::Status| {
+                emit(&app3, Event::Operate { id: id3.clone(), app: st.app, step: st.step as u32, max: crate::operate::MAX_STEPS as u32, act: st.act, label: st.label, state: st.state });
+            };
+            let cx = crate::operate::Ctx { app, key, model: &s.ask_model, zdr: s.zero_data_retention, progress: &progress, status: &status, live: &live };
             crate::operate::run(&cx, args, user_hwnd).await
         }
         n if crate::mcp::is_mcp(n) => crate::mcp::call(n, args).await,
@@ -976,7 +1007,7 @@ async fn fire(app: &AppHandle, state: &Arc<AppState>, r: &recall::Reminder) {
     }
     crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
-    emit(app, Event::Start { question: String::new(), new_thread: true, app: String::new(), reminder: true });
+    emit(app, Event::Start { turn: 0, question: String::new(), new_thread: true, app: String::new(), reminder: true });
     emit(app, Event::Delta { text: shown.clone() });
     emit(app, Event::Done { ms: 0 });
     crate::alarm::raise(app, r, s.alarm_volume);
@@ -998,7 +1029,7 @@ pub(crate) async fn announce(app: &AppHandle, state: &Arc<AppState>, spoken: Str
     crate::sounds::play_synced(crate::sounds::Cue::Start).await;
     crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
-    emit(app, Event::Start { question: String::new(), new_thread: true, app: String::new(), reminder: true });
+    emit(app, Event::Start { turn: 0, question: String::new(), new_thread: true, app: String::new(), reminder: true });
     emit(app, Event::Delta { text: spoken.clone() });
     emit(app, Event::Done { ms: 0 });
     *state.overlay_result.lock() = Some((spoken.clone(), AppContext::default()));
@@ -1114,7 +1145,7 @@ async fn research_ready(app: &AppHandle, state: &Arc<AppState>, question: &str, 
         crate::pipeline::position_overlay_for_assistant(app, &s, context::foreground().hwnd);
     }
     emit_overlay(app, OverlayState { phase: "answer", mode: "ask", ..Default::default() });
-    emit(app, Event::Start { question: String::new(), new_thread: !open, app: String::new(), reminder: true });
+    emit(app, Event::Start { turn: 0, question: String::new(), new_thread: !open, app: String::new(), reminder: true });
     emit(app, Event::Heading { title: if outcome.is_ok() { "Research ready".into() } else { "Research".into() } });
     emit(app, Event::Delta { text: text.clone() });
     if let Ok((id, ..)) = &outcome {
@@ -1146,6 +1177,33 @@ async fn research_ready(app: &AppHandle, state: &Arc<AppState>, question: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The routing guidance names tools by name: each must be a tool that exists, the direct
+    /// ones come before app control, and app control is told to open the app itself.
+    #[test]
+    fn the_routing_guidance_names_only_tools_that_exist() {
+        let mut all = tools::schemas();
+        all.push(crate::winsettings::schema());
+        all.push(crate::operate::schema());
+        let names: Vec<&str> = all.iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        let prompt = routing_prompt();
+        for tool in ["volume", "media", "window", "open_app", "open_target", "open_settings", "windows_setting", "type_text", "clipboard", "operate_app"] {
+            assert!(names.contains(&tool), "{tool} is not a tool: {names:?}");
+            assert!(prompt.contains(tool), "{tool} is not in the guidance");
+        }
+        assert!(prompt.find("windows_setting").unwrap() < prompt.find("Use operate_app only").unwrap());
+        assert!(prompt.contains("operate_app opens the app itself"));
+        assert!(prompt.contains("one operate_app call"));
+    }
+
+    #[test]
+    fn the_card_is_told_which_step_app_control_is_on() {
+        let e = Event::Operate { id: "c1".into(), app: "Notepad".into(), step: 3, max: crate::operate::MAX_STEPS as u32, act: "type", label: "Typing in “Text editor”".into(), state: "acting" };
+        assert_eq!(
+            serde_json::to_value(e).unwrap(),
+            json!({ "kind": "operate", "id": "c1", "app": "Notepad", "step": 3, "max": 22, "act": "type", "label": "Typing in “Text editor”", "state": "acting" })
+        );
+    }
 
     #[test]
     fn a_turn_owns_the_card_until_a_newer_turn_or_a_close() {

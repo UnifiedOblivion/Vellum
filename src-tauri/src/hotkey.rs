@@ -5,7 +5,7 @@
 //! only set arithmetic and a channel send, staying far below Windows' hook timeout.
 
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::time::Instant;
 use tokio::sync::mpsc::UnboundedSender;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -40,10 +40,10 @@ pub enum HotkeyEvent {
 }
 
 /// Modifiers first in a fixed order (Ctrl, Win, Alt, Shift), then the rest.
-fn ordered(set: &BTreeSet<String>) -> Vec<String> {
-    let mut keys: Vec<String> = set.iter().cloned().collect();
-    keys.sort_by_key(|k| MODIFIERS.iter().position(|m| m == k).unwrap_or(9));
-    keys
+fn ordered(set: &[&'static str]) -> Vec<String> {
+    let mut keys: Vec<&'static str> = set.to_vec();
+    keys.sort_unstable_by_key(|&k| (MODIFIERS.iter().position(|&m| m == k).unwrap_or(9), k));
+    keys.into_iter().map(str::to_string).collect()
 }
 
 struct Binding {
@@ -51,17 +51,23 @@ struct Binding {
     keys: BTreeSet<String>,
 }
 
+fn binding_matches(b: &Binding, pressed: &[&'static str]) -> bool {
+    b.keys.len() == pressed.len() && pressed.iter().all(|&k| b.keys.contains(k))
+}
+
 struct State {
     tx: Option<UnboundedSender<HotkeyEvent>>,
     bindings: Vec<Binding>,
-    pressed: BTreeSet<String>,
-    /// The virtual-key code each pressed non-modifier name came from, for stale-key checks.
-    pressed_vk: BTreeMap<String, u32>,
+    /// Currently held key names, stored in a reused flat Vec so `WH_KEYBOARD_LL` performs zero
+    /// heap allocations or deallocations on ordinary keystrokes system-wide.
+    pressed: Vec<&'static str>,
+    /// The virtual-key code each pressed non-modifier (or swallowed) name came from, for stale checks.
+    pressed_vk: Vec<(&'static str, u32)>,
     active: Option<Action>,
     active_since: Option<Instant>,
     /// Keys swallowed on key-down whose key-up must be swallowed too.
-    swallowed: BTreeSet<u32>,
-    capture: Option<BTreeSet<String>>,
+    swallowed: Vec<u32>,
+    capture: Option<Vec<&'static str>>,
     busy: bool,
     /// A reminder or alarm card is showing; Esc dismisses it.
     alert: bool,
@@ -72,11 +78,11 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     tx: None,
     bindings: Vec::new(),
-    pressed: BTreeSet::new(),
-    pressed_vk: BTreeMap::new(),
+    pressed: Vec::new(),
+    pressed_vk: Vec::new(),
     active: None,
     active_since: None,
-    swallowed: BTreeSet::new(),
+    swallowed: Vec::new(),
     capture: None,
     busy: false,
     alert: false,
@@ -85,6 +91,9 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 /// The hook is installed, so pill.rs hears Esc from it instead of polling the key.
 static HOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Lock-free mirror of `State.busy` so background pollers (`pill.rs`, `research.rs`) never
+/// contend with `WH_KEYBOARD_LL`'s `STATE` mutex.
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static ALLOW_INJECTED: once_cell::sync::Lazy<bool> =
     once_cell::sync::Lazy::new(|| std::env::var("VELLUM_ALLOW_INJECTED").map(|v| v == "1").unwrap_or(false));
@@ -93,37 +102,55 @@ const MODIFIERS: [&str; 4] = ["Ctrl", "Win", "Alt", "Shift"];
 /// An unassigned virtual key, injected so a released Win key does not open Start.
 const VK_DUMMY: u16 = 0xE8;
 
-pub fn key_name(vk: u32) -> Option<String> {
+/// Static key name for every bindable virtual-key code, avoiding heap allocations inside the
+/// global `WH_KEYBOARD_LL` keyboard hook.
+fn key_name_static(vk: u32) -> Option<&'static str> {
+    const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    const LETTERS: [&str; 26] = [
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V",
+        "W", "X", "Y", "Z",
+    ];
+    const NUMPAD: [&str; 10] = ["Num0", "Num1", "Num2", "Num3", "Num4", "Num5", "Num6", "Num7", "Num8", "Num9"];
+    const FN_KEYS: [&str; 24] = [
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "F13", "F14", "F15", "F16", "F17",
+        "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+    ];
     let vk16 = VIRTUAL_KEY(vk as u16);
     let name = match vk16 {
-        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => "Ctrl".into(),
-        VK_LWIN | VK_RWIN => "Win".into(),
-        VK_MENU | VK_LMENU | VK_RMENU => "Alt".into(),
-        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => "Shift".into(),
-        VK_SPACE => "Space".into(),
-        VK_CAPITAL => "CapsLock".into(),
-        VK_TAB => "Tab".into(),
-        VK_RETURN => "Enter".into(),
-        VK_ESCAPE => "Esc".into(),
-        VK_INSERT => "Insert".into(),
-        VK_HOME => "Home".into(),
-        VK_END => "End".into(),
-        VK_PRIOR => "PageUp".into(),
-        VK_NEXT => "PageDown".into(),
-        VK_PAUSE => "Pause".into(),
-        VK_SCROLL => "ScrollLock".into(),
-        VK_APPS => "Menu".into(),
-        VK_OEM_3 => "`".into(),
-        VK_OEM_PERIOD => ".".into(),
-        VK_OEM_COMMA => ",".into(),
-        VK_OEM_2 => "/".into(),
-        VK_OEM_1 => ";".into(),
-        _ if (0x70..=0x87).contains(&vk) => format!("F{}", vk - 0x6F),
-        _ if (0x30..=0x39).contains(&vk) || (0x41..=0x5A).contains(&vk) => char::from(vk as u8).to_string(),
-        _ if (0x60..=0x69).contains(&vk) => format!("Num{}", vk - 0x60),
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => "Ctrl",
+        VK_LWIN | VK_RWIN => "Win",
+        VK_MENU | VK_LMENU | VK_RMENU => "Alt",
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => "Shift",
+        VK_SPACE => "Space",
+        VK_CAPITAL => "CapsLock",
+        VK_TAB => "Tab",
+        VK_RETURN => "Enter",
+        VK_ESCAPE => "Esc",
+        VK_INSERT => "Insert",
+        VK_HOME => "Home",
+        VK_END => "End",
+        VK_PRIOR => "PageUp",
+        VK_NEXT => "PageDown",
+        VK_PAUSE => "Pause",
+        VK_SCROLL => "ScrollLock",
+        VK_APPS => "Menu",
+        VK_OEM_3 => "`",
+        VK_OEM_PERIOD => ".",
+        VK_OEM_COMMA => ",",
+        VK_OEM_2 => "/",
+        VK_OEM_1 => ";",
+        _ if (0x70..=0x87).contains(&vk) => FN_KEYS[(vk - 0x70) as usize],
+        _ if (0x30..=0x39).contains(&vk) => DIGITS[(vk - 0x30) as usize],
+        _ if (0x41..=0x5A).contains(&vk) => LETTERS[(vk - 0x41) as usize],
+        _ if (0x60..=0x69).contains(&vk) => NUMPAD[(vk - 0x60) as usize],
         _ => return None,
     };
     Some(name)
+}
+
+#[cfg(test)]
+pub fn key_name(vk: u32) -> Option<String> {
+    key_name_static(vk).map(str::to_string)
 }
 
 fn is_modifier(name: &str) -> bool {
@@ -143,12 +170,13 @@ pub fn set_bindings(list: Vec<(Action, Vec<String>)>) {
 }
 
 pub fn set_busy(busy: bool) {
+    BUSY.store(busy, std::sync::atomic::Ordering::Release);
     STATE.lock().busy = busy;
 }
 
 /// A recording or its processing is under way (research.rs holds its result card until it ends).
 pub fn is_busy() -> bool {
-    STATE.lock().busy
+    BUSY.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// A reminder or alarm card is on screen: Esc dismisses it (alarm.rs) instead of reaching the app.
@@ -192,10 +220,11 @@ pub fn chord_active() -> bool {
     // the next chord match the wrong binding.
     let stale: Vec<String> = st.bindings.iter().filter(|b| b.action == active).flat_map(|b| b.keys.iter().cloned()).collect();
     for k in &stale {
-        if let Some(vk) = st.pressed_vk.remove(k) {
-            st.swallowed.remove(&vk);
+        if let Some(pos) = st.pressed_vk.iter().position(|&(name, _)| name == k.as_str()) {
+            let (_, vk) = st.pressed_vk.swap_remove(pos);
+            swallowed_remove(&mut st.swallowed, vk);
         }
-        st.pressed.remove(k);
+        st.pressed.retain(|&name| name != k.as_str());
     }
     st.active = None;
     if let Some(tx) = &st.tx {
@@ -220,7 +249,7 @@ fn modifier_down(name: &str) -> bool {
 }
 
 pub fn begin_capture() {
-    STATE.lock().capture = Some(BTreeSet::new());
+    STATE.lock().capture = Some(Vec::with_capacity(8));
 }
 
 pub fn cancel_capture() {
@@ -240,29 +269,59 @@ fn send_dummy_key() {
     }
 }
 
+fn pressed_vk_get(list: &[(&'static str, u32)], name: &str) -> Option<u32> {
+    list.iter().find(|&&(k, _)| k == name).map(|&(_, vk)| vk)
+}
+
+fn pressed_vk_set(list: &mut Vec<(&'static str, u32)>, name: &'static str, vk: u32) {
+    if let Some((_, cur)) = list.iter_mut().find(|(k, _)| *k == name) {
+        *cur = vk;
+    } else {
+        list.push((name, vk));
+    }
+}
+
+fn swallowed_insert(list: &mut Vec<u32>, vk: u32) {
+    if !list.contains(&vk) {
+        list.push(vk);
+    }
+}
+
+fn swallowed_remove(list: &mut Vec<u32>, vk: u32) -> bool {
+    if let Some(pos) = list.iter().position(|&x| x == vk) {
+        list.swap_remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
 /// Drop keys Windows no longer reports as held (a key-up we never saw, e.g. after Win+L or UAC
 /// took the input). If the active chord lost a key that way, it is aborted: its Up never came.
 fn purge_stale(st: &mut State, current: &str) {
-    let pressed_vk = st.pressed_vk.clone();
-    let swallowed = st.swallowed.clone();
+    if st.pressed.is_empty() {
+        return;
+    }
+    let pressed_vk = &st.pressed_vk;
+    let swallowed = &st.swallowed;
     let held = |name: &str| -> bool {
         if is_modifier(name) {
             // A Win key swallowed while recording a shortcut never reaches the async state either.
-            return modifier_down(name) || pressed_vk.get(name).is_some_and(|vk| swallowed.contains(vk));
+            return modifier_down(name) || pressed_vk_get(pressed_vk, name).is_some_and(|vk| swallowed.contains(&vk));
         }
         // Windows never updates the async state for a key the hook swallowed, so a swallowed
         // key counts as held until its key-up arrives.
-        pressed_vk.get(name).map(|&vk| swallowed.contains(&vk) || async_down(vk as u16)).unwrap_or(false)
+        pressed_vk_get(pressed_vk, name).map(|vk| swallowed.contains(&vk) || async_down(vk as u16)).unwrap_or(false)
     };
     let before = st.pressed.len();
-    st.pressed.retain(|k| k == current || held(k));
+    st.pressed.retain(|&k| k == current || held(k));
     if st.pressed.len() == before {
         return;
     }
-    let pressed = st.pressed.clone();
-    st.pressed_vk.retain(|k, _| pressed.contains(k));
+    let pressed = &st.pressed;
+    st.pressed_vk.retain(|&(k, _)| pressed.contains(&k));
     if let Some(active) = st.active {
-        let still_held = st.bindings.iter().any(|b| b.action == active && b.keys.iter().all(|k| st.pressed.contains(k)));
+        let still_held = st.bindings.iter().any(|b| b.action == active && b.keys.iter().all(|k| st.pressed.contains(&k.as_str())));
         if !still_held {
             st.active = None;
             if let Some(tx) = &st.tx {
@@ -272,21 +331,23 @@ fn purge_stale(st: &mut State, current: &str) {
     }
 }
 
-fn press(st: &mut State, name: &str, vk: u32) {
-    st.pressed.insert(name.to_string());
+fn press(st: &mut State, name: &'static str, vk: u32) {
+    if !st.pressed.contains(&name) {
+        st.pressed.push(name);
+    }
     if !is_modifier(name) {
-        st.pressed_vk.insert(name.to_string(), vk);
+        pressed_vk_set(&mut st.pressed_vk, name, vk);
     }
 }
 
 fn release(st: &mut State, name: &str) {
-    st.pressed.remove(name);
-    st.pressed_vk.remove(name);
+    st.pressed.retain(|&k| k != name);
+    st.pressed_vk.retain(|&(k, _)| k != name);
 }
 
 /// Returns true when the key event must be swallowed.
 fn on_key(vk: u32, down: bool) -> bool {
-    let Some(name) = key_name(vk) else {
+    let Some(name) = key_name_static(vk) else {
         // A key Vellum cannot bind (arrows, Delete, Backspace...) pressed while a chord is held
         // means the user is using some other shortcut, such as Ctrl+Win+Left to switch desktops.
         if down {
@@ -304,20 +365,24 @@ fn on_key(vk: u32, down: bool) -> bool {
 
     // Shortcut editor capture: swallow everything, report the chord when all keys are up.
     if st.capture.is_some() {
-        let swallow = !is_modifier(&name) || name == "Win";
+        let swallow = !is_modifier(name) || name == "Win";
         if down {
-            purge_stale(&mut st, &name);
+            purge_stale(&mut st, name);
             let repeat = st.pressed.contains(&name);
-            press(&mut st, &name, vk);
+            press(&mut st, name, vk);
             if swallow {
                 // Swallowed keys never reach Windows' key state; remember them so purge_stale
                 // doesn't drop them while they are still held.
-                st.pressed_vk.insert(name.clone(), vk);
-                st.swallowed.insert(vk);
+                pressed_vk_set(&mut st.pressed_vk, name, vk);
+                swallowed_insert(&mut st.swallowed, vk);
             }
             let snapshot = st.pressed.clone();
             if let Some(c) = st.capture.as_mut() {
-                c.extend(snapshot.iter().cloned());
+                for &k in &snapshot {
+                    if !c.contains(&k) {
+                        c.push(k);
+                    }
+                }
             }
             if !repeat {
                 if let Some(tx) = &st.tx {
@@ -325,8 +390,8 @@ fn on_key(vk: u32, down: bool) -> bool {
                 }
             }
         } else {
-            release(&mut st, &name);
-            st.swallowed.remove(&vk);
+            release(&mut st, name);
+            swallowed_remove(&mut st.swallowed, vk);
             if st.pressed.is_empty() {
                 let chord = st.capture.take().unwrap_or_default();
                 if let Some(tx) = &st.tx {
@@ -360,15 +425,19 @@ fn on_key(vk: u32, down: bool) -> bool {
     }
 
     if down {
-        purge_stale(&mut st, &name);
+        purge_stale(&mut st, name);
         if st.pressed.contains(&name) {
             // Auto-repeat.
             return st.swallowed.contains(&vk);
         }
-        press(&mut st, &name, vk);
+        press(&mut st, name, vk);
         // Win or Alt in a chord need a masking key on release: Win would open Start, Alt would
         // focus the menu bar, and Alt+Shift would switch the keyboard layout.
-        let matched = st.bindings.iter().find(|b| b.keys == st.pressed).map(|b| (b.action, b.keys.contains("Win") || b.keys.contains("Alt")));
+        let matched = st
+            .bindings
+            .iter()
+            .find(|b| binding_matches(b, &st.pressed))
+            .map(|b| (b.action, b.keys.contains("Win") || b.keys.contains("Alt")));
         if let Some((action, needs_mask)) = matched {
             if st.active != Some(action) {
                 if let (Some(prev), Some(tx)) = (st.active, &st.tx) {
@@ -384,13 +453,13 @@ fn on_key(vk: u32, down: bool) -> bool {
                     let _ = tx.send(HotkeyEvent::Down(action, now));
                 }
             }
-            if !is_modifier(&name) {
-                st.swallowed.insert(vk);
+            if !is_modifier(name) {
+                swallowed_insert(&mut st.swallowed, vk);
                 return true;
             }
         } else if let Some(active) = st.active {
             // Still a prefix of some binding? Keep waiting; otherwise it became another shortcut.
-            let could_grow = st.bindings.iter().any(|b| st.pressed.iter().all(|k| b.keys.contains(k)));
+            let could_grow = st.bindings.iter().any(|b| st.pressed.iter().all(|&k| b.keys.contains(k)));
             if !could_grow {
                 st.active = None;
                 if let Some(tx) = &st.tx {
@@ -400,9 +469,9 @@ fn on_key(vk: u32, down: bool) -> bool {
         }
         false
     } else {
-        release(&mut st, &name);
+        release(&mut st, name);
         if let Some(action) = st.active {
-            let still_held = st.bindings.iter().any(|b| b.action == action && b.keys.iter().all(|k| st.pressed.contains(k)));
+            let still_held = st.bindings.iter().any(|b| b.action == action && b.keys.iter().all(|k| st.pressed.contains(&k.as_str())));
             if !still_held {
                 st.active = None;
                 if let Some(tx) = &st.tx {
@@ -410,13 +479,13 @@ fn on_key(vk: u32, down: bool) -> bool {
                 }
             }
         }
-        if matches!(name.as_str(), "Win" | "Alt" | "Shift") && st.mask_used {
+        if matches!(name, "Win" | "Alt" | "Shift") && st.mask_used {
             st.mask_used = false;
             drop(st);
             send_dummy_key();
             return false;
         }
-        st.swallowed.remove(&vk)
+        swallowed_remove(&mut st.swallowed, vk)
     }
 }
 
@@ -504,5 +573,17 @@ mod tests {
         // The open menu takes it alone, and closes along with an alert or a cancel.
         assert_eq!(esc_targets(false, false, true), (false, true));
         assert_eq!(esc_targets(false, true, true), (true, true));
+    }
+
+    #[test]
+    fn flat_key_state_orders_and_matches_bindings_without_duplication() {
+        let binding = Binding {
+            action: Action::Ask,
+            keys: ["Ctrl", "Win", "Shift"].into_iter().map(str::to_string).collect(),
+        };
+        assert!(binding_matches(&binding, &["Shift", "Ctrl", "Win"]));
+        assert!(!binding_matches(&binding, &["Ctrl", "Win"]));
+        assert!(!binding_matches(&binding, &["Ctrl", "Win", "Alt"]));
+        assert_eq!(ordered(&["A", "Shift", "Ctrl", "Win"]), vec!["Ctrl", "Win", "Shift", "A"]);
     }
 }

@@ -1,12 +1,18 @@
 <script lang="ts">
-  let { checked = $bindable(false), label, onchange }: { checked?: boolean; label: string; onchange?: (v: boolean) => void } = $props();
+  let {
+    checked = $bindable(false),
+    label,
+    disabled = false,
+    onchange,
+  }: { checked?: boolean; label: string; disabled?: boolean; onchange?: (v: boolean) => void } = $props();
   function toggle() {
+    if (disabled) return;
     checked = !checked;
     onchange?.(checked);
   }
 </script>
 
-<button type="button" role="switch" aria-checked={checked} aria-label={label} class="switch" class:on={checked} onclick={toggle}>
+<button type="button" role="switch" aria-checked={checked} aria-label={label} {disabled} class="switch" class:on={checked} onclick={toggle}>
   <span class="thumb"></span>
 </button>
 
@@ -72,6 +78,10 @@
   .switch:focus-visible {
     outline-offset: 2px;
     border-radius: var(--r-soft);
+  }
+  .switch:disabled {
+    opacity: 0.42;
+    cursor: default;
   }
   @media (forced-colors: active) {
     .switch {

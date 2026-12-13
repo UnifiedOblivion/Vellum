@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { emitTo } from "@tauri-apps/api/event";
-  import { api, on, type AssistantEvent, type Entry, type LiveTextEvent, type OverlayState, type Rect, type Settings, type Source } from "../lib/api";
+  import { api, on, type AssistantEvent, type Entry, type LiveTextEvent, type MemoryChange, type OperateAct, type OperateState, type OverlayState, type Rect, type Settings, type Source } from "../lib/api";
   import { relTime } from "../lib/store.svelte";
   import { icons } from "../lib/icons";
   import { wordDiff } from "../lib/diff";
@@ -19,11 +19,14 @@
   const BARS = 32;
   let phase = $state<OverlayState["phase"]>("idle");
   let st = $state<OverlayState | null>(null);
-  // Raw: each level reading swaps in one new array instead of writing every tracked slot.
-  let levels = $state.raw<number[]>(restingBars(BARS));
+  // Raw: each level reading swaps between two preallocated fixed-length buffers so 21 Hz speech
+  // updates trigger Svelte reactivity with zero per-tick array allocations.
+  const levelBufs: [number[], number[]] = [restingBars(BARS), restingBars(BARS)];
+  let levelBufIdx = 0;
+  let levels = $state.raw<number[]>(levelBufs[0]);
   let top = $state(false);
   let pillStyle = $state<Settings["pillStyle"]>("dock");
-  let answersPosition = $state<Settings["answersPosition"]>("withPill");
+  let answersPosition = $state<Settings["answersPosition"]>("leftEdge");
   let assistantPosition = $state<Settings["assistantPosition"]>("withPill");
   let voiceVisual = $state<Settings["voiceVisual"]>("aurora");
   let notchSurface = $state<Settings["notchSurface"]>("atmospheric");
@@ -38,6 +41,7 @@
   let edgeRestoreTimer: number | undefined;
   let expandedTurns = $state<number[]>([]);
   let copied = $state(false);
+  let copiedTimer: number | undefined;
   let hideTimer: number | undefined;
   // Tuned hotter than the Home composer: normal speech fills half to all of the 24 px track.
   const env = new VoiceEnvelope({ ceiling: 0.09, curve: 0.58, attack: 0.78, release: 0.68, gate: 0.004 });
@@ -56,46 +60,50 @@
   const SILK_W = 128;
   const SILK_MID = 14;
   const SILK_STEPS = 22;
-  /** Precomputed window & coordinate tables so each 47ms tick avoids ~90 Math.pow(Math.sin) calls. */
+  /** Precomputed window & coordinate tables so each 47ms tick avoids ~90 Math.pow(Math.sin) calls
+   *  and ~140 intermediate point-array allocations while producing byte-identical SVG paths. */
   const SILK_U = Array.from({ length: SILK_STEPS + 1 }, (_, i) => i / SILK_STEPS);
   const SILK_X = SILK_U.map((u) => u * SILK_W);
+  const SILK_X_STR = SILK_X.map((x) => x.toFixed(1));
+  const SILK_MX_FWD = Array.from({ length: SILK_STEPS }, (_, i) => ((SILK_X[i] + SILK_X[i + 1]) * 0.5).toFixed(1));
+  const SILK_MX_REV = Array.from({ length: SILK_STEPS }, (_, i) => ((SILK_X[SILK_STEPS - i] + SILK_X[SILK_STEPS - i - 1]) * 0.5).toFixed(1));
   const SILK_WIN_ENV = SILK_U.map((u) => Math.sin(Math.PI * u) ** 1.45);
   const SILK_WIN_PATH = SILK_U.map((u) => Math.sin(Math.PI * u) ** 1.35);
+  const silkEnergyBuf = new Float32Array(SILK_STEPS + 1);
+  const silkTopY = new Float64Array(SILK_STEPS + 1);
+  const silkBotY = new Float64Array(SILK_STEPS + 1);
+  const silkPathY = new Float64Array(SILK_STEPS + 1);
   /** Quadratic curves through the points' midpoints: one M, then Qs, then an L to the last point. */
-  function silkCurve(pts: [number, number][], move: boolean) {
-    let s = `${move ? "M" : " L"} ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(2)}`;
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
-      const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
-      s += ` Q ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(2)} ${mx.toFixed(1)} ${my.toFixed(2)}`;
+  function silkCurveY(ys: Float64Array, move: boolean, reverseX = false) {
+    let s = `${move ? "M" : " L"} ${reverseX ? SILK_X_STR[SILK_STEPS] : SILK_X_STR[0]} ${ys[0].toFixed(2)}`;
+    for (let i = 1; i < SILK_STEPS; i++) {
+      const xi = reverseX ? SILK_X_STR[SILK_STEPS - i] : SILK_X_STR[i];
+      const mx = reverseX ? SILK_MX_REV[i] : SILK_MX_FWD[i];
+      const my = (ys[i] + ys[i + 1]) * 0.5;
+      s += ` Q ${xi} ${ys[i].toFixed(2)} ${mx} ${my.toFixed(2)}`;
     }
-    const lp = pts[pts.length - 1];
-    return `${s} L ${lp[0].toFixed(1)} ${lp[1].toFixed(2)}`;
+    return `${s} L ${reverseX ? SILK_X_STR[0] : SILK_X_STR[SILK_STEPS]} ${ys[SILK_STEPS].toFixed(2)}`;
   }
   /** Smoothed per-sample voice energies computed once per tick and shared across all silk layers. */
   function silkEnergies(ls: number[]): Float32Array {
-    const out = new Float32Array(SILK_STEPS + 1);
     const n = ls.length;
     for (let k = 0; k <= SILK_STEPS; k++) {
       const i = Math.min(n - 1, Math.floor(SILK_U[k] * n));
       const a = ls[Math.max(0, i - 1)] ?? 0;
       const b = ls[i] ?? 0;
       const c = ls[Math.min(n - 1, i + 1)] ?? 0;
-      out[k] = (a + 2 * b + c) * 0.25;
+      silkEnergyBuf[k] = (a + 2 * b + c) * 0.25;
     }
-    return out;
+    return silkEnergyBuf;
   }
   /** A closed silk sheet that tapers to nothing at both ends; `under` sets how far it falls below
    *  its crest. Flat, it is a hairline lens on the horizon. */
   function auroraEnvelope(energies: Float32Array | null, tickNo: number, phaseOffset: number, freq: number, ampScale: number, under = 0.72): string {
-    const topPts: [number, number][] = new Array(SILK_STEPS + 1);
-    const botPts: [number, number][] = new Array(SILK_STEPS + 1);
     for (let i = 0; i <= SILK_STEPS; i++) {
-      const x = SILK_X[i];
       const envWin = SILK_WIN_ENV[i];
       if (!energies) {
-        topPts[i] = [x, SILK_MID - 0.85 * envWin];
-        botPts[SILK_STEPS - i] = [x, SILK_MID + 0.85 * envWin * under];
+        silkTopY[i] = SILK_MID - 0.85 * envWin;
+        silkBotY[SILK_STEPS - i] = SILK_MID + 0.85 * envWin * under;
         continue;
       }
       const u = SILK_U[i];
@@ -106,18 +114,16 @@
         0.24 * Math.sin(u * Math.PI * (freq * 1.65) - tickNo * 0.26 + phaseOffset * 1.35);
       const lift = (carrier > 0.4 ? carrier : 0.4) * envWin * energy * 10.6 * ampScale;
       const skew = Math.sin(u * Math.PI * (freq * 0.85) + tickNo * 0.31 + phaseOffset) * envWin * energy * 3.0;
-      topPts[i] = [x, SILK_MID - lift + skew];
-      botPts[SILK_STEPS - i] = [x, SILK_MID + lift * under + skew];
+      silkTopY[i] = SILK_MID - lift + skew;
+      silkBotY[SILK_STEPS - i] = SILK_MID + lift * under + skew;
     }
-    return `${silkCurve(topPts, true)}${silkCurve(botPts, false)} Z`;
+    return `${silkCurveY(silkTopY, true, false)}${silkCurveY(silkBotY, false, true)} Z`;
   }
   /** A filament along the silk (the crest, or its accent echo); flat, the horizon itself. */
   function auroraPath(energies: Float32Array | null, tickNo: number, phaseOffset: number, freq: number, ampScale: number): string {
-    const pts: [number, number][] = new Array(SILK_STEPS + 1);
     for (let i = 0; i <= SILK_STEPS; i++) {
-      const x = SILK_X[i];
       if (!energies) {
-        pts[i] = [x, SILK_MID];
+        silkPathY[i] = SILK_MID;
         continue;
       }
       const u = SILK_U[i];
@@ -125,9 +131,9 @@
       const wave =
         Math.sin(u * Math.PI * freq + tickNo * 0.4 + phaseOffset) * 0.72 +
         Math.sin(u * Math.PI * (freq * 1.7) - tickNo * 0.29 + phaseOffset * 1.4) * 0.28;
-      pts[i] = [x, SILK_MID + wave * SILK_WIN_PATH[i] * energy * 11.4 * ampScale];
+      silkPathY[i] = SILK_MID + wave * SILK_WIN_PATH[i] * energy * 11.4 * ampScale;
     }
-    return silkCurve(pts, true);
+    return silkCurveY(silkPathY, true, false);
   }
   const SILK_FLAT_LINE = `path("${auroraPath(null, 0, 0, 3.25, 0.96)}")`;
   /** Precomputed flat horizon paths reused during writing with zero allocations. */
@@ -154,21 +160,23 @@
    *  room: the envelope's carrier ripple stays between 0.1 and 0.17, so silence is one still line
    *  and writes nothing), then one, two or three. Whole rows only, so a dot is never cut. */
   const rows = (v: number) => (v < 0.2 ? 0 : Math.min(3, 1 + Math.floor(((v - 0.2) / 0.8) * 3)));
+  const BAR_X0 = Array.from({ length: BARS }, (_, i) => `${4 * i - 1}px`);
+  const BAR_X1 = Array.from({ length: BARS }, (_, i) => `${4 * i + 3}px`);
+  const outlineParts = new Array<string>(BARS * 2);
   /** The voice's outline: one stepped clip over a sheet of fixed dots, a step for each column
    *  (4px wide, from the 28px track's middle row outwards). A column steps a whole row of dots at
    *  a time, so its edge always falls between dots and a steady level writes nothing; `flat`
    *  leaves only the middle row (writing). */
   function outline(ls: number[], flat: boolean) {
-    let top = "";
-    let bottom = "";
-    for (let i = 0; i < ls.length; i++) {
+    const n = ls.length;
+    for (let i = 0; i < n; i++) {
       const h = flat ? 2 : 2 + 4 * rows(ls[i] * taper[i]);
-      const x0 = 4 * i - 1;
-      const x1 = 4 * i + 3;
-      top += `${x0}px ${14 - h}px,${x1}px ${14 - h}px,`;
-      bottom = `${x1}px ${14 + h}px,${x0}px ${14 + h}px,` + bottom;
+      const yTop = 14 - h;
+      const yBot = 14 + h;
+      outlineParts[i] = `${BAR_X0[i]} ${yTop}px,${BAR_X1[i]} ${yTop}px`;
+      outlineParts[2 * n - 1 - i] = `${BAR_X1[i]} ${yBot}px,${BAR_X0[i]} ${yBot}px`;
     }
-    return `polygon(${top}${bottom.slice(0, -1)})`;
+    return `polygon(${outlineParts.join(",")})`;
   }
 
   const modeLabel = (m: string) => (m === "command" ? "Edit" : m === "ask" ? "Ask" : "Dictating");
@@ -179,11 +187,60 @@
   type Alert = { id: number; alarm: boolean; ringing: boolean; snooze: boolean };
   /** A button the assistant offered, e.g. Settings → Calendar when no calendar is set up. */
   type Offer = { action: string; label: string };
-  type Turn = { q: string; a: string; tools: Tool[]; sources: Source[]; reminder: boolean; error: string; alert?: Alert; offer?: Offer; heading?: string };
+  type MemChip = MemoryChange & { undone?: boolean; leaving?: boolean };
+  /** App control at work in another app: the step it is on (of at most `max`) and what it does. */
+  type Op = { id: string; app: string; step: number; max: number; act: OperateAct; label: string; state: OperateState };
+  type Turn = { turn?: number; q: string; a: string; tools: Tool[]; memories: MemChip[]; sources: Source[]; reminder: boolean; error: string; alert?: Alert; offer?: Offer; heading?: string; op?: Op };
   let turns = $state<Turn[]>([]);
   let speaking = $state(false);
   let thinking = $state(false);
   let hovered = $state(false);
+  /** True while the assistant's 60-second follow-up window is still open; hovering keeps the card
+   *  visible, but never extends the backend's 60s conversation thread window. */
+  const FOLLOWUP_MS = 60000;
+  let threadOpen = $state(true);
+  let threadTick = $state(0);
+  let threadArmed = false;
+  let threadTimer: number | undefined;
+  const memTimers = new Set<number>();
+  function clearMemTimers() {
+    for (const id of memTimers) clearTimeout(id);
+    memTimers.clear();
+  }
+  function clearThreadWindow() {
+    clearTimeout(threadTimer);
+    threadTimer = undefined;
+    threadArmed = false;
+    threadTick = 0;
+  }
+  function startThreadWindow() {
+    if (threadArmed) return;
+    threadArmed = true;
+    threadOpen = true;
+    threadTick += 1;
+    clearTimeout(threadTimer);
+    threadTimer = window.setTimeout(() => {
+      threadOpen = false;
+      threadTimer = undefined;
+    }, FOLLOWUP_MS);
+  }
+  const memVerb = (op: MemoryChange["op"]) => (op === "updated" ? "Updated" : op === "forgot" ? "Forgot" : "Remembered");
+  async function undoMem(t: Turn, m: MemChip) {
+    if (m.undone) return;
+    m.undone = true;
+    await api.memoryUndo(m.changeId).catch(() => {});
+    const t1 = window.setTimeout(() => {
+      memTimers.delete(t1);
+      m.leaving = true;
+      const t2 = window.setTimeout(() => {
+        memTimers.delete(t2);
+        const i = t.memories.indexOf(m);
+        if (i >= 0) t.memories.splice(i, 1);
+      }, isCalm() ? 0 : 120);
+      memTimers.add(t2);
+    }, 1400);
+    memTimers.add(t1);
+  }
   let askKeys = $state(["Ctrl", "Win", "Shift"]);
   let thread: HTMLElement | undefined = $state();
   /** The thread is scrolled past its first line: its top edge fades instead of cutting text. */
@@ -191,15 +248,60 @@
   const last = $derived(turns.at(-1));
   /** A research result: its card is headed as one, with the note glyph instead of the voice. */
   const research = $derived(!!last && (!!last.heading || !!last.offer?.action.startsWith("openNote:")));
-  const lastRunningTool = $derived(last?.tools.find((t) => t.state === "running") ?? null);
-  /** True while the assistant is actively searching the web or researching pages — swaps the
-   *  Parchment Wisp indicator to Vellum's sculpted Celestial Meridian Globe. */
-  const searchingWeb = $derived(
-    !!lastRunningTool &&
-      (/^Searching "/i.test(lastRunningTool.label) || /\b(research|web|pages?|browsing|fetching)\b/i.test(lastRunningTool.label)),
+  /** Matches only Vellum's built-in web search and deep research tool labels (never arbitrary
+   *  MCP connector labels like "Notion: Update page…"). */
+  const isWebSearchLabel = (label: string) =>
+    /^Searching "/i.test(label) ||
+    /^(Starting research|Planning searches|Running \d+ search(?:es)?|Reading \d+ pages?)\b/i.test(label);
+  function lastMatching<T>(items: T[] | undefined, pred: (item: T) => boolean): T | null {
+    if (!items) return null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (pred(items[i])) return items[i];
+    }
+    return null;
+  }
+  const lastRunningTool = $derived(
+    lastMatching(last?.tools, (t) => t.state === "running" && isWebSearchLabel(t.label)) ??
+      lastMatching(last?.tools, (t) => t.state === "running"),
   );
+  /** True while the assistant is actively searching the web or researching pages — smoothly morphs
+   *  the Parchment Wisp companion into Vellum's sculpted Celestial Meridian Globe. */
+  const searchingWeb = $derived(!!lastRunningTool && isWebSearchLabel(lastRunningTool.label));
   const lastToolCount = $derived(last?.tools.length ?? 0);
   const lastToolsDone = $derived(last?.tools.filter((t) => t.state === "ok").length ?? 0);
+  /** App control in the last turn, while there is something to show of it: a step held for the
+   *  user's yes, or (only while the turn is still running) the app being read or acted in. A run
+   *  that ended, or a turn that was stopped, leaves its tool row and nothing else. */
+  const op = $derived.by(() => {
+    const o = last?.op;
+    if (!o) return null;
+    if (o.state === "confirm") return o;
+    return thinking && (o.state === "reading" || o.state === "acting") ? o : null;
+  });
+  const opHeld = $derived(op?.state === "confirm");
+  const opWord = (o: Op) => (o.state === "confirm" ? "Waiting for your yes" : o.state === "reading" ? (o.act === "launch" ? "Opening" : "Reading") : "Working");
+  const opIcons: Record<string, string> = {
+    read: icons.eye,
+    launch: icons.external,
+    click: icons.pointer,
+    double: icons.pointer,
+    right: icons.pointer,
+    hover: icons.pointer,
+    type: icons.textCaret,
+    key: icons.keyboard,
+    scroll: icons.scroll,
+    window: icons.window,
+    wait: icons.timer,
+  };
+  /** The step's line. A held step has not been done, so it reads as what comes next. */
+  const opLine = (o: Op) => (o.state === "confirm" && o.label ? `Next: ${o.label.charAt(0).toLowerCase()}${o.label.slice(1)}` : o.label);
+  /** The glyph for what the step does; a held step shows the pause bars whatever it would do. */
+  const opIcon = (o: Op) => (o.state === "confirm" ? icons.pause : (opIcons[o.act] ?? icons.window));
+  /** One reed for each step a run may take: the ones done, the one being worked on, the rest. */
+  function opReeds(o: Op): ("done" | "now" | "")[] {
+    const n = Math.max(1, Math.min(40, o.max || 1));
+    return Array.from({ length: n }, (_, i) => (i + 1 < o.step ? "done" : i + 1 === o.step ? "now" : ""));
+  }
   const stageTop = $derived(phase === "answer" ? (assistantPosition === "topCenter" || (assistantPosition === "withPill" && top)) : top);
   const showLiveTray = $derived(
     livePreview &&
@@ -274,11 +376,12 @@
     api.pillPin(next).catch(() => {});
   }
 
-  /** The card leaves quickly (opacity and a small drop) before the window settles; none when calm. */
+  /** The card glides out smoothly (opacity and a small drop) before the window settles; none when calm. */
   function leave(_: Element) {
     return {
-      duration: isCalm() ? 0 : 120,
-      css: (t: number) => `opacity: ${t}; transform: translateY(${(1 - t) * 6}px) scale(${0.98 + 0.02 * t})`,
+      duration: isCalm() ? 0 : 240,
+      easing: (t: number) => 1 - (1 - t) ** 3,
+      css: (t: number) => `opacity: ${t}; transform: translateY(${(1 - t) * 7}px) scale(${0.978 + 0.022 * t})`,
     };
   }
 
@@ -311,14 +414,28 @@
   function onAssistant(e: AssistantEvent) {
     if (e.kind === "start") {
       clearTimeout(hideTimer);
+      clearThreadWindow();
+      threadOpen = true;
       fresh = [];
       if (e.newThread) {
+        clearMemTimers();
         turns = [];
         expandedTurns = [];
       }
       promptExpanded = false;
-      turns.push({ q: e.question, a: "", tools: [], sources: [], reminder: e.reminder, error: "" });
+      turns.push({ turn: e.turn, q: e.question, a: "", tools: [], memories: [], sources: [], reminder: e.reminder, error: "" });
       thinking = !e.reminder;
+      follow();
+      return;
+    }
+    if (e.kind === "memory") {
+      const target = (e.turn ? lastMatching(turns, (x) => x.turn === e.turn) : null) ?? turns.at(-1);
+      if (!target || !e.changes.length) return;
+      for (const c of e.changes) {
+        if (!target.memories.some((x) => x.changeId === c.changeId)) {
+          target.memories.push({ ...c });
+        }
+      }
       follow();
       return;
     }
@@ -337,6 +454,11 @@
       if (at >= 0) t.tools[at] = { id: e.id, label: e.label, state: e.state };
       else t.tools.push({ id: e.id, label: e.label, state: e.state });
       follow();
+    } else if (e.kind === "operate") {
+      const had = !!t.op;
+      t.op = { id: e.id, app: e.app, step: e.step, max: e.max, act: e.act, label: e.label, state: e.state };
+      // The strip keeps its height from step to step: only its arrival moves the thread.
+      if (!had) follow();
     } else if (e.kind === "sources") {
       t.sources = e.items;
     } else if (e.kind === "action") {
@@ -345,10 +467,16 @@
       t.heading = e.title;
     } else if (e.kind === "speaking") {
       speaking = e.on;
-      if (!e.on && !thinking) idleCard();
+      if (!e.on && !thinking) {
+        idleCard();
+        if (!t.alert?.ringing) startThreadWindow();
+      }
     } else if (e.kind === "done") {
       thinking = false;
-      if (!speaking) idleCard();
+      if (!speaking) {
+        idleCard();
+        if (!t.alert?.ringing) startThreadWindow();
+      }
     } else if (e.kind === "error") {
       thinking = false;
       t.error = e.message;
@@ -357,7 +485,10 @@
       let at = turns.length - 1;
       while (at >= 0 && !turns[at].reminder) at--;
       if (at >= 0) turns[at].alert = { id: e.id, alarm: e.alarm, ringing: e.ringing, snooze: e.snooze };
-      if (!e.ringing && !speaking && !thinking) idleCard();
+      if (!e.ringing && !speaking && !thinking) {
+        idleCard();
+        startThreadWindow();
+      }
     }
   }
 
@@ -395,7 +526,7 @@
       const prevHistory = historyEnabled;
       top = s.overlayPosition === "topCenter";
       pillStyle = s.pillStyle ?? "dock";
-      answersPosition = s.answersPosition ?? "withPill";
+      answersPosition = s.answersPosition ?? "leftEdge";
       assistantPosition = s.assistantPosition ?? "withPill";
       voiceVisual = s.voiceVisual ?? "aurora";
       notchSurface = s.notchSurface ?? "atmospheric";
@@ -428,10 +559,14 @@
       on<boolean>("vellum://pill-hover", onHover),
       on<boolean>("vellum://paused", (p) => (paused = p)),
       on<boolean>("vellum://pill-menu", (open) => {
-        if (!open) menuClosed();
+        if (!open) {
+          lastZonesKey = "";
+          menuClosed();
+        }
       }),
       on<"none" | "left" | "right">("vellum://edge-dock", (side) => {
         clearTimeout(edgeRestoreTimer);
+        lastZonesKey = "";
         if (side === "left" || side === "right") {
           clearTimeout(closeTimer);
           edgeRestoring = false;
@@ -447,7 +582,7 @@
           edgeRestoreTimer = window.setTimeout(() => {
             edgeDock = "none";
             edgeRestoring = false;
-          }, 220);
+          }, 480);
         }
       }),
       on<void>("vellum://edge-restored", () => {
@@ -473,11 +608,18 @@
         });
       }),
       on<number>("vellum://level", (l) => {
+        // Ignore stray trailing readings once listening has ended so idle/processing does zero work.
+        if (phase !== "listening") return;
         // Every reading shifts the row; the envelope keeps it moving through pauses. A little
         // grain per bar keeps loud stretches from looking like a flat plateau.
         const v = env.next(l);
         waveTick = (waveTick + 1) % 10000;
-        levels = [...levels.slice(1), v > 0.2 ? v * (0.84 + Math.random() * 0.16) : v];
+        const cur = levels;
+        levelBufIdx ^= 1;
+        const next = levelBufs[levelBufIdx];
+        for (let i = 0; i < BARS - 1; i++) next[i] = cur[i + 1];
+        next[BARS - 1] = v > 0.2 ? v * (0.84 + Math.random() * 0.16) : v;
+        levels = next;
       }),
       on<OverlayState>("vellum://overlay", (s) => {
         clearTimeout(hideTimer);
@@ -497,13 +639,22 @@
         }
         if (s.phase === "listening" && phase !== "listening") {
           env.reset();
-          levels = restingBars(BARS);
+          const reset = restingBars(BARS);
+          levelBufIdx ^= 1;
+          const buf = levelBufs[levelBufIdx];
+          for (let i = 0; i < BARS; i++) buf[i] = reset[i];
+          levels = buf;
           liveText = null;
         }
         if (s.phase === "idle" || s.phase === "cancelled" || s.phase === "error" || s.phase === "answer") {
           liveText = null;
         }
+        if (s.phase !== "answer") {
+          clearThreadWindow();
+          clearMemTimers();
+        }
         phase = s.phase;
+        clearTimeout(copiedTimer);
         copied = false;
         if (s.phase === "done") settle(1500);
         if (s.phase === "cancelled") settle(900);
@@ -518,20 +669,27 @@
       clearTimeout(noticeTimer);
       clearTimeout(snoozeTimer);
       clearTimeout(copyTimer);
+      clearTimeout(copiedTimer);
+      clearTimeout(freshTimer);
       clearTimeout(edgeRestoreTimer);
+      clearThreadWindow();
+      clearMemTimers();
       for (const off of offs) off.then((f) => f());
     };
   });
 
   async function act(action: string) {
     if (action === "dismiss" || action === "snooze") {
+      clearThreadWindow();
+      clearMemTimers();
       turns = [];
       speaking = thinking = false;
     }
     if (action === "copy") {
+      clearTimeout(copiedTimer);
       copied = true;
       await api.overlayAction("copy");
-      setTimeout(() => (copied = false), 1400);
+      copiedTimer = window.setTimeout(() => (copied = false), 1400);
       return;
     }
     await api.overlayAction(action);
@@ -611,8 +769,12 @@
   });
   /** The pill can be reached at rest unless it is set to Hidden or hidden for the hour. */
   const reachable = $derived(resting && idleMode !== "never" && !snoozed);
-  /** The Answers companion glides out beside the pill only when configured to live with the pill. */
-  const showAnswersTrigger = $derived(answersPosition === "withPill" && edgeDock === "none" && phase === "idle" && (look === "ready" || look === "menu"));
+  /** Floating Answers companion capsule beside the bottom pill when configured to live with the pill. */
+  const showAnswersTrigger = $derived(!top && answersPosition === "withPill" && edgeDock === "none" && phase === "idle" && (look === "ready" || look === "menu"));
+  /** Integrated Answers trigger nestled inside the top hardware notch (zero concave-ear collision). */
+  const showInlineAnswersTrigger = $derived(top && answersPosition === "withPill" && edgeDock === "none" && phase === "idle" && (look === "ready" || look === "menu"));
+  /** Top-anchored hardware notch hosts its pill menu seamlessly inside the pure-black bezel. */
+  const topMenuOpen = $derived(top && menuOpen && phase === "idle" && edgeDock === "none");
 
   /** Folding the ready pill back to rest: its width is `auto`, and a transition from `auto` starts
    *  from the width of the contents it will hold next, so the capsule snapped from about 182px to
@@ -626,11 +788,12 @@
     const el = pillEl;
     if (!el || isCalm() || !(was === "ready" || was === "menu") || !(next === "resting" || next === "hidden")) return;
     const cs = getComputedStyle(el);
-    const inner = el.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const rectW = el.getBoundingClientRect().width;
+    const pinnedW = cs.boxSizing === "border-box" ? rectW : rectW - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     // Pinned with transitions off and applied at once, while the ready contents are still in: set
     // with them on, the pin would itself animate from `auto`, which the new contents shrink.
     el.style.transition = "none";
-    el.style.width = `${inner}px`;
+    el.style.width = `${pinnedW}px`;
     void el.offsetWidth;
     el.style.transition = "";
     tick().then(() => {
@@ -645,8 +808,8 @@
       hovering = true;
       api.getPaused().then((p) => (paused = p)).catch(() => {});
     } else {
-      // A short grace, so a pointer brushing the edge of the zone doesn't flicker the pill.
-      hoverOff = window.setTimeout(() => (hovering = false), 220);
+      // A gentle unhover grace so brushing the edge of the notch or pill feels fluid, not twitchy.
+      hoverOff = window.setTimeout(() => (hovering = false), 340);
     }
   }
 
@@ -710,6 +873,7 @@
     clearTimeout(closeTimer);
     answersPinned = false;
     surfaceClosing = true;
+    const closeMs = isCalm() ? 0 : edgeDock !== "none" ? 385 : 325;
     closeTimer = window.setTimeout(
       () => {
         surface = "none";
@@ -717,11 +881,12 @@
         menuView = "main";
         answersSelectedId = null;
       },
-      isCalm() ? 0 : 110,
+      closeMs,
     );
   }
 
   function togglePill(e?: MouseEvent) {
+    if ((e?.target as HTMLElement | null)?.closest?.(".pill-menu, .notch-ans-btn")) return;
     e?.preventDefault();
     // Clicked again while it fades out: bring it back rather than close it twice.
     if (menuOpen && !surfaceClosing) api.pillMenu(false);
@@ -786,11 +951,22 @@
    *  dictation taking over, and the calm motion setting, remove it at once. */
   function dock(_node: Element) {
     return {
-      duration: isCalm() || phase !== "idle" ? 0 : 260,
+      duration: isCalm() || phase !== "idle" ? 0 : 420,
       // The pill's own morph curve, so the companion travels with it as one movement.
       easing: (t: number) => 1 - (1 - t) ** 4,
-      css: (t: number) => `opacity: ${t}; transform: translateX(${(1 - t) * 8}px) scale(${0.96 + 0.04 * t})`,
+      css: (t: number) => `opacity: ${t}; transform: translateX(${(1 - t) * 10}px) scale(${0.955 + 0.045 * t})`,
     };
+  }
+
+  /** Last reported quantized zone tuple so settle timers skip redundant `pill_zones` IPC calls
+   *  and avoid waking `pill-pointer` when layout rects have not moved. */
+  let lastZonesKey = "";
+  const rectKey = (r: Rect | null) => (r ? `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.w)},${Math.round(r.h)}` : "-");
+  function pushZones(hot: Rect | null, aside: Rect | null, menu: Rect | null) {
+    const key = `${rectKey(hot)}|${rectKey(aside)}|${rectKey(menu)}`;
+    if (key === lastZonesKey) return;
+    lastZonesKey = key;
+    api.pillZones(hot, aside, menu).catch(() => {});
   }
 
   /** Tell pill.rs where the pointer may reach: the reveal zone at rest (plus the Answers companion
@@ -813,7 +989,7 @@
     let hot: Rect | null = null;
     let aside: Rect | null = null;
     if (edgeDock !== "none") {
-      api.pillZones(null, null, surfaceOpen ? box(panelEl) : null).catch(() => {});
+      pushZones(null, null, surfaceOpen ? box(panelEl) : null);
       return;
     }
     if (reachable || surfaceOpen) {
@@ -831,41 +1007,33 @@
     }
     if (look === "handsfree") hot = box(pillEl);
     if (notice) hot = union(hot, box(noticeEl));
-    api.pillZones(hot, aside, surfaceOpen ? box(panelEl) : null).catch(() => {});
+    pushZones(hot, aside, surfaceOpen ? box(panelEl) : null);
   }
 
+  let lastMorphSig = "";
   $effect(() => {
-    // Re-report whenever what is drawn changes, and again once entrances/transitions finish.
+    // Track only signals that can change interactive hitbox geometry.
+    const morphSig = `${phase}|${look}|${surface}|${menuView}|${top}|${edgeDock}|${edgeRestoring}|${pillStyle}|${showAnswersTrigger}|${showInlineAnswersTrigger}|${topMenuOpen}|${notice}`;
     void [
-      look,
-      notice,
-      surface,
-      menuView,
       reachable,
-      top,
-      stageTop,
-      edgeDock,
-      edgeRestoring,
-      pillStyle,
       answersPosition,
-      assistantPosition,
-      recent.length,
-      answers.length,
-      answersLoading,
-      answersSelectedId,
-      answersPinned,
-      voiceVisual,
-      notchSurface,
-      livePreview,
-      showLiveTray,
-      historyEnabled,
-      paused,
-      showAnswersTrigger,
+      look === "ready" || look === "menu" ? paused : false,
+      surfaceOpen ? recent.length : 0,
+      surfaceOpen ? answers.length : 0,
+      surfaceOpen ? answersLoading : false,
+      surfaceOpen ? answersSelectedId : null,
     ];
+    const morphed = morphSig !== lastMorphSig;
+    lastMorphSig = morphSig;
     report();
-    // Through the 320ms morph the click zone follows the growing pill, so a click on its newly
-    // drawn edge is never passed to the app underneath; once more after it has settled.
-    const timers = [50, 100, 160, 230, 380].map((ms) => window.setTimeout(report, ms));
+    // Skip mid-animation layout reads when nothing interactive is animating (cards take clicks
+    // across the full window, calm mode is instant, and inactive states have empty hitboxes).
+    const interactive = reachable || surfaceOpen || notice || look === "handsfree" || edgeDock !== "none";
+    if (!interactive || phase === "answer" || phase === "error" || isCalm()) return;
+    // During an animated morph, follow the growing pill/drawer at three clean checkpoints aligned
+    // with the 500–540ms curves; non-morph updates (e.g. list load) need only one post-layout pass.
+    const delays = morphed ? [140, 340, 580] : [60];
+    const timers = delays.map((ms) => window.setTimeout(report, ms));
     return () => timers.forEach(clearTimeout);
   });
 
@@ -937,7 +1105,7 @@
               ? "Alarm ringing"
               : "Alarm"
             : searchingWeb
-              ? /research|page/i.test(lastRunningTool?.label ?? "")
+              ? /^(Starting research|Planning searches|Running \d+ search|Reading \d+ page)|\bresearch\b/i.test(lastRunningTool?.label ?? "")
                 ? "Researching"
                 : "Searching"
               : research
@@ -946,17 +1114,22 @@
                   ? "Reminder"
                   : speaking
                     ? "Speaking"
-                    : lastRunningTool
-                      ? "Working"
-                      : thinking
-                        ? "Thinking"
-                        : "Vellum"}</span
+                    : op
+                      ? opHeld
+                        ? "Confirm to continue"
+                        : `Working in ${op.app}`
+                      : lastRunningTool
+                        ? "Working"
+                        : thinking
+                          ? "Thinking"
+                          : "Vellum"}</span
         >
         {#if lastToolCount > 0 && !alert}
-          <span class="step-pill num" class:live={!!lastRunningTool}>
-            <i class="sp-dot" aria-hidden="true"></i>
+          <span class="step-pill num" class:live={!!lastRunningTool && !opHeld} class:held={opHeld}>
+            <!-- Three reeds of the mark, drawn: lit and moving only while a step runs. -->
+            <span class="sp-reeds" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="sp-txt"
-              >{#if lastRunningTool}<b>{lastToolsDone + 1}</b><span class="sp-of">/{lastToolCount}</span>{:else}<b>{lastToolCount}</b> {lastToolCount === 1 ? "step" : "steps"}{/if}</span
+              >{#if op && op.step > 0}Step <b>{op.step}</b>{:else if lastRunningTool}<b>{lastToolsDone + 1}</b><span class="sp-of">/{lastToolCount}</span>{:else}<b>{lastToolCount}</b> {lastToolCount === 1 ? "step" : "steps"}{/if}</span
             >
           </span>
         {/if}
@@ -982,9 +1155,12 @@
         {#each turns as t, i (i)}
           {@const foldable = t.tools.length > 2 && !!t.a.trim() && !t.tools.some((x) => x.state === "running" || x.state === "ask" || x.state === "failed")}
           {@const collapsed = foldable && !expandedTurns.includes(i)}
+          <!-- App control's own row is the strip below while it works; the row comes back when the run ends. -->
+          {@const strip = i === turns.length - 1 ? op : null}
+          {@const rows = strip ? t.tools.filter((x) => x.id !== strip.id) : t.tools}
           <article class="turn" class:past={i < turns.length - 1}>
             {#if t.q && (turns.length > 1 || !!alert)}<p class="q">{t.q}</p>{/if}
-            {#if t.tools.length}
+            {#if rows.length}
               {#if collapsed}
                 <button class="tools-fold" type="button" onclick={() => toggleTurnSteps(i)}>
                   <span class="tf-ico" aria-hidden="true">{@html icons.check}</span>
@@ -993,7 +1169,7 @@
                 </button>
               {:else}
                 <ul class="tools-pills">
-                  {#each t.tools as tool (tool.id)}
+                  {#each rows as tool (tool.id)}
                     <!-- A question the next turn answered is settled: it stops asking in amber. -->
                     {@const asked = tool.state === "ask" && i < turns.length - 1}
                     <li class={asked ? "asked" : tool.state}>
@@ -1005,6 +1181,22 @@
                   {/each}
                 </ul>
               {/if}
+            {/if}
+            {#if strip}
+              <!-- App control at work: the app, what this step does, and the step it is on. -->
+              <div class="op-strip" class:held={strip.state === "confirm"} role="group" aria-label={`${opWord(strip)}: ${strip.app}. ${opLine(strip)}`}>
+                <span class="op-ico" aria-hidden="true">{@html opIcon(strip)}</span>
+                <span class="op-body">
+                  <span class="op-head"><span class="op-app">{strip.app}</span><span class="op-word">{opWord(strip)}</span></span>
+                  {#key strip.label}<span class="op-lbl">{opLine(strip) || " "}</span>{/key}
+                </span>
+                {#if strip.step > 0}
+                  <span class="op-count num">
+                    <span class="op-num">Step <b>{strip.step}</b></span>
+                    <span class="op-reeds" aria-hidden="true">{#each opReeds(strip) as r, n (n)}<i class={r}></i>{/each}</span>
+                  </span>
+                {/if}
+              </div>
             {/if}
             {#if t.a && i === turns.length - 1 && fresh.length}
               <!-- Arriving: the settled text, then each new piece fading up where it lands (the
@@ -1021,46 +1213,73 @@
                 {#each t.sources.slice(0, 4) as s (s.url)}<button onclick={() => api.openUrl(s.url)} title={s.title}>{host(s.url)}</button>{/each}
               </p>
             {/if}
+            {#if t.memories.length}
+              <ul class="tools-pills mem" aria-label="Memory updates">
+                {#each t.memories as m (m.changeId)}
+                  <li class="ok mem-chip" class:undone={m.undone} class:leaving={m.leaving}>
+                    <span class="tool-ico" aria-hidden="true">{@html icons.spark}</span>
+                    {#if m.undone}
+                      <span class="mem-lbl">Undone</span>
+                    {:else}
+                      <span class="mem-verb">{memVerb(m.op)}</span>
+                      <span class="tool-lbl mem-fact" title={m.text}>{m.text}</span>
+                      <span class="mem-sep" aria-hidden="true"></span>
+                      <button class="mem-undo" type="button" onclick={() => undoMem(t, m)}>Undo</button>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </article>
         {/each}
       </div>
-      <footer>
+      <footer class:confirming={waiting}>
+        {#if !thinking && !speaking && !waiting && !alert && threadTick > 0 && threadOpen}
+          {#key threadTick}<i class="thread-life" aria-hidden="true"></i>{/key}
+        {/if}
         {#if waiting}
-          <button class="b pill-btn cancel-pill" onclick={() => answer(false)}>Cancel</button>
-          <button class="b pill-btn go confirm-pill" onclick={() => answer(true)}>{@html icons.check}Confirm</button>
+          <span class="hint confirm-hint"><kbd>Esc</kbd> to cancel</span>
+          <div class="confirm-actions">
+            <button class="b pill-btn cancel-pill" onclick={() => answer(false)}>Cancel</button>
+            <button class="b pill-btn go confirm-pill" onclick={() => answer(true)}>{@html icons.check}Confirm</button>
+          </div>
         {:else if alert}
           <button class="b go" onclick={() => act("dismiss")}>{@html icons.check}Dismiss</button>
           {#if alert.snooze}<button class="b" onclick={() => act("snooze")}>{@html icons.alarm}Snooze 10 min</button>{/if}
+          <span class="hint"><kbd>Esc</kbd> to dismiss</span>
         {:else if last.offer}
           <!-- The offer is the card's next step, so it is the white primary; the answer stays copyable. -->
           <button class="b go" onclick={() => act(last.offer!.action)}>{@html last.offer.action.startsWith("openNote:") ? icons.note : icons.gear}{last.offer.label}</button>
           {#if last.a.trim()}
             <button class="b copy-btn" class:ok={copied} disabled={thinking} onclick={() => act("copy")}><span class="b-ico" aria-hidden="true">{@html copied ? icons.check : icons.copy}</span><span>{copied ? "Copied" : "Copy"}</span></button>
           {/if}
-        {:else if !last.reminder}
-          <button class="b copy-btn" class:ok={copied} disabled={thinking || !last.a} onclick={() => act("copy")}><span class="b-ico" aria-hidden="true">{@html copied ? icons.check : icons.copy}</span><span>{copied ? "Copied" : "Copy"}</span></button>
-          <button class="b" disabled={thinking || !last.a} onclick={() => act("insert")}>{@html icons.insert}Insert</button>
-          {#if keptTurn === last}
-            <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
+          {@render askHint()}
+        {:else if !last.reminder && thinking && !last.error && (!last.a.trim() || (!!op && !opHeld))}
+          <span class="work-status">
+            <span class="spin" aria-hidden="true"></span>
+            <span class="ws-txt">{op ? "Vellum has the pointer and keys" : searchingWeb ? "Searching live sources…" : lastRunningTool ? "Performing action…" : "Working…"}</span>
+          </span>
+          {#if op}
+            <!-- Vellum has the pointer and the keys in another app: stopping is one click as well as Esc. -->
+            <span class="hint stop-hint"><kbd>Esc</kbd></span>
+            <button class="b slim stop-btn" onclick={() => act("stop")}>{@html icons.stop}Stop</button>
           {:else}
-            <button class="b" type="button" disabled={thinking || !last.a.trim()} title="Save this answer as a note" onclick={keepTurn}>{@html icons.note}Save note</button>
+            <span class="hint"><kbd>Esc</kbd> to stop</span>
           {/if}
+        {:else if !last.reminder}
+          <div class="foot-actions">
+            <button class="b copy-btn" class:ok={copied} disabled={thinking || !last.a} onclick={() => act("copy")}><span class="b-ico" aria-hidden="true">{@html copied ? icons.check : icons.copy}</span><span>{copied ? "Copied" : "Copy"}</span></button>
+            <button class="b" disabled={thinking || !last.a} onclick={() => act("insert")}>{@html icons.insert}Insert</button>
+            {#if keptTurn === last}
+              <button class="b ok" type="button" disabled title="Saved to Notes">{@html icons.check}Saved</button>
+            {:else}
+              <button class="b" type="button" disabled={thinking || !last.a.trim()} title="Save this answer as a note" onclick={keepTurn}>{@html icons.note}Save note</button>
+            {/if}
+          </div>
+          {@render askHint()}
+        {:else}
+          {@render askHint()}
         {/if}
-        <span class="hint">
-          {#if alert}<kbd>Esc</kbd> to dismiss{:else}<span class="kbds"
-              >{#each askKeys as k}<kbd aria-label={k}
-                  >{#if k === "Win"}<svg class="win-glyph" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"
-                      ><rect x="0.5" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect x="6.7" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect
-                        x="0.5"
-                        y="6.7"
-                        width="4.8"
-                        height="4.8"
-                        rx="0.6"
-                      /><rect x="6.7" y="6.7" width="4.8" height="4.8" rx="0.6" /></svg
-                    >{:else}{k}{/if}</kbd
-                >{/each}</span
-            > to reply{/if}
-        </span>
       </footer>
       </div>
     </section>
@@ -1075,122 +1294,148 @@
     </section>
   {/if}
 
-  {#if menuOpen && phase === "idle"}
-    <div class="pill-menu" class:closing={surfaceClosing} role="menu" tabindex="-1" aria-label={menuView === "mic" ? "Choose microphone" : "Vellum menu"} bind:this={panelEl}>
-      {#if menuView === "mic"}
-        <div class="pm-subhead">
-          <button class="pm-back" type="button" onclick={() => (menuView = "main")}>{@html icons.chevron}<span>Microphone</span></button>
-        </div>
-        <ul class="pm-mic-list">
-          {#each micList as d (d ?? "")}
-            <li>
-              <button
-                class="pm-mic-btn"
-                class:selected={device === d}
-                type="button"
-                role="menuitemradio"
-                aria-checked={device === d}
-                onclick={() => {
-                  device = d;
-                  changeSettings({ inputDevice: d });
-                  menuView = "main";
-                }}
-              >
-                <span class="pm-mic-check">{#if device === d}{@html icons.check}{/if}</span>
-                <span class="pm-mic-name">{d ?? "Windows default"}</span>
-                {#if d === null}<span class="pm-mic-tag">System</span>{:else if d === unplugged}<span class="pm-mic-tag">Disconnected</span>{/if}
+{#snippet askHint()}
+  <span class="hint">
+    <span class="kbds"
+      >{#each askKeys as k}<kbd aria-label={k}
+          >{#if k === "Win"}<svg class="win-glyph" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"
+              ><rect x="0.5" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect x="6.7" y="0.5" width="4.8" height="4.8" rx="0.6" /><rect
+                x="0.5"
+                y="6.7"
+                width="4.8"
+                height="4.8"
+                rx="0.6"
+              /><rect x="6.7" y="6.7" width="4.8" height="4.8" rx="0.6" /></svg
+            >{:else}{k}{/if}</kbd
+        >{/each}</span
+    >
+    <span class="hint-word" class:closed={!threadOpen}>
+      <span class="hw-reply" aria-hidden={!threadOpen}>to reply</span>
+      <span class="hw-ask" aria-hidden={threadOpen}>to ask</span>
+    </span>
+  </span>
+{/snippet}
+
+{#snippet pillMenuBody()}
+  {#if menuView === "mic"}
+    <div class="pm-subhead">
+      <button class="pm-back" type="button" onclick={() => (menuView = "main")}>{@html icons.chevron}<span>Microphone</span></button>
+    </div>
+    <ul class="pm-mic-list">
+      {#each micList as d (d ?? "")}
+        <li>
+          <button
+            class="pm-mic-btn"
+            class:selected={device === d}
+            type="button"
+            role="menuitemradio"
+            aria-checked={device === d}
+            onclick={() => {
+              device = d;
+              changeSettings({ inputDevice: d });
+              menuView = "main";
+            }}
+          >
+            <span class="pm-mic-check">{#if device === d}{@html icons.check}{/if}</span>
+            <span class="pm-mic-name">{d ?? "Windows default"}</span>
+            {#if d === null}<span class="pm-mic-tag">System</span>{:else if d === unplugged}<span class="pm-mic-tag">Disconnected</span>{/if}
+          </button>
+        </li>
+      {/each}
+      {#if !devices.length}<li class="pm-empty">No microphones found</li>{/if}
+    </ul>
+  {:else}
+    <div class="pm-section">
+      <div class="pm-head"><span class="pm-head-title">Recent</span>{#if recent.length}<span class="pm-head-hint">Click to paste</span>{/if}</div>
+      {#if recent.length}
+        <ul class="pm-recent-list">
+          {#each recent as e (e.id)}
+            <li class="pm-recent-item">
+              <button class="pm-recent-paste" type="button" role="menuitem" title={recentTip(e.text)} onclick={() => api.pillPaste(e.text)}>
+                <span class="pm-recent-text">{lastWords(e.text)}</span>
+                <span class="pm-recent-time">{relTime(e.createdAt)}</span>
+              </button>
+              <button class="pm-copy" class:ok={copiedId === e.id} type="button" title={copiedId === e.id ? "Copied" : "Copy"} aria-label="Copy dictation" onclick={() => copyRecent(e)}>
+                {@html copiedId === e.id ? icons.check : icons.copy}
               </button>
             </li>
           {/each}
-          {#if !devices.length}<li class="pm-empty">No microphones found</li>{/if}
         </ul>
       {:else}
-        <div class="pm-section">
-          <div class="pm-head"><span class="pm-head-title">Recent</span>{#if recent.length}<span class="pm-head-hint">Click to paste</span>{/if}</div>
-          {#if recent.length}
-            <ul class="pm-recent-list">
-              {#each recent as e (e.id)}
-                <li class="pm-recent-item">
-                  <button class="pm-recent-paste" type="button" role="menuitem" title={recentTip(e.text)} onclick={() => api.pillPaste(e.text)}>
-                    <span class="pm-recent-text">{lastWords(e.text)}</span>
-                    <span class="pm-recent-time">{relTime(e.createdAt)}</span>
-                  </button>
-                  <button class="pm-copy" class:ok={copiedId === e.id} type="button" title={copiedId === e.id ? "Copied" : "Copy"} aria-label="Copy dictation" onclick={() => copyRecent(e)}>
-                    {@html copiedId === e.id ? icons.check : icons.copy}
-                  </button>
-                </li>
-              {/each}
-            </ul>
-          {:else}
-            <p class="pm-empty">No dictations yet</p>
-          {/if}
-        </div>
-        <div class="pm-sep"></div>
-        <div class="pm-switches">
-          <button class="pm-row clickable" type="button" role="menuitem" title="Choose input microphone" onclick={() => (menuView = "mic")}>
-            <span class="pm-row-ico">{@html icons.mic}</span>
-            <span class="pm-row-lbl">Microphone</span>
-            <span class="pm-row-val">{device ?? "Windows default"}{device && device === unplugged ? " (disconnected)" : ""}</span>
-            <span class="pm-row-chev">{@html icons.chevron}</span>
-          </button>
-          <div class="pm-row" title="Show spoken words live across Dictate, Edit, and Ask right in the overlay">
-            <span class="pm-row-ico">{@html icons.eye}</span>
-            <span class="pm-row-lbl">Live preview</span>
-            <button
-              class="switch"
-              class:on={livePreview}
-              type="button"
-              role="switch"
-              aria-checked={livePreview}
-              aria-label="Live preview"
-              onclick={() => {
-                livePreview = !livePreview;
-                changeSettings({ livePreview });
-              }}><span class="thumb"></span></button
-            >
-          </div>
-          <div class="pm-row" title="Play a chime when recording starts and stops">
-            <span class="pm-row-ico">{@html icons.bell}</span>
-            <span class="pm-row-lbl">Sounds</span>
-            <button
-              class="switch"
-              class:on={sounds}
-              type="button"
-              role="switch"
-              aria-checked={sounds}
-              aria-label="Sounds"
-              onclick={() => {
-                sounds = !sounds;
-                changeSettings({ sounds });
-              }}><span class="thumb"></span></button
-            >
-          </div>
-          <div class="pm-row" title="Pause all Vellum keyboard shortcuts">
-            <span class="pm-row-ico">{@html icons.pause}</span>
-            <span class="pm-row-lbl">Pause shortcuts</span>
-            <button
-              class="switch"
-              class:on={paused}
-              type="button"
-              role="switch"
-              aria-checked={paused}
-              aria-label="Pause shortcuts"
-              onclick={() => {
-                paused = !paused;
-                api.setPaused(paused);
-              }}><span class="thumb"></span></button
-            >
-          </div>
-        </div>
-        <div class="pm-sep"></div>
-        <footer class="pm-footer">
-          <button class="pm-foot-btn" type="button" role="menuitem" title="Open the Vellum window" onclick={() => api.pillAction("openVellum")}>{@html icons.window}<span>Open Vellum</span></button>
-          <button class="pm-foot-btn" type="button" role="menuitem" title="Open Vellum Settings" onclick={() => api.pillAction("openSettings")}>{@html icons.gear}<span>Settings</span></button>
-          {#if idleMode !== "never"}
-            <button class="pm-foot-btn hide-btn" type="button" role="menuitem" title="Hide the idle pill for 1 hour" onclick={hideForHour}>Hide for 1 hour</button>
-          {/if}
-        </footer>
+        <p class="pm-empty">No dictations yet</p>
       {/if}
+    </div>
+    <div class="pm-sep"></div>
+    <div class="pm-switches">
+      <button class="pm-row clickable" type="button" role="menuitem" title="Choose input microphone" onclick={() => (menuView = "mic")}>
+        <span class="pm-row-ico">{@html icons.mic}</span>
+        <span class="pm-row-lbl">Microphone</span>
+        <span class="pm-row-val">{device ?? "Windows default"}{device && device === unplugged ? " (disconnected)" : ""}</span>
+        <span class="pm-row-chev">{@html icons.chevron}</span>
+      </button>
+      <div class="pm-row" title="Show spoken words live across Dictate, Edit, and Ask right in the overlay">
+        <span class="pm-row-ico">{@html icons.eye}</span>
+        <span class="pm-row-lbl">Live preview</span>
+        <button
+          class="switch"
+          class:on={livePreview}
+          type="button"
+          role="switch"
+          aria-checked={livePreview}
+          aria-label="Live preview"
+          onclick={() => {
+            livePreview = !livePreview;
+            changeSettings({ livePreview });
+          }}><span class="thumb"></span></button
+        >
+      </div>
+      <div class="pm-row" title="Play a chime when recording starts and stops">
+        <span class="pm-row-ico">{@html icons.bell}</span>
+        <span class="pm-row-lbl">Sounds</span>
+        <button
+          class="switch"
+          class:on={sounds}
+          type="button"
+          role="switch"
+          aria-checked={sounds}
+          aria-label="Sounds"
+          onclick={() => {
+            sounds = !sounds;
+            changeSettings({ sounds });
+          }}><span class="thumb"></span></button
+        >
+      </div>
+      <div class="pm-row" title="Pause all Vellum keyboard shortcuts">
+        <span class="pm-row-ico">{@html icons.pause}</span>
+        <span class="pm-row-lbl">Pause shortcuts</span>
+        <button
+          class="switch"
+          class:on={paused}
+          type="button"
+          role="switch"
+          aria-checked={paused}
+          aria-label="Pause shortcuts"
+          onclick={() => {
+            paused = !paused;
+            api.setPaused(paused);
+          }}><span class="thumb"></span></button
+        >
+      </div>
+    </div>
+    <div class="pm-sep"></div>
+    <footer class="pm-footer">
+      <button class="pm-foot-btn" type="button" role="menuitem" title="Open the Vellum window" onclick={() => api.pillAction("openVellum")}>{@html icons.window}<span>Open Vellum</span></button>
+      <button class="pm-foot-btn" type="button" role="menuitem" title="Open Vellum Settings" onclick={() => api.pillAction("openSettings")}>{@html icons.gear}<span>Settings</span></button>
+      {#if idleMode !== "never"}
+        <button class="pm-foot-btn hide-btn" type="button" role="menuitem" title="Hide the idle pill for 1 hour" onclick={hideForHour}>Hide for 1 hour</button>
+      {/if}
+    </footer>
+  {/if}
+{/snippet}
+
+  {#if menuOpen && phase === "idle" && !top}
+    <div class="pill-menu" class:closing={surfaceClosing} role="menu" tabindex="-1" aria-label={menuView === "mic" ? "Choose microphone" : "Vellum menu"} bind:this={panelEl}>
+      {@render pillMenuBody()}
     </div>
   {:else if answersOpen && phase === "idle"}
     <AnswersPanel
@@ -1274,7 +1519,15 @@
         </button>
       {/if}
     </div>
-    <div class="pill-wrap" class:notch-top={top && phase !== "answer"} class:notch-expanded={top && showLiveTray && phase !== "answer"} class:hidden={look === "hidden"}>
+    <div
+      class="pill-wrap"
+      class:notch-top={top && phase !== "answer"}
+      class:notch-expanded={top && (showLiveTray || topMenuOpen) && phase !== "answer"}
+      class:notch-rest={top && (look === "resting" || look === "hidden") && phase !== "answer"}
+      class:style-compact={pillStyle === "compact"}
+      class:style-minimal={pillStyle === "minimal"}
+      class:hidden={look === "hidden"}
+    >
       {#if top && phase !== "answer" && look !== "hidden"}
         <svg class="pill-ear left" viewBox="0 0 18 18" aria-hidden="true">
           <path class="ear-fill" d="M 0 0 A 18 18 0 0 1 18 18 L 18 0 Z" />
@@ -1288,6 +1541,7 @@
         class="pill {look} style-{pillStyle}"
         class:notch-top={top && phase !== "answer"}
         class:with-live={top && showLiveTray && phase !== "answer"}
+        class:with-menu={topMenuOpen}
         class:atmospheric={notchSurface === "atmospheric"}
         class:processing={phase === "processing"}
         class:listening={phase === "listening"}
@@ -1336,6 +1590,29 @@
             <span class="ready-lead"><ActionGlyph action="dictate" size={13} /></span>
           {/if}
           <span class="ready-hint">{#if top && pillStyle === "dock"}<span>Hold</span>{/if}{@render caps(keys.dictate)}{#if pillStyle === "dock"}<span>{top ? "to speak" : "to dictate"}</span>{/if}</span>
+        {/if}
+        {#if showInlineAnswersTrigger}
+          <span class="notch-div" aria-hidden="true"></span>
+          <button
+            class="notch-ans-btn"
+            class:active={answersOpen}
+            type="button"
+            aria-expanded={answersOpen}
+            aria-label={answersOpen ? "Close assistant answers" : "Open recent assistant answers"}
+            title="Recent assistant answers"
+            bind:this={ansBtnEl}
+            onclick={(e) => {
+              e.stopPropagation();
+              toggleAnswers(e);
+            }}
+            oncontextmenu={(e) => {
+              e.stopPropagation();
+              toggleAnswers(e);
+            }}
+          >
+            <ActionGlyph action="ask" size={12} />
+            <span>Answers</span>
+          </button>
         {/if}
         <span class="ready-chev" aria-hidden="true">{@html icons.chevron}</span>
       {:else if phase === "listening" || phase === "processing"}
@@ -1417,14 +1694,32 @@
           </span>
         {/if}
       {:else if phase === "done"}
-        <span class="glyph-state good" aria-hidden="true">{@html icons.check}</span>
-        <span class="label">Inserted{#if st?.ms}&nbsp;<span class="num">{(st.ms / 1000).toFixed(2)} s</span>{/if}</span>
+        {#if top && showLiveTray && liveText}
+          <VoiceOrb size={19} state="idle" />
+          <span class="bezel-title">{liveMode === "command" ? "Edit" : "Dictation"}</span>
+          {#if st?.ms}<span class="label num">{(st.ms / 1000).toFixed(2)} s</span>{/if}
+        {:else}
+          <span class="glyph-state good" aria-hidden="true">{@html icons.check}</span>
+          <span class="label">Inserted{#if st?.ms}&nbsp;<span class="num">{(st.ms / 1000).toFixed(2)} s</span>{/if}</span>
+        {/if}
       {:else if phase === "cancelled"}
         <span class="glyph-state" aria-hidden="true">{@html icons.x}</span>
         <span class="label">{st?.message || "Canceled"}</span>
       {/if}
       </div>
-      {#if top && showLiveTray && liveText && phase !== "answer"}
+      {#if topMenuOpen}
+        <div
+          class="pill-menu in-notch"
+          class:atmospheric={notchSurface === "atmospheric"}
+          class:closing={surfaceClosing}
+          role="menu"
+          tabindex="-1"
+          aria-label={menuView === "mic" ? "Choose microphone" : "Vellum menu"}
+          bind:this={panelEl}
+        >
+          {@render pillMenuBody()}
+        </div>
+      {:else if top && showLiveTray && liveText && phase !== "answer"}
         <div
           class="notch-live-inner"
           class:atmospheric={notchSurface === "atmospheric"}
@@ -1481,7 +1776,7 @@
   .stage.top {
     flex-direction: column-reverse;
     justify-content: flex-end;
-    padding: 0 12px 12px;
+    padding: 0 22px 12px;
   }
   .stage.edge-left {
     align-items: flex-start;
@@ -1507,15 +1802,18 @@
     pointer-events: none;
   }
   .pill-dock.notch-top {
-    align-items: start;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0;
+  }
+  .pill-dock.notch-top .dock-left {
+    display: none;
   }
   .dock-left {
     display: flex;
     justify-content: flex-end;
     align-items: center;
-  }
-  .pill-dock.notch-top .dock-left {
-    padding-top: 3px;
   }
   .pill-wrap {
     position: relative;
@@ -1529,7 +1827,24 @@
   .ans-trigger {
     pointer-events: auto;
   }
-  /* Concave macOS top-bezel shoulders on the top-anchored dictation notch. */
+  /* Concave macOS top-bezel shoulders on the top-anchored dictation notch: fixed 18×18 SVG scaled
+     purely on the compositor via transform (zero layout reflow) so every state has tangent-matched
+     shoulders with zero overhang fangs. */
+  .pill-wrap.notch-top {
+    --ear-s: 0.833;
+  }
+  .pill-wrap.notch-top.notch-expanded {
+    --ear-s: 1;
+  }
+  .pill-wrap.notch-top.notch-rest {
+    --ear-s: 0.556;
+  }
+  .pill-wrap.notch-top.notch-rest.style-compact {
+    --ear-s: 0.389;
+  }
+  .pill-wrap.notch-top.notch-rest.style-minimal {
+    --ear-s: 0.222;
+  }
   .pill-ear {
     position: absolute;
     top: 0;
@@ -1537,20 +1852,65 @@
     height: 18px;
     pointer-events: none;
     overflow: visible;
-    transition: opacity 180ms var(--ease-std);
+    transition:
+      transform 540ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 340ms var(--ease-std);
   }
   .pill-ear .ear-fill {
     fill: #000000;
   }
   .pill-ear.left {
     left: -17.5px;
+    transform-origin: top right;
+    transform: scale(var(--ear-s, 0.833));
   }
   .pill-ear.right {
     right: -17.5px;
-    transform: scaleX(-1);
+    transform-origin: top left;
+    transform: scale(calc(var(--ear-s, 0.833) * -1), var(--ear-s, 0.833));
   }
   .pill-wrap.hidden .pill-ear {
     opacity: 0;
+  }
+  /* Integrated Answers trigger inside the pure-black top hardware notch (zero ear collision). */
+  .notch-div {
+    width: 1px;
+    height: 14px;
+    flex: none;
+    background: rgb(255 255 255 / 0.14);
+    margin: 0 1px;
+  }
+  .notch-ans-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px 0 6px;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09);
+    color: rgb(244 244 246 / 0.86);
+    font: 500 11.5px/1 var(--face-ui);
+    letter-spacing: -0.005em;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-std),
+      box-shadow var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .notch-ans-btn:hover,
+  .notch-ans-btn.active {
+    background: rgb(255 255 255 / 0.16);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+    color: #ffffff;
+  }
+  .bezel-title {
+    color: var(--text);
+    font: 600 12.5px/1 var(--face-ui);
+    letter-spacing: -0.008em;
   }
   /* Answers companion capsule: matches the ready pill's 34px obsidian machining, dual-contrast
      rim and 24px neutral glyph well, unfolding quietly out to the left of the pill on approach. */
@@ -1576,10 +1936,10 @@
     cursor: pointer;
     white-space: nowrap;
     transition:
-      background-color 160ms var(--ease-std),
-      box-shadow 180ms var(--ease-std),
-      color var(--dur-fast) var(--ease-std),
-      transform var(--dur-fast) var(--ease-std);
+      background-color 280ms var(--ease-std),
+      box-shadow 360ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 260ms var(--ease-std),
+      transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .ans-trigger:hover {
     color: var(--text);
@@ -1661,15 +2021,15 @@
     font: 500 12.5px/1 var(--face-ui);
     letter-spacing: -0.005em;
     transition:
-      min-width 300ms var(--ease-tactile),
-      width 300ms var(--ease-tactile),
-      height 300ms var(--ease-tactile),
-      padding 300ms var(--ease-out),
-      border-radius 260ms var(--ease-out),
-      opacity 200ms,
-      transform 300ms var(--ease-out),
-      background-color 160ms var(--ease-std),
-      box-shadow 220ms var(--ease-std);
+      min-width 420ms cubic-bezier(0.16, 1, 0.3, 1),
+      width 420ms cubic-bezier(0.16, 1, 0.3, 1),
+      height 420ms cubic-bezier(0.16, 1, 0.3, 1),
+      padding 420ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-radius 400ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 280ms var(--ease-std),
+      transform 420ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 280ms var(--ease-std),
+      box-shadow 340ms var(--ease-std);
     overflow: hidden;
     white-space: nowrap;
   }
@@ -1732,25 +2092,25 @@
       0 4px 12px -2px rgb(0 0 0 / 0.58),
       0 1px 3px rgb(0 0 0 / 0.42);
   }
-  /* The morph between resting, ready and menu: one curve for size, padding, rim and shadow, so the
-     capsule opens and folds as a single object. It decelerates hard and never overshoots (the
-     tactile curve's overshoot made a 14px pill bounce past 34px and back). The live states keep
-     their own timing. */
+  /* The morph between resting, ready and menu: one unhurried liquid exponential curve across size,
+     padding, corner radius, rim and shadow (locked with .pill-ear at 540ms), so hovering and
+     unhovering the notch or dock feels seamless and silky with zero snap or bounce. */
   .pill.resting,
   .pill.hidden,
   .pill.ready,
   .pill.menu {
-    --morph: cubic-bezier(0.32, 0.72, 0, 1);
+    --morph: cubic-bezier(0.16, 1, 0.3, 1);
     transition:
-      min-width 320ms var(--morph),
-      width 320ms var(--morph),
-      height 320ms var(--morph),
-      padding 320ms var(--morph),
-      gap 320ms var(--morph),
-      opacity 220ms var(--ease-std),
-      transform 320ms var(--morph),
-      background-color 220ms var(--ease-std),
-      box-shadow 320ms var(--morph);
+      min-width 540ms var(--morph),
+      width 540ms var(--morph),
+      height 540ms var(--morph),
+      padding 540ms var(--morph),
+      gap 540ms var(--morph),
+      border-radius 540ms var(--morph),
+      opacity 360ms var(--ease-std),
+      transform 540ms var(--morph),
+      background-color 360ms var(--ease-std),
+      box-shadow 540ms var(--morph);
   }
   .pill.resting.paused {
     box-shadow:
@@ -1852,7 +2212,7 @@
     height: 2px;
     border-radius: 1px;
     background: rgb(244 244 246 / 0.56);
-    animation: fade-in 180ms var(--ease-out) 60ms backwards;
+    animation: fade-in 340ms var(--ease-out) 130ms backwards;
   }
   .min-bar.paused {
     background: var(--warn);
@@ -1862,8 +2222,8 @@
     align-items: center;
     justify-content: center;
     gap: 2px;
-    /* Folding back: the reeds settle in as the capsule closes around them, not before. */
-    animation: fade-in 200ms var(--ease-out) 90ms backwards;
+    /* Folding back: the reeds settle in smoothly as the capsule closes around them, not before. */
+    animation: fade-in 340ms var(--ease-out) 140ms backwards;
   }
   .rbar {
     display: block;
@@ -1906,7 +2266,7 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    animation: fade-in 200ms var(--ease-out) 80ms backwards;
+    animation: fade-in 340ms var(--ease-out) 140ms backwards;
   }
   .notch-dots i:not(.pbar) {
     display: block;
@@ -1927,30 +2287,29 @@
     min-width: 112px;
     width: 112px;
     height: 20px;
-    border-radius: 0 0 14px 14px;
+    border-radius: 0 0 12px 12px;
     background: #000000;
-    box-shadow:
-      0 6px 18px -4px rgb(0 0 0 / 0.56),
-      0 1px 4px rgb(0 0 0 / 0.42);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.28);
   }
   .pill.notch-top.resting.paused {
     box-shadow:
       inset 0 -1.5px 0 rgb(var(--warn-rgb) / 0.52),
-      0 6px 18px -4px rgb(0 0 0 / 0.56);
+      0 1px 4px rgb(0 0 0 / 0.28);
   }
   .pill.notch-top.style-compact.resting,
   .pill.notch-top.style-compact.hidden {
     min-width: 84px;
     width: 84px;
     height: 15px;
-    border-radius: 0 0 11px 11px;
+    border-radius: 0 0 10px 10px;
   }
   .pill.notch-top.style-minimal.resting,
   .pill.notch-top.style-minimal.hidden {
     min-width: 62px;
     width: 62px;
-    height: 7px;
-    border-radius: 0 0 7px 7px;
+    height: 8px;
+    border-radius: 0 0 6px 6px;
+    box-shadow: none;
   }
   .pill.notch-top.hidden {
     transform: translateY(-6px) scale(0.94);
@@ -1971,6 +2330,9 @@
     box-shadow:
       0 16px 40px -6px rgb(0 0 0 / 0.82),
       0 4px 14px -2px rgb(0 0 0 / 0.54);
+  }
+  .pill.notch-top.ready:active {
+    transform: none;
   }
   .pill.notch-top .ready-hint {
     color: rgb(255 255 255 / 0.62);
@@ -1994,8 +2356,8 @@
     border-radius: 0 0 19px 19px;
     background: #000000;
     box-shadow:
-      0 14px 36px -6px rgb(0 0 0 / 0.82),
-      0 6px 20px -10px rgb(var(--live-rgb) / 0.1);
+      0 14px 36px -6px rgb(0 0 0 / 0.84),
+      0 6px 18px -10px rgb(var(--live-rgb) / 0.05);
   }
   .pill.notch-top.processing {
     height: 40px;
@@ -2013,18 +2375,21 @@
     border-radius: 0 0 17px 17px;
     background: #000000;
   }
-  .pill.notch-top.with-live {
-    width: 456px;
-    max-width: calc(100vw - 32px);
+  .pill.notch-top.with-live,
+  .pill.notch-top.with-menu {
+    box-sizing: border-box;
+    width: 452px;
+    max-width: calc(100vw - 44px);
     height: auto;
     padding: 0 10px 10px;
     border-radius: 0 0 26px 26px;
     background: #000000;
     box-shadow:
-      0 22px 54px -10px rgb(0 0 0 / 0.88),
-      0 6px 20px -10px rgb(var(--live-rgb) / 0.085);
+      0 22px 50px -12px rgb(0 0 0 / 0.88),
+      0 6px 18px -6px rgb(0 0 0 / 0.54);
   }
-  .pill.notch-top.with-live .pill-row {
+  .pill.notch-top.with-live .pill-row,
+  .pill.notch-top.with-menu .pill-row {
     height: 38px;
     min-height: 38px;
     padding: 0 4px;
@@ -2033,24 +2398,44 @@
   .pill.notch-top.with-live .label {
     margin-left: auto;
   }
+  .pill.notch-top.with-menu .ready-chev {
+    margin-left: auto;
+  }
+  .pill.notch-top.with-menu .notch-div {
+    margin-left: auto;
+  }
+  .pill.notch-top.with-menu .notch-div + .notch-ans-btn + .ready-chev {
+    margin-left: 2px;
+  }
   .notch-live-inner {
     width: 100%;
     border-radius: 17px;
     background: #09090c;
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.085),
-      inset 0 1px 0 rgb(255 255 255 / 0.08);
+      inset 0 1px 0 rgb(255 255 255 / 0.09);
     overflow: hidden;
     white-space: normal;
-    animation: notch-inner-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transform-origin: top center;
+    animation: notch-inner-in 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
   .notch-live-inner.atmospheric {
     background:
-      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.07) 0%, rgb(var(--live-deep-rgb) / 0.028) 46%, transparent 72%),
-      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+      radial-gradient(110% 54% at 50% 118%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb) / 0.025) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06);
+  }
+  .notch-live-inner.atmospheric.active {
+    background:
+      radial-gradient(115% 60% at 50% 116%, rgb(var(--live-rgb) / 0.1) 0%, rgb(var(--live-deep-rgb) / 0.04) 46%, transparent 74%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 58%, #07070a 100%);
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.09),
-      inset 0 1px 0 rgb(255 255 255 / 0.08);
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.1);
   }
   .notch-live-inner.active .lt-ico {
     color: var(--live-2);
@@ -2061,7 +2446,7 @@
   @keyframes notch-inner-in {
     from {
       opacity: 0;
-      transform: translateY(-4px) scale(0.985);
+      transform: translateY(-6px) scale(0.975);
     }
   }
 
@@ -2081,18 +2466,35 @@
     color: var(--text);
     overflow: hidden;
     pointer-events: none;
-    animation: live-tray-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-    transition: box-shadow 220ms var(--ease-std);
+    animation: live-tray-in 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    transition: box-shadow 320ms var(--ease-std);
   }
   .live-tray.atmospheric {
     background:
-      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.07) 0%, rgb(var(--live-deep-rgb) / 0.028) 46%, transparent 72%),
-      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+      radial-gradient(110% 54% at 50% 118%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb) / 0.025) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.12),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06),
+      0 0 0 1px rgb(0 0 0 / 0.68),
+      0 18px 44px -10px rgb(0 0 0 / 0.86);
   }
   .live-tray.active {
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.13),
       inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 0 0 1px rgb(0 0 0 / 0.72),
+      0 18px 44px -10px rgb(0 0 0 / 0.9);
+  }
+  .live-tray.atmospheric.active {
+    background:
+      radial-gradient(115% 60% at 50% 116%, rgb(var(--live-rgb) / 0.1) 0%, rgb(var(--live-deep-rgb) / 0.04) 46%, transparent 74%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 58%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.13),
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.1),
       0 0 0 1px rgb(0 0 0 / 0.72),
       0 18px 44px -10px rgb(0 0 0 / 0.9);
   }
@@ -2207,8 +2609,8 @@
   .ready-lead,
   .ready-hint,
   .ready-chev {
-    /* The contents fade up once the capsule has opened enough to hold them. */
-    animation: fade-in 220ms var(--ease-out) 70ms backwards;
+    /* The contents fade up softly once the capsule has opened enough to hold them. */
+    animation: fade-in 340ms var(--ease-out) 120ms backwards;
   }
   .ready-lead {
     width: 24px;
@@ -2373,14 +2775,54 @@
     color: var(--text);
     overflow: hidden;
     transform-origin: bottom center;
-    animation: menu-open 160ms var(--ease-out) backwards;
+    animation: menu-open 400ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
   }
-  .top .pill-menu {
+  .pill-menu.in-notch {
+    width: 100%;
+    max-height: 374px;
+    display: flex;
+    flex-direction: column;
+    border-radius: 17px;
+    background: #09090c;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.09);
+    white-space: normal;
+    cursor: default;
     transform-origin: top center;
+    animation: notch-inner-in 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  }
+  .pill-menu.in-notch .pm-section {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pill-menu.in-notch .pm-recent-list {
+    max-height: 174px;
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  .pill-menu.in-notch .pm-recent-list::-webkit-scrollbar {
+    display: none;
+  }
+  .pill-menu.in-notch.atmospheric {
+    background:
+      radial-gradient(110% 52% at 50% 118%, rgb(var(--live-rgb) / 0.06) 0%, rgb(var(--live-deep-rgb) / 0.022) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.085),
+      inset 0 1px 0 rgb(255 255 255 / 0.09),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06);
+  }
+  .pill-menu.in-notch.closing {
+    animation: notch-menu-close 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .pill-menu.in-notch .pm-footer {
+    background: rgb(0 0 0 / 0.18);
   }
   .pill-menu.closing {
     pointer-events: none;
-    animation: menu-close 110ms var(--ease-std) forwards;
+    animation: menu-close 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   @keyframes menu-open {
     from {
@@ -2392,6 +2834,12 @@
     to {
       opacity: 0;
       transform: translateY(5px) scale(0.985);
+    }
+  }
+  @keyframes notch-menu-close {
+    to {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
     }
   }
   .pm-sep {
@@ -3139,7 +3587,7 @@
       0 6px 18px -4px rgb(0 0 0 / 0.55);
     color: var(--text);
     overflow: visible;
-    animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: rise 360ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .card.answer:not(.notch-top) {
     overflow: hidden;
@@ -3149,41 +3597,57 @@
     flex-direction: column;
     border-radius: 0 0 18px 18px;
     overflow: hidden;
+    contain: layout style;
   }
-  /* Atmospheric: smoked obsidian with the main colour as a breath on the bottom horizon only
-     (7.5% at its source, fading by three quarters of the way up). */
+  /* Atmospheric: deep smoked obsidian with only a whisper-slight accent breath along the bottom
+     horizon (6.5% settled, 10% while live), preserving the overall dark aesthetic. */
   .card.answer:not(.notch-top).atmospheric .card-surface {
     background:
-      radial-gradient(110% 58% at 50% 116%, rgb(var(--live-rgb) / 0.075) 0%, rgb(var(--live-deep-rgb) / 0.03) 46%, transparent 72%),
-      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+      radial-gradient(110% 54% at 50% 118%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb) / 0.025) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
+  }
+  .card.answer:not(.notch-top).atmospheric.live .card-surface {
+    background:
+      radial-gradient(115% 60% at 50% 116%, rgb(var(--live-rgb) / 0.1) 0%, rgb(var(--live-deep-rgb) / 0.04) 46%, transparent 74%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 58%, #07070a 100%);
   }
   .card.notch-top {
-    width: 468px;
-    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    width: 452px;
+    max-width: calc(100vw - 44px);
     padding: 0 10px 10px;
     border-radius: 0 0 26px 26px;
     background: #000000;
     box-shadow:
-      0 24px 58px -10px rgb(0 0 0 / 0.88),
-      0 6px 20px -4px rgb(0 0 0 / 0.58);
+      0 22px 44px -14px rgb(0 0 0 / 0.86),
+      0 6px 16px -6px rgb(0 0 0 / 0.52);
     transform-origin: top center;
-    animation: notch-drop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: notch-drop 380ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .card.notch-top .card-surface {
     border-radius: 17px;
     background: #09090c;
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.085),
-      inset 0 1px 0 rgb(255 255 255 / 0.08);
+      inset 0 1px 0 rgb(255 255 255 / 0.09);
   }
   .card.notch-top.atmospheric .card-surface {
     background:
-      radial-gradient(110% 60% at 50% 116%, rgb(var(--live-rgb) / 0.08) 0%, rgb(var(--live-deep-rgb) / 0.032) 46%, transparent 72%),
-      linear-gradient(180deg, #0c0c0f 0%, #09090c 62%, #07070a 100%);
+      radial-gradient(110% 54% at 50% 118%, rgb(var(--live-rgb) / 0.065) 0%, rgb(var(--live-deep-rgb) / 0.025) 46%, transparent 72%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 60%, #07070a 100%);
     box-shadow:
       inset 0 0 0 1px rgb(255 255 255 / 0.085),
       inset 0 1px 0 rgb(255 255 255 / 0.09),
-      inset 0 -1px 0 rgb(255 255 255 / 0.025);
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.06);
+  }
+  .card.notch-top.atmospheric.live .card-surface {
+    background:
+      radial-gradient(115% 60% at 50% 116%, rgb(var(--live-rgb) / 0.1) 0%, rgb(var(--live-deep-rgb) / 0.04) 46%, transparent 74%),
+      linear-gradient(180deg, #0c0c0f 0%, #09090c 58%, #07070a 100%);
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 0.09),
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(var(--live-2-rgb) / 0.1);
   }
   @keyframes notch-drop {
     from {
@@ -3223,8 +3687,8 @@
   }
   .answer.notch-top.live {
     box-shadow:
-      0 24px 58px -10px rgb(0 0 0 / 0.92),
-      0 8px 22px -10px rgb(var(--live-rgb) / 0.11);
+      0 22px 48px -12px rgb(0 0 0 / 0.92),
+      0 6px 18px -10px rgb(var(--live-rgb) / 0.04);
   }
   /* One 15px inset down the card's left edge: header, prompt strip, thread and footer line up. */
   .answer header.notch-bar {
@@ -3310,8 +3774,8 @@
   }
   /* Telemetry capsule in the bezel header, machined from obsidian: a face that falls off from a
      razor top hairline to a shaded foot, inside a fine rim; the count in pearl tabular figures.
-     Its bead is graphite-pearl once the steps are done; while a step runs it is a lit pearl core
-     inside a ring of the main colour that breathes (transform and opacity, only while live). */
+     Its glyph is three reeds, graphite once the steps are done and in the main colour, rising
+     and falling, while a step runs (transform only, only while live). */
   .step-pill {
     display: inline-flex;
     align-items: center;
@@ -3342,16 +3806,26 @@
   .sp-of {
     color: var(--text-3);
   }
-  .sp-dot {
-    position: relative;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+  /* The pill's glyph: three reeds of the mark, drawn (never a dot). Graphite at rest. */
+  .sp-reeds {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    height: 8px;
     flex: none;
-    background: radial-gradient(circle at 36% 30%, #f4f4f6 0, #a8a8b2 36%, #4a4a52 100%);
-    box-shadow:
-      0 0 0 1px rgb(0 0 0 / 0.6),
-      0 0 0 1.5px rgb(255 255 255 / 0.06);
+  }
+  .sp-reeds i {
+    width: 2px;
+    height: 4px;
+    border-radius: 1px;
+    background: #8a8a94;
+    transition: background-color 220ms var(--ease-std);
+  }
+  .sp-reeds i:nth-child(2) {
+    height: 8px;
+  }
+  .sp-reeds i:nth-child(3) {
+    height: 6px;
   }
   .step-pill.live {
     box-shadow:
@@ -3364,28 +3838,40 @@
   .step-pill.live .sp-txt b {
     color: var(--text);
   }
-  .step-pill.live .sp-dot {
-    background: radial-gradient(circle at 38% 32%, #ffffff 0, #fff6ea 26%, var(--live-2) 64%, var(--live) 100%);
-    box-shadow: 0 0 0 1px rgb(var(--live-deep-rgb) / 0.55);
+  /* While a step runs the reeds take the main colour and rise and fall (transform only, and
+     only while live). */
+  .step-pill.live .sp-reeds i {
+    background: var(--live-2);
+    animation: sp-reed 900ms cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
   }
-  .step-pill.live .sp-dot::after {
-    content: "";
-    position: absolute;
-    inset: -3px;
-    border-radius: 50%;
-    background: radial-gradient(closest-side, rgb(var(--live-rgb) / 0.26), rgb(var(--live-rgb) / 0.08) 70%, transparent);
-    box-shadow: inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.4);
-    animation: sp-breathe 1.8s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+  .step-pill.live .sp-reeds i:nth-child(2) {
+    animation-delay: -300ms;
   }
-  @keyframes sp-breathe {
+  .step-pill.live .sp-reeds i:nth-child(3) {
+    animation-delay: -600ms;
+  }
+  @keyframes sp-reed {
     from {
-      transform: scale(0.8);
-      opacity: 0.5;
+      transform: scaleY(0.5);
     }
     to {
-      transform: scale(1.08);
-      opacity: 1;
+      transform: scaleY(1);
     }
+  }
+  /* A step held for the user's yes: amber, and still. */
+  .step-pill.held {
+    box-shadow:
+      inset 0 1px 0 rgb(var(--warn-rgb) / 0.2),
+      inset 0 -1px 0 rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(var(--warn-rgb) / 0.3),
+      0 0 0 0.5px rgb(0 0 0 / 0.9);
+    color: #f6cf84;
+  }
+  .step-pill.held .sp-txt b {
+    color: var(--warn);
+  }
+  .step-pill.held .sp-reeds i {
+    background: var(--warn);
   }
   /* A research result: the note it saved, in place of the orb. */
   .glyph {
@@ -3664,6 +4150,142 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* App control at work in another app: one machined strip. The glyph well says what the step
+     does, the head names the app and the state in words, the line under it is the step, and
+     the reeds count the steps a run may take. Lit in the main colour while Vellum acts; amber
+     and still while a step waits for the user's yes. */
+  .op-strip {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 9px;
+    margin: 0 0 10px;
+    padding: 8px 10px 8px 8px;
+    border-radius: 10px;
+    background-color: rgb(var(--live-rgb) / 0.055);
+    background-image: linear-gradient(180deg, rgb(255 255 255 / 0.035) 0%, rgb(255 255 255 / 0) 62%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      inset 0 -1px 0 rgb(0 0 0 / 0.36),
+      inset 0 0 0 1px rgb(var(--live-2-rgb) / 0.24);
+    animation: settle-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    transition:
+      background-color 200ms var(--ease-std),
+      box-shadow 200ms var(--ease-std);
+  }
+  .op-strip.held {
+    background-color: rgb(var(--warn-rgb) / 0.06);
+    box-shadow:
+      inset 0 1px 0 rgb(var(--warn-rgb) / 0.2),
+      inset 0 -1px 0 rgb(0 0 0 / 0.34),
+      inset 0 0 0 1px rgb(var(--warn-rgb) / 0.34);
+  }
+  .op-ico {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background-color: rgb(var(--live-rgb) / 0.12);
+    background-image: linear-gradient(180deg, rgb(0 0 0 / 0.3), rgb(0 0 0 / 0) 70%);
+    box-shadow:
+      inset 0 1px 1px rgb(0 0 0 / 0.5),
+      inset 0 0 0 1px rgb(255 255 255 / 0.06),
+      0 1px 0 rgb(255 255 255 / 0.05);
+    color: var(--text);
+    transition:
+      background-color 200ms var(--ease-std),
+      color 200ms var(--ease-std);
+  }
+  .op-ico :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+  .op-strip.held .op-ico {
+    background-color: rgb(var(--warn-rgb) / 0.16);
+    color: var(--warn);
+  }
+  .op-body {
+    min-width: 0;
+    display: grid;
+    row-gap: 5px;
+  }
+  .op-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text-3);
+    font: 550 11px/1 var(--face-ui);
+    white-space: nowrap;
+  }
+  .op-app {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-2);
+  }
+  .op-word {
+    flex: none;
+  }
+  .op-strip.held .op-word {
+    color: #f6cf84;
+  }
+  .op-lbl {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font: 500 12.5px/1.25 var(--face-ui);
+    letter-spacing: -0.005em;
+    animation: op-swap 160ms var(--ease-out) backwards;
+  }
+  /* Each new step's line fades up into the place of the last. */
+  @keyframes op-swap {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  .op-count {
+    display: grid;
+    justify-items: end;
+    row-gap: 6px;
+  }
+  .op-num {
+    color: var(--text-3);
+    font: 550 10.5px/1 var(--face-ui);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .op-num b {
+    font-weight: 650;
+    color: var(--text);
+  }
+  .op-reeds {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1px;
+    height: 8px;
+  }
+  .op-reeds i {
+    width: 2px;
+    height: 4px;
+    border-radius: 1px;
+    background: rgb(255 255 255 / 0.1);
+  }
+  .op-reeds i.done {
+    height: 6px;
+    background: rgb(240 240 242 / 0.5);
+  }
+  .op-reeds i.now {
+    height: 8px;
+    background: var(--live-2);
+  }
+  .op-strip.held .op-reeds i.now {
+    background: var(--warn);
+  }
   .tools-fold {
     appearance: none;
     display: inline-flex;
@@ -3797,14 +4419,146 @@
       inset 0 1px 1px rgb(0 0 0 / 0.4),
       inset 0 0 0 1px rgb(255 255 255 / 0.08);
   }
+  /* Quiet memory chips tucked under the turn's answer, sharing the 26px obsidian pill language. */
+  .tools-pills.mem {
+    margin: 9px 0 0;
+  }
+  .tools-pills.mem li.mem-chip {
+    padding-right: 6px;
+    gap: 6px;
+    transition:
+      opacity 120ms var(--ease-std),
+      background-color 220ms var(--ease-std),
+      box-shadow 220ms var(--ease-std),
+      color 220ms var(--ease-std);
+  }
+  .tools-pills.mem li.mem-chip.leaving {
+    opacity: 0;
+  }
+  .tools-pills.mem li.mem-chip.undone {
+    padding-right: 10px;
+    color: var(--text-3);
+  }
+  .mem-verb,
+  .mem-lbl {
+    flex: none;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+  .mem-fact {
+    color: var(--text);
+    max-width: 240px;
+  }
+  .mem-sep {
+    flex: none;
+    width: 1px;
+    height: 11px;
+    background: rgb(255 255 255 / 0.12);
+  }
+  .mem-undo {
+    flex: none;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0 4px;
+    height: 20px;
+    border-radius: 5px;
+    color: var(--text-2);
+    font: 550 11px/1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .mem-undo:hover {
+    background: rgb(255 255 255 / 0.08);
+    color: var(--text);
+  }
   /* The footer is part of the card, not a slab bolted under it: a hairline and a breath of light. */
   .answer footer {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 8px 10px 8px 14px;
-    border-top: 1px solid var(--border-subtle);
-    background: rgb(255 255 255 / 0.015);
+    border-top: 1px solid rgb(255 255 255 / 0.075);
+    background: rgb(0 0 0 / 0.16);
+  }
+  /* Follow-up window hairline: 60 discrete steps across the 60s window (transform-only). */
+  .thread-life {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -1px;
+    height: 1px;
+    background: rgb(255 255 255 / 0.24);
+    transform-origin: left center;
+    animation: thread-life 60s steps(60, end) forwards;
+    pointer-events: none;
+  }
+  @keyframes thread-life {
+    to {
+      transform: scaleX(0);
+    }
+  }
+  .hint-word {
+    display: inline-grid;
+    align-items: center;
+  }
+  .hint-word > span {
+    grid-area: 1 / 1;
+    transition: opacity 160ms var(--ease-std);
+  }
+  .hint-word .hw-ask {
+    opacity: 0;
+  }
+  .hint-word.closed .hw-reply {
+    opacity: 0;
+  }
+  .hint-word.closed .hw-ask {
+    opacity: 1;
+  }
+  .answer footer.confirming {
+    padding: 9px 12px 9px 14px;
+  }
+  .answer footer .confirm-hint {
+    margin-left: 0;
+  }
+  .confirm-actions {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .foot-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    animation: fade-in 180ms var(--ease-out) backwards;
+  }
+  .work-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    color: var(--text-2);
+    font: 500 11.5px/1 var(--face-ui);
+    letter-spacing: -0.004em;
+  }
+  .work-status .spin {
+    flex: none;
+  }
+  .ws-txt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    /* The line box is the font's own height, so descenders are not clipped. */
+    line-height: 1.3;
+  }
+  /* Stop, while Vellum works in another app: a pearl control beside its key. */
+  .answer footer .stop-btn {
+    flex: none;
   }
   .hint {
     display: inline-flex;
@@ -4046,9 +4800,19 @@
   :global(:root.calm) .ready-chev,
   :global(:root.calm) .tools-pills li,
   :global(:root.calm) .tools-pills li.running::after,
-  :global(:root.calm) .step-pill.live .sp-dot::after,
+  :global(:root.calm) .step-pill.live .sp-reeds i,
+  :global(:root.calm) .op-strip,
+  :global(:root.calm) .op-lbl,
+  :global(:root.calm) .foot-actions,
   :global(:root.calm) .done .label {
     animation: none;
+  }
+  :global(:root.calm) .pill-ear,
+  :global(:root.calm) .hint-word > span {
+    transition: none;
+  }
+  :global(:root.calm) .thread-life {
+    display: none;
   }
   :global(:root.calm) .glyph-state.good :global(path),
   :global(:root.calm) .copy-btn.ok .b-ico :global(path) {
@@ -4118,15 +4882,29 @@
     .step-pill,
     .tools-pills li,
     .tools-fold,
+    .op-strip,
     .sources button {
       border: 1px solid CanvasText;
     }
-    .sp-dot {
-      forced-color-adjust: none;
+    /* A step held for a yes is told apart by its rule as well as its words. */
+    .op-strip.held {
+      border-style: dashed;
+    }
+    .thread-life {
       background: CanvasText;
     }
-    .step-pill.live .sp-dot::after {
-      display: none;
+    .sp-reeds i,
+    .op-reeds i {
+      forced-color-adjust: none;
+      background: GrayText;
+    }
+    .step-pill.live .sp-reeds i,
+    .step-pill.held .sp-reeds i,
+    .op-reeds i.done {
+      background: CanvasText;
+    }
+    .op-reeds i.now {
+      background: Highlight;
     }
     /* the voice's dots in the system's text colour; its clip is unchanged */
     .wave b,

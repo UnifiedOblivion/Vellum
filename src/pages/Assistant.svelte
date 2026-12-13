@@ -11,14 +11,16 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { drawer } from "../lib/drawer";
+  import { onMount, tick } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import { drawer, row } from "../lib/drawer";
   import {
     api,
     on,
     type CodingAgent,
     type CodingRoute,
     type Fact,
+    type MemoryEventPayload,
     type PreviewOptions,
     type Reminder,
     type Settings,
@@ -42,6 +44,17 @@
   import { toast } from "../lib/toast.svelte";
   import { undoable, UNDO_MS, type Waiting } from "../lib/undo";
 
+  let {
+    section = null,
+    at = 0,
+    find = null,
+  }: {
+    section?: string | null;
+    at?: number;
+    /** A setting to point at once its view is showing (from Find a setting or Ctrl+K), by label. */
+    find?: { label: string; at: number } | null;
+  } = $props();
+
   const s = $derived(store.settings!);
   const save = () => store.persist();
 
@@ -52,7 +65,10 @@
     { value: "memory", label: "Memory" },
     { value: "reminders", label: "Reminders" },
   ];
-  let view = $state<AssistantView>(lastView);
+  const asView = (x: string | null): AssistantView | null =>
+    x === "overview" || x === "voice" || x === "memory" || x === "reminders" ? x : null;
+  const opening = () => asView(section) ?? lastView;
+  let view = $state<AssistantView>(opening());
   $effect(() => {
     lastView = view;
   });
@@ -60,6 +76,36 @@
     view = v;
     document.getElementById("page")?.scrollTo({ top: 0 });
   }
+  $effect(() => {
+    void at;
+    const target = asView(section);
+    if (target) show(target);
+  });
+
+  /** The row a found setting lives in, lit with a quiet pearl rim once its view is on screen. */
+  let pointed: HTMLElement | null = null;
+  let pointTimer: number | undefined;
+  async function pointAt(label: string) {
+    await tick();
+    clearTimeout(pointTimer);
+    pointed?.classList.remove("found");
+    const rowEl = [...document.querySelectorAll<HTMLElement>("#page .row")].find((r) =>
+      r.querySelector(".row-label")?.textContent?.trim().startsWith(label),
+    );
+    if (!rowEl) return;
+    pointed = rowEl;
+    rowEl.scrollIntoView({ block: "center" });
+    rowEl.classList.add("found");
+    rowEl.querySelector<HTMLElement>("button, select, input")?.focus({ preventScroll: true });
+    pointTimer = window.setTimeout(() => rowEl.classList.remove("found"), 1800);
+  }
+  $effect(() => {
+    if (!find) return;
+    const { label } = find;
+    void find.at;
+    void pointAt(label);
+  });
+  $effect(() => () => clearTimeout(pointTimer));
 
   // "How the assistant works" opens on the first visit and stays folded once it has been seen.
   const MAP_SEEN = "vellum.assistantMap.seen";
@@ -82,10 +128,64 @@
   let facts = $state<Fact[]>([]);
   let reminders = $state<Reminder[]>([]);
   let newFact = $state("");
+  let newFactEl = $state<HTMLInputElement>();
   let editing = $state<number | null>(null);
   let editText = $state("");
   let confirmForget = $state(false);
   let showAll = $state(false);
+  type FactFilter = "all" | "learned" | "saved" | "locked";
+  let factFilter = $state<FactFilter>("all");
+  let factQuery = $state("");
+  /** Facts learned or updated live while this page is open: carry a quiet pearl rim for 1800ms. */
+  const arrivedFacts = new SvelteSet<number>();
+  const arrivedTimers = new Map<number, number>();
+  function markArrived(ids: number[]) {
+    for (const id of ids) {
+      arrivedFacts.add(id);
+      const prev = arrivedTimers.get(id);
+      if (prev) clearTimeout(prev);
+      arrivedTimers.set(
+        id,
+        window.setTimeout(() => {
+          arrivedFacts.delete(id);
+          arrivedTimers.delete(id);
+        }, 1800),
+      );
+    }
+  }
+  const orderedFacts = $derived([...facts].sort((a, b) => b.id - a.id));
+  const factCounts = $derived.by(() => {
+    let learned = 0;
+    let saved = 0;
+    let locked = 0;
+    for (const f of facts) {
+      if (f.learned) learned++;
+      else saved++;
+      if (f.locked) locked++;
+    }
+    return { all: facts.length, learned, saved, locked };
+  });
+  const factToolsShown = $derived(facts.length > 8);
+  const shownFacts = $derived.by(() => {
+    const q = factToolsShown ? factQuery.trim().toLowerCase() : "";
+    const filter = factToolsShown ? factFilter : "all";
+    return orderedFacts.filter((f) => {
+      if (filter === "learned" && !f.learned) return false;
+      if (filter === "saved" && f.learned) return false;
+      if (filter === "locked" && !f.locked) return false;
+      if (!q) return true;
+      return f.text.toLowerCase().includes(q) || (f.kind ?? "").toLowerCase().includes(q);
+    });
+  });
+  const factStarters = [
+    "My name is ",
+    "I prefer brief, direct answers without filler",
+    "I live in ",
+  ];
+  function pickStarter(text: string) {
+    newFact = text;
+    newFactEl?.focus();
+  }
 
   // The owner's shortlist (River the default, then Hope, Archer and Mark); the rest of the account's
   // voices sit behind "All voices". Voices you made yourself always show. A library voice works by
@@ -203,10 +303,19 @@
     }
     // Reminders fire and the assistant learns things while this page is open: both arrive as
     // events, so nothing polls.
-    const off = on("vellum://memory", () => loadMemory());
+    const off = on<MemoryEventPayload | null>("vellum://memory", (ev) => {
+      if (ev?.changes?.length) {
+        const ids = ev.changes.filter((c) => c.op === "added" || c.op === "updated").map((c) => c.id);
+        if (ids.length) markArrived(ids);
+      }
+      void loadMemory();
+    });
     const offReminders = on("vellum://reminders", () => loadMemory());
     return () => {
       clearTimeout(alarmTimer);
+      clearTimeout(pointTimer);
+      for (const t of arrivedTimers.values()) clearTimeout(t);
+      arrivedTimers.clear();
       off.then((f) => f());
       offReminders.then((f) => f());
       // A delete still waiting on its Undo goes through: its toast outlives the page otherwise.
@@ -353,8 +462,16 @@
   async function addFact(e: SubmitEvent) {
     e.preventDefault();
     if (!newFact.trim()) return;
-    await api.memoryAdd(newFact);
+    const saved = await api.memoryAdd(newFact);
+    if (!saved) {
+      toast("Memory is full — delete or unlock a fact to add another", "error");
+      return;
+    }
     newFact = "";
+    loadMemory();
+  }
+  async function keepFact(f: Fact) {
+    await api.memoryKeep(f.id);
     loadMemory();
   }
   async function saveEdit(f: Fact) {
@@ -587,7 +704,11 @@
 
 <!-- The top bar: the page's four views, and the Ask shortcut beside them. The breadcrumb names the
      view ("Assistant / Voice"). -->
-<PageActions crumb={VIEWS.find((v) => v.value === view)?.label}>
+<PageActions
+  crumb={VIEWS.find((v) => v.value === view)?.label}
+  count={view === "memory" && s.assistantMemory ? facts.length : null}
+  countLabel={view === "memory" && s.assistantMemory ? `${facts.length} ${facts.length === 1 ? "fact" : "facts"}` : undefined}
+>
   <Segmented label="Assistant view" value={view} onchange={show} options={VIEWS} />
   <div
     class="head-keys tb-keys"
@@ -753,17 +874,26 @@
           {/if}
         </div>
         <div class="row">
-          <div><div class="row-label">Memory</div><div class="row-help">Remember facts you ask Vellum to save and apply them to future answers. Stored on this PC.</div></div>
+          <div><div class="row-label">Memory</div><div class="row-help">Remember lasting facts about you and apply them to future answers. Stored locally on this PC.</div></div>
           <div class="row-control"><Switch label="Memory" bind:checked={s.assistantMemory} onchange={save} /></div>
         </div>
         {#if s.assistantMemory}
           <div class="row">
             <div>
               <div class="row-label">Learn from conversations</div>
-              <div class="row-help">After each answer, Vellum saves lasting details you mentioned (such as contacts or preferences) and skips one-off requests. Saves at most one fact per answer. Learned facts fade after six months unless referenced again or locked.</div>
+              <div class="row-help">After each answer, Vellum saves lasting details about you — people, projects, routines, or preferences — and skips one-off requests. Learned facts fade after six months unless referenced again or locked.</div>
             </div>
             <div class="row-control"><Switch label="Learn from conversations" bind:checked={s.assistantAutoMemory} onchange={save} /></div>
           </div>
+          {#if s.assistantAutoMemory}
+            <div class="row sub-row">
+              <div>
+                <div class="row-label">Learn from dictation</div>
+                <div class="row-help">Also watch dictated text for clear first-person facts about you (skips password managers and private windows) and batch them quietly. Off by default.</div>
+              </div>
+              <div class="row-control"><Switch label="Learn from dictation" bind:checked={s.assistantDictationMemory} onchange={save} /></div>
+            </div>
+          {/if}
         {/if}
       </div>
     {:else if view === "voice"}
@@ -990,22 +1120,77 @@
         </div>
       </div>
     {:else if view === "memory"}
-      <h2 class="group-title">Saved facts</h2>
-      {#if !s.assistantMemory}
-        <div class="rows">
-          <div class="row">
-            <div><div class="row-label">Memory</div><div class="row-help">Remember facts you ask Vellum to save and apply them to future answers. Stored on this PC.</div></div>
-            <div class="row-control"><Switch label="Memory" bind:checked={s.assistantMemory} onchange={save} /></div>
-          </div>
+      <div class="rows mem-settings">
+        <div class="row">
+          <div><div class="row-label">Memory</div><div class="row-help">Remember lasting facts about you and apply them to future answers. Stored locally on this PC.</div></div>
+          <div class="row-control"><Switch label="Memory" bind:checked={s.assistantMemory} onchange={save} /></div>
         </div>
-      {:else}
+        <div class="row" class:dim={!s.assistantMemory}>
+          <div>
+            <div class="row-label">Learn from conversations</div>
+            <div class="row-help">
+              {#if s.assistantMemory}
+                Automatically save lasting details from your own words (people, places, work, routines, tools, or preferences) and skip one-off tasks. Learned facts fade after six months unless referenced again or locked.
+              {:else}
+                Turn on Memory above to learn automatically from conversations.
+              {/if}
+            </div>
+          </div>
+          <div class="row-control"><Switch label="Learn from conversations" bind:checked={s.assistantAutoMemory} disabled={!s.assistantMemory} onchange={save} /></div>
+        </div>
+        <div class="row sub-row" class:dim={!s.assistantMemory || !s.assistantAutoMemory}>
+          <div>
+            <div class="row-label">Learn from dictation</div>
+            <div class="row-help">
+              {#if s.assistantMemory && s.assistantAutoMemory}
+                Quietly catch plain first-person facts you dictate (skips password managers and private windows) and batch them in the background. Off by default.
+              {:else}
+                Turn on Memory and Learn from conversations to enable learning from dictation.
+              {/if}
+            </div>
+          </div>
+          <div class="row-control"><Switch label="Learn from dictation" bind:checked={s.assistantDictationMemory} disabled={!s.assistantMemory || !s.assistantAutoMemory} onchange={save} /></div>
+        </div>
+      </div>
+
+      {#if s.assistantMemory}
+        <h2 class="group-title">Saved facts</h2>
         <form class="quick" onsubmit={addFact}>
-          <input class="input" placeholder="Add a fact for the assistant to remember" bind:value={newFact} aria-label="Add a fact" />
+          <input class="input" bind:this={newFactEl} placeholder="Add a fact for the assistant to remember" bind:value={newFact} aria-label="Add a fact" />
           <button class="btn primary" type="submit" disabled={!newFact.trim()}><Icon name="plus" size={14} />Add</button>
         </form>
+        {#if factToolsShown}
+          <div class="fact-tools">
+            <div class="fact-chips" role="group" aria-label="Filter facts">
+              {#each [
+                { id: "all", label: "All", n: factCounts.all },
+                { id: "learned", label: "Learned", n: factCounts.learned },
+                { id: "saved", label: "Saved", n: factCounts.saved },
+                { id: "locked", label: "Locked", n: factCounts.locked },
+              ] as c (c.id)}
+                <button
+                  type="button"
+                  class="fchip"
+                  class:on={factFilter === c.id}
+                  aria-pressed={factFilter === c.id}
+                  onclick={() => (factFilter = c.id as FactFilter)}
+                >{c.label}<span class="n num">{c.n}</span></button>
+              {/each}
+            </div>
+            <label class="search-field fact-search">
+              <Icon name="search" size={14} />
+              <input class="input sm" type="search" bind:value={factQuery} placeholder="Filter facts" aria-label="Filter facts" spellcheck="false" />
+            </label>
+          </div>
+        {/if}
         <ul class="rows facts">
-          {#each facts as f (f.id)}
-            <li class="fact" class:locked={f.locked}>
+          {#each shownFacts as f (f.id)}
+            <li
+              class="fact"
+              class:locked={f.locked}
+              class:arrived={arrivedFacts.has(f.id)}
+              transition:row={{ on: factFilter === "all" && !factQuery.trim() }}
+            >
               {#if editing === f.id}
                 <form class="edit" onsubmit={(e) => { e.preventDefault(); saveEdit(f); }}>
                   <!-- svelte-ignore a11y_autofocus -->
@@ -1017,21 +1202,43 @@
                 <!-- One slot at the row's end: the note's metadata at rest, its actions over it on
                      hover or focus, so nothing shifts and every row ends on the same inset. -->
                 <span class="fact-end">
-                <span class="fact-meta">
-                  {#if f.learned}<span class="learned" title="Learned from a conversation"><Icon name="spark" size={12} />Learned</span>{/if}
-                  {#if f.locked}<span class="locked-mark" title="Locked: will not fade or change automatically"><Icon name="lock" size={13} /></span>{/if}
-                </span>
-                <span class="fact-acts">
-                  <button class="btn sm quiet icon lock" class:on={f.locked} onclick={() => lock(f)} title={f.locked ? "Unlock fact" : "Lock fact so it never fades or changes automatically"} aria-label="Lock fact" aria-pressed={f.locked}>
-                    <Icon name="lock" size={14} />
-                  </button>
-                  <button class="btn sm quiet icon del" onclick={() => forget(f)} title="Delete fact" data-tip-desc="Remove this fact from memory. You can undo this for 6 seconds." aria-label="Delete fact"><Icon name="trash" size={14} /></button>
-                </span>
+                  <span class="fact-meta">
+                    {#if f.learned}<span class="learned" title={f.source === "dictation" ? "Learned from dictation" : "Learned from a conversation"}><Icon name="spark" size={12} />Learned</span>{/if}
+                    {#if f.locked}<span class="locked-mark" title="Locked: will not fade or change automatically"><Icon name="lock" size={12} />Locked</span>{/if}
+                  </span>
+                  <span class="fact-acts">
+                    {#if f.learned}
+                      <button
+                        class="btn sm quiet keep"
+                        onclick={() => keepFact(f)}
+                        title="Keep as a saved fact"
+                        data-tip-desc="Promote this learned fact to saved so it won't auto-expire."
+                        aria-label="Keep fact"
+                      ><Icon name="check" size={13} />Keep</button>
+                    {/if}
+                    <button class="btn sm quiet icon lock" class:on={f.locked} onclick={() => lock(f)} title={f.locked ? "Unlock fact" : "Lock fact so it never fades or changes automatically"} aria-label="Lock fact" aria-pressed={f.locked}>
+                      <Icon name="lock" size={14} />
+                    </button>
+                    <button class="btn sm quiet icon del" onclick={() => forget(f)} title="Delete fact" data-tip-desc="Remove this fact from memory. You can undo this for 6 seconds." aria-label="Delete fact"><Icon name="trash" size={14} /></button>
+                  </span>
                 </span>
               {/if}
             </li>
           {:else}
-            <li class="none">No saved facts yet. Say "remember that…" when asking, or add a fact above.</li>
+            {#if facts.length}
+              <li class="none">
+                No matching facts. <button class="link" type="button" onclick={() => { factFilter = "all"; factQuery = ""; }}>Show all</button>
+              </li>
+            {:else}
+              <li class="none empty-facts">
+                <p>No saved facts yet. Say “remember that…” when asking, turn on learning above, or start with one:</p>
+                <div class="starters">
+                  {#each factStarters as st}
+                    <button class="starter" type="button" onclick={() => pickStarter(st)}>{st.endsWith(" ") ? `${st.trim()}…` : st}</button>
+                  {/each}
+                </div>
+              </li>
+            {/if}
           {/each}
         </ul>
         {#if facts.length}
@@ -1045,7 +1252,7 @@
       </div>
       <ul class="rows rems">
         {#each reminders as r (r.id)}
-          <li class="rem" class:paused={r.paused || r.done}>
+          <li class="rem" class:paused={r.paused || r.done} transition:row>
             <span class="rem-glyph" title={kindName(r)}><Icon name={r.timer ? "timer" : r.kind === "alarm" ? "alarm" : "bell"} size={16} /></span>
             <div class="rem-text">
               <div class="row-label">{r.text || kindName(r)}</div>
@@ -1197,7 +1404,7 @@
   /* ---------- the top bar ---------- */
   /* Under 1200px (the default window is 1120) the view switch needs the room; the Ask keys are
      on the page's lede and the rail's tooltip, so they step out. */
-  @media (max-width: 1199px) {
+  @media (max-width: 1249px) {
     .tb-keys {
       display: none;
     }
@@ -1748,6 +1955,42 @@
   }
 
   /* ---------- memory ---------- */
+  .mem-settings {
+    margin-bottom: var(--s-4);
+  }
+  .row.sub-row {
+    padding-left: 28px;
+  }
+  .row.dim {
+    opacity: 0.56;
+  }
+  /* Pearl arrival rim for a found setting or a fact learned while this page is open.
+     Opacity-only over ::after so nothing shifts and no main colour lands on a resting row. */
+  .view :global(.row),
+  .fact {
+    position: relative;
+  }
+  .view :global(.row)::after,
+  .fact::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.34);
+    background: rgb(255 255 255 / 0.03);
+    opacity: 0;
+    transition: opacity 220ms var(--ease-std);
+  }
+  .view :global(.row.found)::after,
+  .fact.arrived::after {
+    opacity: 1;
+    transition: opacity 160ms var(--ease-out);
+  }
+  :global(:root.calm) .view :global(.row)::after,
+  :global(:root.calm) .fact::after {
+    transition: none;
+  }
   /* the add strip: the same composer material as Dictionary's */
   .quick {
     display: flex;
@@ -1765,6 +2008,58 @@
   .quick .input {
     flex: 1;
     background: rgb(0 0 0 / 0.22);
+  }
+  .fact-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: var(--s-2);
+  }
+  .fact-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fchip {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--border-control);
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-2);
+    font: 500 12.5px / 1 var(--face-ui);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .fchip:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .fchip .n {
+    color: var(--text-3);
+    font-size: 11px;
+  }
+  .fchip.on {
+    border-color: transparent;
+    background: var(--primary-bg);
+    color: var(--text-inv);
+    font-weight: 600;
+  }
+  .fchip.on .n {
+    color: rgb(9 9 11 / 0.62);
+  }
+  .fact-search {
+    width: 200px;
   }
   .facts,
   .rems {
@@ -1827,11 +2122,15 @@
   }
   /* a locked note keeps its lock in sight at rest */
   .locked-mark {
-    display: inline-grid;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     color: var(--text-2);
+    font: 500 11px / 1 var(--face-ui);
   }
   .fact-acts {
     display: flex;
+    align-items: center;
     gap: 2px;
     opacity: 0;
     transition: opacity var(--dur-std) var(--ease-std);
@@ -1843,6 +2142,45 @@
   .fact:hover .fact-meta,
   .fact:focus-within .fact-meta {
     opacity: 0;
+  }
+  .keep {
+    gap: 4px;
+    color: var(--text-2);
+  }
+  .keep:hover {
+    color: var(--text);
+  }
+  .empty-facts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .empty-facts p {
+    margin: 0;
+  }
+  .starters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .starter {
+    appearance: none;
+    padding: 5px 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-control);
+    background: rgb(255 255 255 / 0.02);
+    color: var(--text-2);
+    font: 400 var(--t-sm) / 1.35 var(--face-book);
+    cursor: pointer;
+    transition:
+      background var(--dur-fast) var(--ease-std),
+      border-color var(--dur-fast) var(--ease-std),
+      color var(--dur-fast) var(--ease-std);
+  }
+  .starter:hover {
+    background: rgb(255 255 255 / 0.05);
+    border-color: var(--border-strong);
+    color: var(--text);
   }
   .lock.on {
     color: var(--text);
@@ -2040,6 +2378,15 @@
     .voices li.on {
       outline: 2px solid Highlight;
       outline-offset: 1px;
+    }
+    .view :global(.row.found)::after,
+    .fact.arrived::after {
+      border: 2px solid Highlight;
+      box-shadow: none;
+      background: transparent;
+    }
+    .fchip.on {
+      outline: 2px solid Highlight;
     }
     .radio {
       forced-color-adjust: none;

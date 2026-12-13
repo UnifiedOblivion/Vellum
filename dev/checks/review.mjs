@@ -805,6 +805,458 @@ check(25, "live preview appears with mode-appropriate labels across Edit, Ask, a
   await pTop.close();
 });
 
+check(26, "macOS notch ears, unified menu, globe morph, edge sidebar, and Appearance controls", async (b) => {
+  // 1. Top notch resting ears scale to style (no overhang fangs in minimal/compact/dock) & inline Answers avoids ear collision.
+  const pRest = await b.open(`${H}?overlay=idle&top&style=minimal&calm`, { width: 520, height: 440 });
+  await pRest.wait("Minimal top notch resting", () => !!document.querySelector(".pill.notch-top.style-minimal.resting"));
+  const minGeom = await pRest.js(() => {
+    const ear = document.querySelector(".pill-ear.left")?.getBoundingClientRect();
+    const pill = document.querySelector(".pill.notch-top")?.getBoundingClientRect();
+    return { earH: ear?.height ?? 0, pillH: pill?.height ?? 0 };
+  });
+  assert.ok(minGeom.earH > 0 && minGeom.earH <= minGeom.pillH, `minimal ear (${minGeom.earH}px) must fit within resting notch (${minGeom.pillH}px)`);
+  await pRest.close();
+
+  // 2. Top notch ready with answersPos=withPill hosts Answers inside the notch (no detached floating .ans-trigger) and opens unified .pill-menu.in-notch.
+  const pTopMenu = await b.open(`${H}?overlay=idle&top&pill=ready&answersPos=withPill&calm`, { width: 520, height: 440 });
+  await pTopMenu.wait("Top notch inline Answers", () => !!document.querySelector(".pill.notch-top .notch-ans-btn"));
+  assert.equal(await pTopMenu.js(() => document.querySelectorAll(".ans-trigger").length), 0, "top notch uses inline Answers instead of colliding floating capsule");
+  await pTopMenu.js(() => document.querySelector(".pill.notch-top")?.click());
+  await pTopMenu.wait("Unified top-notch menu", () => !!document.querySelector(".pill.notch-top.with-menu .pill-menu.in-notch"));
+  const menuBox = await pTopMenu.js(() => {
+    const earL = document.querySelector(".pill-ear.left")?.getBoundingClientRect();
+    const earR = document.querySelector(".pill-ear.right")?.getBoundingClientRect();
+    const pill = document.querySelector(".pill.notch-top.with-menu")?.getBoundingClientRect();
+    return { left: earL?.left ?? -1, right: earR?.right ?? 9999, bottom: pill?.bottom ?? 9999, vw: window.innerWidth, vh: window.innerHeight };
+  });
+  assert.ok(menuBox.left >= 8 && menuBox.right <= menuBox.vw - 8, `top notch ears stay unclipped inside 520px viewport (${JSON.stringify(menuBox)})`);
+  assert.ok(menuBox.bottom <= menuBox.vh - 6, `unified top-notch menu stays within 440px height (${JSON.stringify(menuBox)})`);
+  await pTopMenu.close();
+
+  // 3. Wisp <-> Meridian Globe 3D morph triggers ONLY on built-in web search/research (not MCP connectors),
+  //    never replays `g-in` after finishing, and reverses cleanly on settle.
+  const pGlobe = await b.open(`${H}?overlay=answer-working&top`, { width: 520, height: 440 });
+  await pGlobe.wait("Working notch shows Wisp", () => !!document.querySelector(".card.notch-top .v-badge .wisp-svg") && !document.querySelector(".v-badge .globe-svg"));
+  assert.equal(await pGlobe.js(() => document.querySelectorAll(".card.answer footer .work-status .spin").length), 1, "working footer shows ring spinner instead of status dot or disabled buttons");
+  // MCP connector tool with "page" / "URL" must NOT false-trigger the globe.
+  await pGlobe.js(() =>
+    window.__harness.emit("vellum://assistant", { kind: "tool", id: "mcp1", label: "Notion: Update page…", state: "running" }),
+  );
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(await pGlobe.js(() => document.querySelectorAll(".v-badge .globe-svg").length), 0, "MCP connector label must not trigger Meridian Globe");
+  await pGlobe.js(() =>
+    window.__harness.emit("vellum://assistant", { kind: "tool", id: "t3", label: "Planning searches…", state: "running" }),
+  );
+  await pGlobe.wait("Morph to Celestial Meridian Globe", () => !!document.querySelector(".v-badge.searching.to-globe .globe-svg") && !!document.querySelector(".v-badge.searching.to-globe .morph-halo"));
+  await pGlobe.wait("Header reads Researching", () => document.querySelector(".card.notch-top header .title")?.textContent?.trim() === "Researching");
+  // Wait for the 560ms morph to settle and verify `.globe-svg` does not gain `.fresh` (no double entrance).
+  await pGlobe.wait("Morph settles without replaying g-in", () => !!document.querySelector(".v-badge.searching:not(.to-globe) .globe-svg:not(.fresh)"));
+  await pGlobe.js(async () => {
+    await window.__harness.emit("vellum://assistant", { kind: "tool", id: "t3", label: "Searched 4 sources", state: "ok" });
+    await window.__harness.emit("vellum://assistant", { kind: "delta", text: "Here is what I found." });
+    await window.__harness.emit("vellum://assistant", { kind: "done" });
+  });
+  await pGlobe.wait("Morph back to Parchment Wisp", () => !!document.querySelector(".v-badge:not(.searching) .wisp-svg") && !!document.querySelector(".card.answer footer .copy-btn"));
+  await pGlobe.close();
+
+  // 4. Edge-hover sidebar (left & right) stays unclipped within 440px height and defaults to Left edge in Settings › Appearance.
+  const pEdge = await b.open(`${H}?overlay=edge-left&demo&calm`, { width: 520, height: 440 });
+  await pEdge.wait("Left edge Answers sidebar", () => !!document.querySelector(".answers-panel.dock-left .ans-item"));
+  const edgeGeom = await pEdge.js(() => {
+    const earT = document.querySelector(".side-ear.top")?.getBoundingClientRect();
+    const earB = document.querySelector(".side-ear.bot")?.getBoundingClientRect();
+    return { top: earT?.top ?? -1, bottom: earB?.bottom ?? 9999, vh: window.innerHeight };
+  });
+  assert.ok(edgeGeom.top >= 4 && edgeGeom.bottom <= edgeGeom.vh - 4, `side-edge ears stay unclipped vertically (${JSON.stringify(edgeGeom)})`);
+  await pEdge.close();
+
+  const pSet = await b.open(`${H}?demo&calm#settings`, { width: 1200, height: 820 });
+  await pSet.click(".sub-row", "Appearance");
+  await pSet.wait("Appearance desktop preview & edge tab switch", () => !!document.querySelector(".desk-preview") && !!document.querySelector('button[role="switch"][aria-label="Show edge tab at rest"]'));
+  await pSet.close();
+});
+
+check(27, "Automatic memory UI, overlay chip + follow-up truth, Assistant setting search, and History teach spelling", async (b) => {
+  // 1. Settings › Find a setting reaches Assistant › Memory, lights the row, and focuses its switch.
+  const pFind = await b.open(`${H}?demo&calm#settings`, { width: 1200, height: 820 });
+  await pFind.click('input[aria-label="Find a setting"]');
+  await pFind.type("learn");
+  await pFind.wait("Learn from conversations in Settings hits", () =>
+    [...document.querySelectorAll(".hits .hit")].some((el) => el.textContent?.includes("Learn from conversations")),
+  );
+  await pFind.click(".hits .hit", "Learn from conversations");
+  await pFind.wait("Lands on Assistant › Memory with row lit", () =>
+    !!document.querySelector('.row.found button[role="switch"][aria-label="Learn from conversations"]') &&
+    document.activeElement?.getAttribute("aria-label") === "Learn from conversations",
+  );
+  // Dictation learning ships off by default; Keep promotes a learned fact to Saved.
+  const defaults = await pFind.js(() => ({
+    auto: document.querySelector('button[role="switch"][aria-label="Learn from conversations"]')?.getAttribute("aria-checked"),
+    dict: document.querySelector('button[role="switch"][aria-label="Learn from dictation"]')?.getAttribute("aria-checked"),
+    firstText: document.querySelector(".facts .fact .fact-text")?.textContent?.trim() ?? "",
+  }));
+  assert.equal(defaults.auto, "true", "Learn from conversations defaults on");
+  assert.equal(defaults.dict, "false", "Learn from dictation defaults off");
+  assert.ok(defaults.firstText.includes("Celsius"), `facts are ordered newest first (got "${defaults.firstText}")`);
+  await pFind.js(() => document.querySelector(".facts .fact .keep")?.click());
+  await pFind.wait("Keep invokes memory_keep", () => window.__harness.calls.some((c) => c.cmd === "memory_keep"));
+  // Turning Memory off keeps both sub-toggles mounted (disabled) so search never lands on a missing row.
+  await pFind.js(() => document.querySelector('button[role="switch"][aria-label="Memory"]')?.click());
+  await pFind.wait("Sub-toggles disabled when Memory off", () =>
+    document.querySelector('button[role="switch"][aria-label="Learn from conversations"]')?.hasAttribute("disabled") &&
+    document.querySelector('button[role="switch"][aria-label="Learn from dictation"]')?.hasAttribute("disabled"),
+  );
+  await pFind.close();
+
+  // 2. Empty Memory shows 3 Literata starters that prefill quick-add.
+  const pEmpty = await b.open(`${H}?calm#assistant:memory`, { width: 1200, height: 820 });
+  await pEmpty.wait("Empty memory starters", () => document.querySelectorAll(".empty-facts .starter").length === 3);
+  await pEmpty.js(() => document.querySelector(".empty-facts .starter")?.click());
+  await pEmpty.wait("Starter prefills quick-add input", () => (document.querySelector('.quick input')?.value ?? "").length > 0);
+  await pEmpty.close();
+
+  // 3. Overlay memory chip + Undo + accurate follow-up window transition ("to reply" -> "to ask").
+  const pMem = await b.open(`${H}?overlay=answer-memory&top&followup=320`, { width: 520, height: 440 });
+  await pMem.wait("Memory chip under answer", () =>
+    document.querySelector(".tools-pills.mem .mem-verb")?.textContent?.trim() === "Remembered" &&
+    document.querySelector(".tools-pills.mem .mem-fact")?.textContent?.includes("Toronto"),
+  );
+  assert.ok(await pMem.js(() => !!document.querySelector(".answer footer .thread-life") && !document.querySelector(".hint-word.closed")), "follow-up starts open with hairline");
+  await pMem.js(() => document.querySelector(".tools-pills.mem .mem-undo")?.click());
+  await pMem.wait("Undo calls memory_undo and shows Undone", () =>
+    window.__harness.calls.some((c) => c.cmd === "memory_undo") &&
+    document.querySelector(".tools-pills.mem .mem-lbl")?.textContent?.trim() === "Undone",
+  );
+  // Hovering keeps the card open, while the 60s (shortened to 320ms) follow-up window expires honestly.
+  await pMem.js(() => document.querySelector(".card.answer")?.dispatchEvent(new MouseEvent("pointerenter", { bubbles: true })));
+  await pMem.wait("Follow-up hint flips to 'to ask'", () => !!document.querySelector(".hint-word.closed") && !document.querySelector(".answer footer .thread-life"));
+  await pMem.close();
+
+  // 4. Teach a spelling from History -> Dictionary prefill + focus.
+  const pHist = await b.open(`${H}?demo&calm#history`, { width: 1200, height: 820 });
+  await pHist.wait("History inspector loaded", () => !!document.querySelector(".insp-body .sheet .ms"));
+  assert.equal(await pHist.js(() => document.querySelectorAll(".teach-btn").length), 0, "Teach spelling hidden with no selection");
+  const pickedWord = await pHist.js(() => {
+    const ms = document.querySelector(".insp-body .sheet .ms");
+    const walk = document.createTreeWalker(ms, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walk.nextNode())) {
+      const m = /[A-Za-z]{5,}/.exec(node.textContent || "");
+      if (m) {
+        const range = document.createRange();
+        range.setStart(node, m.index);
+        range.setEnd(node, m.index + m[0].length);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+        window.__pickedWord = m[0];
+        return m[0];
+      }
+    }
+    return "";
+  });
+  assert.ok(pickedWord.length >= 5, `selected a real word from inspector (got "${pickedWord}")`);
+  await pHist.wait("Teach spelling appears on 1-3 word selection", () => !!document.querySelector(".teach-btn"));
+  await pHist.js(() => document.querySelector(".teach-btn")?.click());
+  await pHist.wait("Navigates to Dictionary with heard prefilled & spelling focused", () => {
+    const inputs = [...document.querySelectorAll(".composer input, form input")];
+    const hasHeard = inputs.some((el) => el.value === window.__pickedWord);
+    return hasHeard && document.activeElement?.tagName === "INPUT" && document.activeElement?.value === "";
+  });
+  await pHist.close();
+});
+
+// ---------------------------------------------------------------- 28: app control
+// What the card and the ink layer show while Vellum works in another app.
+const text = (sel) => document.querySelector(sel)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+const count = (sel) => document.querySelectorAll(sel).length;
+/** One canvas pixel of the ink layer as [r, g, b, a], or null once the canvas has been given back. */
+const inkPixel = (x, y) => {
+  const cv = document.getElementById("ink");
+  if (!cv || !cv.width || !cv.height) return null;
+  return [...cv.getContext("2d").getImageData(x, y, 1, 1).data];
+};
+const inkSize = () => {
+  const cv = document.getElementById("ink");
+  return [cv.width, cv.height];
+};
+const frames = () => window.__harness.frames;
+/** The animations, filters and layers a node asks for: the overlay's laws forbid all but the first. */
+const paint = (sel) => {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  const s = getComputedStyle(el);
+  return { animation: s.animationName, filter: s.filter, backdrop: s.backdropFilter, willChange: s.willChange };
+};
+
+check(28, "the card shows the app, the step and its number while Vellum works in another app, and Stop stops it", async (b) => {
+  const p = await b.open(`${H}?overlay=operate`, { width: 560, height: 460 });
+  await p.wait("the app-control strip", () => !!document.querySelector(".card.answer .op-strip"));
+  assert.equal(await p.js(text, ".op-strip .op-app"), "Microsoft Teams");
+  assert.equal(await p.js(text, ".op-strip .op-word"), "Working");
+  assert.equal(await p.js(text, ".op-strip .op-lbl"), "Typing in “Type a message”");
+  assert.equal(await p.js(text, ".op-strip .op-num"), "Step 3");
+  assert.deepEqual(await p.js(() => ["i", "i.done", "i.now"].map((s) => document.querySelectorAll(`.op-reeds ${s}`).length)), [22, 2, 1], "one reed a step: two done, one being worked");
+  assert.equal(await p.js(count, ".op-strip.held"), 0, "working is not the held state");
+  // The strip stands in for app control's own row; the other rows stay.
+  assert.deepEqual(await p.js(() => [...document.querySelectorAll(".tools-pills:not(.mem) li .tool-lbl")].map((x) => x.textContent.trim())), ["Opened Microsoft Teams"]);
+  // The notch bar: the app by name, the step number, drawn reeds and no dot.
+  assert.equal(await p.js(text, ".answer header .title"), "Working in Microsoft Teams");
+  assert.equal(await p.js(text, ".step-pill.live .sp-txt"), "Step 3");
+  assert.equal(await p.js(count, ".step-pill .sp-reeds i"), 3);
+  assert.equal(await p.js(count, ".sp-dot, .dot, .status-dot"), 0, "no status dots");
+  // The footer says why stopping matters and offers Stop beside its key.
+  assert.equal(await p.js(text, "footer .work-status .ws-txt"), "Vellum has the pointer and keys");
+  assert.equal(await p.js(count, "footer .work-status .spin"), 1);
+  assert.equal(await p.js(text, "footer .hint kbd"), "Esc");
+  assert.equal(await p.js(text, "footer .stop-btn"), "Stop");
+  for (const sel of [".op-strip", ".op-ico", ".op-lbl", ".op-reeds i.now", ".step-pill", ".sp-reeds i", "footer .stop-btn"]) {
+    const s = await p.js(paint, sel);
+    assert.equal(s.filter, "none", `${sel} has no filter`);
+    assert.equal(s.backdrop, "none", `${sel} has no backdrop-filter`);
+    assert.equal(s.willChange, "auto", `${sel} has no will-change`);
+  }
+
+  // The next step: the same strip, a new line and number.
+  await p.js(() => (document.querySelector(".op-strip").dataset.kept = "1"));
+  await p.js(() => window.__harness.emit("vellum://assistant", { kind: "operate", id: "t2", app: "Microsoft Teams", step: 4, max: 22, act: "key", label: "Pressing Ctrl+N", state: "acting" }));
+  await p.wait("the next step's line", () => document.querySelector(".op-strip .op-lbl")?.textContent.trim() === "Pressing Ctrl+N");
+  assert.equal(await p.js(text, ".op-strip .op-num"), "Step 4");
+  assert.equal(await p.js(count, ".op-reeds i.done"), 3);
+  assert.equal(await p.js(() => document.querySelector(".op-strip").dataset.kept), "1", "the strip is the same node from step to step");
+  assert.equal(await p.js(text, ".step-pill.live .sp-txt"), "Step 4");
+
+  // Stop is one click, and it is the same stop as Esc.
+  await p.click("footer .stop-btn");
+  await p.wait("Stop to reach Rust", () => window.__harness.calls.some((c) => c.cmd === "overlay_action" && c.args.action === "stop"));
+
+  // The run ends: the strip goes, app control's row comes back with what it did, and the card
+  // is an answer again with its follow-up hairline.
+  await p.js(async () => {
+    const e = (x) => window.__harness.emit("vellum://assistant", x);
+    await e({ kind: "operate", id: "t2", app: "Microsoft Teams", step: 5, max: 22, act: "", label: "Done", state: "done" });
+    await e({ kind: "tool", id: "t2", label: "Told Maya in Microsoft Teams", state: "ok" });
+    await e({ kind: "delta", text: "I told Maya you're running ten minutes late." });
+    await e({ kind: "done" });
+  });
+  await p.wait("the strip to leave", () => !document.querySelector(".op-strip"));
+  assert.deepEqual(await p.js(() => [...document.querySelectorAll(".tools-pills:not(.mem) li .tool-lbl")].map((x) => x.textContent.trim())), ["Opened Microsoft Teams", "Told Maya in Microsoft Teams"]);
+  assert.equal(await p.js(text, ".answer header .title"), "Vellum");
+  assert.equal(await p.js(count, ".step-pill.live, .step-pill.held"), 0);
+  assert.equal(await p.js(text, ".step-pill .sp-txt"), "2 steps");
+  assert.equal(await p.js(count, "footer .stop-btn"), 0);
+  assert.equal(await p.js(count, "footer .foot-actions .copy-btn"), 1);
+  assert.equal(await p.js(count, "footer .thread-life"), 1, "the follow-up hairline still starts when the answer is done");
+  await p.close();
+
+  // A turn that was stopped without a last word from the run leaves no strip saying "Working".
+  const cut = await b.open(`${H}?overlay=operate&stage=reading`, { width: 560, height: 460 });
+  await cut.wait("the strip while the app is read", () => document.querySelector(".op-strip .op-word")?.textContent.trim() === "Reading");
+  assert.equal(await cut.js(text, ".op-strip .op-lbl"), "Reading Microsoft Teams");
+  await cut.js(() => window.__harness.emit("vellum://assistant", { kind: "done" }));
+  await cut.wait("the strip to leave with the turn", () => !document.querySelector(".op-strip"));
+  await cut.close();
+
+  // Reduced motion: the strip and the reeds are drawn still.
+  const calm = await b.open(`${H}?overlay=operate&calm`, { width: 560, height: 460 });
+  await calm.wait("the strip", () => !!document.querySelector(".op-strip"));
+  for (const sel of [".op-strip", ".op-lbl", ".step-pill.live .sp-reeds i"]) assert.equal((await calm.js(paint, sel)).animation, "none", `${sel} does not move under reduced motion`);
+  await calm.close();
+});
+
+check(28, "a step held for a yes is amber and still, and Confirm or Cancel answers it", async (b) => {
+  const p = await b.open(`${H}?overlay=operate-confirm`, { width: 560, height: 460 });
+  await p.wait("the held strip", () => !!document.querySelector(".card.answer .op-strip.held"));
+  assert.equal(await p.js(text, ".op-strip .op-word"), "Waiting for your yes");
+  assert.equal(await p.js(text, ".op-strip .op-lbl"), "Next: pressing Enter", "a step that has not been done is not said to be happening");
+  assert.equal(await p.js(text, ".op-strip .op-num"), "Step 4");
+  assert.equal(await p.js(text, ".answer header .title"), "Confirm to continue");
+  assert.equal(await p.js(text, ".step-pill.held .sp-txt"), "Step 4");
+  assert.equal(await p.js(count, ".step-pill.live"), 0);
+  // Amber, and nothing moving: it is waiting, not working. (The notch pill's colour arrives over
+  // its 220 ms transition.)
+  const colours = () => [".op-strip.held .op-word", ".op-strip.held .op-ico", ".step-pill.held .sp-txt b"].map((s) => getComputedStyle(document.querySelector(s)).color);
+  await p.wait("the amber to settle", () => getComputedStyle(document.querySelector(".step-pill.held .sp-txt b")).color === "rgb(240, 180, 76)");
+  assert.deepEqual(await p.js(colours), ["rgb(246, 207, 132)", "rgb(240, 180, 76)", "rgb(240, 180, 76)"]);
+  assert.equal((await p.js(paint, ".step-pill.held .sp-reeds i")).animation, "none");
+  assert.equal(await p.js(() => getComputedStyle(document.querySelector(".op-reeds i.now")).backgroundColor), "rgb(240, 180, 76)");
+  assert.equal(await p.js(count, "footer .stop-btn, footer .work-status"), 0);
+  assert.equal(await p.js(text, "footer.confirming .confirm-pill"), "Confirm");
+  assert.equal(await p.js(text, "footer.confirming .cancel-pill"), "Cancel");
+  assert.equal(await p.js(text, ".thread .a"), "Should I press Enter in Microsoft Teams? That sends it.");
+
+  // Confirm sends the yes as a new question, which is what lets the step through.
+  await p.click("footer .confirm-pill");
+  await p.wait("the yes", () => window.__harness.calls.some((c) => c.cmd === "ask_text" && c.args.question === "Yes, go ahead."));
+  // The run carries on in the next turn: the old question is settled, the new strip is live.
+  await p.js(async () => {
+    const e = (x) => window.__harness.emit("vellum://assistant", x);
+    await e({ kind: "start", question: "Yes, go ahead.", reminder: false, newThread: false });
+    await e({ kind: "tool", id: "t3", label: "Pressing Enter…", state: "running" });
+    await e({ kind: "operate", id: "t3", app: "Microsoft Teams", step: 4, max: 22, act: "key", label: "Pressing Enter", state: "acting" });
+  });
+  await p.wait("the run to carry on", () => document.querySelectorAll(".op-strip").length === 1 && !document.querySelector(".op-strip.held"));
+  assert.equal(await p.js(text, ".op-strip .op-lbl"), "Pressing Enter");
+  assert.equal(await p.js(text, ".turn.past .tools-pills li.asked .tool-lbl"), "Asked first");
+  assert.equal(await p.js(count, "footer.confirming"), 0);
+  assert.equal(await p.js(text, "footer .stop-btn"), "Stop");
+  await p.close();
+
+  const no = await b.open(`${H}?overlay=operate-confirm`, { width: 560, height: 460 });
+  await no.click("footer .cancel-pill");
+  await no.wait("the no", () => window.__harness.calls.some((c) => c.cmd === "ask_text" && c.args.question === "No, cancel that."));
+  assert.equal(await no.js(() => window.__harness.calls.filter((c) => c.cmd === "ask_text").length), 1);
+  await no.close();
+});
+
+check(28, "the screen cue is drawn on the control, its pill never covers it, and the layer costs nothing at rest", async (b) => {
+  const size = { width: 900, height: 600 };
+  // At rest the page holds no canvas memory and asks for no frames.
+  const idle = await b.open(`${H}?ink=idle`, size);
+  await idle.wait("the canvas to be given back", () => document.getElementById("ink").width === 0 && document.getElementById("ink").height === 0);
+  const before = await idle.js(frames);
+  await sleep(400);
+  assert.equal(await idle.js(frames), before, "no frames at rest");
+
+  // Where the pill goes, as arithmetic: whole on the display and clear of the control.
+  const bad = await idle.js(() => {
+    const { placePill, dockPill, meets, cueShape, keycaps, timesOf, glide } = window.__harness.inkcue;
+    const screen = { w: 900, h: 600 };
+    const pill = { w: 210, h: 28 };
+    const out = [];
+    const sides = {};
+    for (let x = -40; x <= 900; x += 47)
+      for (let y = -30; y <= 600; y += 31)
+        for (const [w, h] of [[14, 14], [120, 30], [400, 200], [60, 560], [860, 40]]) {
+          const target = { x, y, w, h };
+          const at = placePill(target, pill, screen, 8, 8);
+          sides[at.side] = (sides[at.side] ?? 0) + 1;
+          const box = { x: at.x, y: at.y, ...pill };
+          if (box.x < 8 || box.y < 8 || box.x + box.w > 892 || box.y + box.h > 592) out.push(["off the display", target, at]);
+          if (at.side !== "inside" && meets(box, target)) out.push(["over the control", target, at]);
+        }
+    const eq = (a, b, what) => JSON.stringify(a) === JSON.stringify(b) || out.push([what, a, b]);
+    // Above by default; below when the control is at the top; beside a tall one; inside only
+    // when the control leaves no room at all.
+    eq(placePill({ x: 300, y: 300, w: 120, h: 30 }, pill, screen, 8, 8), { x: 300, y: 264, side: "above" }, "above");
+    eq(placePill({ x: 2, y: 2, w: 40, h: 20 }, pill, screen, 8, 8), { x: 8, y: 30, side: "below" }, "below a control in the corner");
+    eq(placePill({ x: 860, y: 570, w: 36, h: 26 }, pill, screen, 8, 8), { x: 682, y: 534, side: "above" }, "kept on the display at the right edge");
+    eq(placePill({ x: 20, y: 4, w: 300, h: 590 }, pill, screen, 8, 8).side, "right", "right of a tall control");
+    eq(placePill({ x: 600, y: 4, w: 296, h: 590 }, pill, screen, 8, 8).side, "left", "left of a tall control at the right edge");
+    eq(placePill({ x: 0, y: 0, w: 900, h: 600 }, pill, screen, 8, 8).side, "inside", "inside a control that fills the display");
+    if (!["above", "below", "right", "left"].every((s) => sides[s] > 0)) out.push(["sides used", sides]);
+    // A step about the window: the pill at the window's foot, whole on the display even when
+    // the window is not.
+    eq(dockPill({ x: 100, y: 100, w: 600, h: 400 }, pill, screen, 26, 8), { x: 295, y: 446 }, "docked at the foot");
+    eq(dockPill({ x: 500, y: 300, w: 900, h: 700 }, pill, screen, 26, 8), { x: 682, y: 564 }, "docked on the display");
+    const win = { x: 60, y: 50, w: 780, h: 500 };
+    eq(cueShape("click", { x: 200, y: 200, w: 80, h: 30 }, win), "frame", "a control is framed");
+    eq(cueShape("click", { ...win }, win), "brackets", "the window itself is bracketed");
+    eq(cueShape("key", { ...win }, win), "brackets", "keys are the window's");
+    eq(cueShape("confirm", { ...win }, win), "frame", "a held step is always framed");
+    eq(keycaps("Ctrl+K Ctrl+S"), [["Ctrl", "K"], ["Ctrl", "S"]], "keycaps");
+    eq(keycaps("Ctrl++"), [["Ctrl", "+"]], "a plus that is the key");
+    eq(keycaps("Shift+F10"), [["Shift", "F10"]], "one combination");
+    eq([timesOf("Pressing Down × 5"), timesOf("Pressing Enter")], [5, 1], "times");
+    let peak = 0;
+    for (let i = 0; i <= 100; i++) peak = Math.max(peak, glide(i / 100));
+    if (Math.abs(glide(0)) > 1e-9 || Math.abs(glide(1) - 1) > 1e-9 || peak <= 1 || peak > 1.12) out.push(["glide", glide(0), glide(1), peak]);
+    return out.slice(0, 6);
+  });
+  assert.deepEqual(bad, [], "pill placement");
+  await idle.close();
+
+  // A click on a control at 240,220 (180 by 36): the frame, the point where the pointer lands,
+  // and the pill above it with the step's number in the main colour.
+  const p = await b.open(`${H}?ink=click&x=240&y=220&w=180&h=36`, size);
+  await p.wait("the step badge", (x, y) => {
+    const cv = document.getElementById("ink");
+    if (!cv.width) return false;
+    const d = cv.getContext("2d").getImageData(x, y, 1, 1).data;
+    return d[3] > 230 && d[2] > 180 && d[0] < 180;
+  }, 241, 192);
+  // The font's arrival redraws the layer once; measure after it.
+  await p.js(() => document.fonts.ready.then(() => true));
+  await sleep(260);
+  const edge = await p.js(inkPixel, 236, 238);
+  assert.ok(edge[3] > 200, `the frame's left edge is drawn (${edge})`);
+  const point = await p.js(inkPixel, 330, 238);
+  assert.ok(point[0] > 235 && point[1] > 235 && point[2] > 235 && point[3] > 235, `a pearl point where the pointer lands (${point})`);
+  const plate = await p.js(inkPixel, 300, 181);
+  assert.ok(plate[3] > 230 && plate[0] < 40 && plate[1] < 40 && plate[2] < 45, `the pill is a dark plate (${plate})`);
+  const inside = await p.js(inkPixel, 270, 238);
+  assert.ok(inside[3] < 40, `the control itself stays readable under a faint wash (${inside})`);
+  // It has arrived: it stands as drawn, with no frames, until its fade.
+  const standing = await p.js(frames);
+  await sleep(500);
+  assert.equal(await p.js(frames), standing, "no frames while a cue stands");
+  assert.ok((await p.js(inkPixel, 236, 238))[3] > 200, "and it is still up");
+  // Then it fades and the canvas is given back.
+  await p.wait("the canvas to be given back after the cue", () => document.getElementById("ink").width === 0 && document.getElementById("ink").height === 0);
+  const after = await p.js(frames);
+  await sleep(300);
+  assert.equal(await p.js(frames), after, "no frames once it has gone");
+
+  // A finished run: the frame leaves and "Done" stands where the pill was, then nothing.
+  await p.js((cue) => window.__harness.emit("vellum://ink", cue), { kind: "focus", act: "click", x: 240, y: 220, w: 180, h: 36, px: 330, py: 238, label: "Clicking “Send”", step: 3, hold: false, win: [60, 50, 780, 500] });
+  await p.wait("the cue again", (x, y) => (document.getElementById("ink").width ? document.getElementById("ink").getContext("2d").getImageData(x, y, 1, 1).data[3] > 200 : false), 236, 238);
+  await p.js(() => window.__harness.emit("vellum://ink", { kind: "focus-end", ok: true }));
+  await p.wait("the frame to leave while Done stands", () => {
+    const cv = document.getElementById("ink");
+    if (!cv.width) return false;
+    const g = cv.getContext("2d");
+    return g.getImageData(236, 238, 1, 1).data[3] === 0 && g.getImageData(238, 181, 1, 1).data[3] > 230;
+  });
+  await p.wait("the canvas to be given back after Done", () => document.getElementById("ink").width === 0);
+  await p.close();
+
+  // A control in the corner of the display: the pill goes below it, never over it.
+  const corner = await b.open(`${H}?ink=hover&x=2&y=2&w=40&h=20`, size);
+  await corner.wait("the corner cue's pill", () => {
+    const cv = document.getElementById("ink");
+    return cv.width ? cv.getContext("2d").getImageData(60, 53, 1, 1).data[3] > 230 : false;
+  });
+  const covered = await corner.js(() => {
+    const d = document.getElementById("ink").getContext("2d").getImageData(2, 2, 40, 20).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && d[i] < 40 && d[i + 1] < 40 && d[i + 2] < 45) n++;
+    return n;
+  });
+  assert.equal(covered, 0, "no part of the dark pill lies over a small control");
+  await corner.close();
+
+  // Held for a yes: amber, drawn once, kept up with no frames until it is let go.
+  const held = await b.open(`${H}?ink=confirm&x=240&y=220&w=180&h=36`, size);
+  await held.wait("the amber frame", () => {
+    const cv = document.getElementById("ink");
+    if (!cv.width) return false;
+    const d = cv.getContext("2d").getImageData(330, 216, 1, 1).data;
+    return d[3] > 230 && d[0] > 200 && d[1] > 150 && d[2] < 170;
+  });
+  await held.js(() => document.fonts.ready.then(() => true));
+  await sleep(320);
+  const holding = await held.js(frames);
+  await sleep(2300);
+  assert.equal(await held.js(frames), holding, "a held cue asks for no frames");
+  const still = await held.js(inkPixel, 330, 216);
+  assert.ok(still && still[3] > 230 && still[0] > 200 && still[2] < 170, `and stays up in amber past a cue's usual time (${still})`);
+  await held.js(() => window.__harness.emit("vellum://ink", { kind: "focus-end", ok: false }));
+  await held.wait("the canvas to be given back once it is let go", () => document.getElementById("ink").width === 0);
+  await held.close();
+
+  // Reduced motion: no pulse; a still ring marks the click instead.
+  const calm = await b.open(`${H}?ink=click&x=240&y=220&w=180&h=36&calm`, size);
+  await calm.wait("the still ring", () => {
+    const cv = document.getElementById("ink");
+    return cv.width ? cv.getContext("2d").getImageData(319, 238, 1, 1).data[3] > 200 : false;
+  });
+  // A pulse would have passed this spot and gone; the ring stays while the cue stands.
+  await sleep(450);
+  assert.ok((await calm.js(inkPixel, 319, 238))[3] > 200, "the ring stands, it does not pulse");
+  await calm.close();
+});
+
 // ---------------------------------------------------------------- run
 const want = process.argv.slice(2).map(Number);
 const todo = checks.filter((c) => !want.length || want.includes(c.n));

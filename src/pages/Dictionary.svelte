@@ -1,7 +1,7 @@
 <script lang="ts">
   import { store } from "../lib/store.svelte";
   import { api, uid, type BuiltinGroup, type BuiltinTerm } from "../lib/api";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { drawer, row } from "../lib/drawer";
   import { isCalm } from "../lib/motion";
   import Segmented from "../components/Segmented.svelte";
@@ -26,6 +26,13 @@
     );
   }
 
+  let {
+    prefill = null,
+  }: {
+    /** A misheard phrase passed from History's "Teach spelling" action. */
+    prefill?: { heard: string; at: number } | null;
+  } = $props();
+
   let tab = $state<"words" | "snippets">("words");
   let term = $state("");
   let heard = $state("");
@@ -41,6 +48,19 @@
   let termInput: HTMLInputElement | undefined = $state();
   onMount(() => {
     api.builtinTerms().then((g) => (groups = g)).catch(() => {});
+  });
+  $effect(() => {
+    if (!prefill) return;
+    const phrase = prefill.heard.trim();
+    void prefill.at;
+    if (!phrase) return;
+    tab = "words";
+    heard = phrase;
+    term = "";
+    tick().then(() => {
+      document.getElementById("page")?.scrollTo({ top: 0 });
+      termInput?.focus({ preventScroll: true });
+    });
   });
   type Found = BuiltinTerm & { group: string };
   const all = $derived<Found[]>(groups.flatMap((g) => g.terms.map((t) => ({ ...t, group: g.name }))));

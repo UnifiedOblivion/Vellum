@@ -32,14 +32,24 @@ const H = {
   /** What pending.rs does on a way out: every waiting delete is carried out, and (unless
    *  `tell` is false, to stage the moment before the page has heard) the page is told which. */
   wayOut: (_tell = true): void => {},
+  /** Animation frames asked for since the page loaded (counted for ?ink= only): a page at rest
+   *  asks for none. */
+  frames: 0,
+  /** The ink layer's cue arithmetic (src/lib/inkcue.ts), set for ?ink= only. */
+  inkcue: null as null | typeof import("../src/lib/inkcue"),
   emit,
 };
 (window as unknown as { __harness: typeof H }).__harness = H;
 const unwait = (kind: string, id: unknown) => (H.waiting = H.waiting.filter((w) => !(w.kind === kind && w.id === id)));
-if (q.has("undo")) {
+if (q.has("undo") || q.has("followup")) {
   const real = window.setTimeout.bind(window);
-  const short = Number(q.get("undo"));
-  window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) => real(fn, ms === 6000 ? short : ms, ...rest)) as typeof window.setTimeout;
+  const shortUndo = q.has("undo") ? Number(q.get("undo")) : null;
+  const shortFollowup = q.has("followup") ? Number(q.get("followup")) : null;
+  window.setTimeout = ((fn: TimerHandler, ms?: number, ...rest: unknown[]) => {
+    if (shortUndo !== null && ms === 6000) return real(fn, shortUndo, ...rest);
+    if (shortFollowup !== null && ms === 60000) return real(fn, shortFollowup, ...rest);
+    return real(fn, ms, ...rest);
+  }) as typeof window.setTimeout;
 }
 
 const hotkey = (...keys: string[]) => ({ keys });
@@ -87,7 +97,8 @@ const settings = {
   launchAtLogin: true,
   overlayPosition: q.get("pos") === "top" || q.has("top") ? "topCenter" : "bottomCenter",
   pillStyle: (q.get("style") as "dock" | "compact" | "minimal") || "dock",
-  answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || "withPill",
+  answersPosition: (q.get("answersPos") as "withPill" | "leftEdge" | "rightEdge" | "hidden") || (q.get("pill") === "answers" ? "withPill" : "leftEdge"),
+  edgeSliver: q.get("edgeSliver") !== "0",
   assistantPosition: (q.get("assistantPos") as "withPill" | "topCenter" | "bottomCenter") || "withPill",
   voiceVisual: (q.get("visual") as "aurora" | "bars" | "halftone") || "aurora",
   notchSurface: (q.get("surface") as "atmospheric" | "obsidian") || "atmospheric",
@@ -116,6 +127,7 @@ const settings = {
   assistantDuck: true,
   assistantMemory: true,
   assistantAutoMemory: true,
+  assistantDictationMemory: false,
   alarmVolume: 0.8,
   connectors: [],
   mailAccounts: [],
@@ -398,9 +410,9 @@ const P5 = {
     { id: "hexgrad/kokoro-82m", name: "Kokoro 82M", provider: "Hexgrad", voices: ["af_heart", "am_adam", "bf_emma"], speed: [0.5, 2], pricePerChar: 0.0000006, billsOutput: false, recommended: false, note: "Starts in about 0.9 s" },
   ],
   facts: [
-    { id: 1, text: "My manager is Maya Okafor; she prefers short bullet updates.", created: ago(240), locked: true, learned: false },
-    { id: 2, text: "I work on Vellum, a Windows dictation app, mostly in Rust and Svelte.", created: ago(120), locked: false, learned: true },
-    { id: 3, text: "Answers about the weather should use Celsius.", created: ago(30), locked: false, learned: true },
+    { id: 1, text: "My manager is Maya Okafor; she prefers short bullet updates.", created: ago(240), locked: true, learned: false, kind: "person", source: "", uses: 4 },
+    { id: 2, text: "I work on Vellum, a Windows dictation app, mostly in Rust and Svelte.", created: ago(120), locked: false, learned: true, kind: "work", source: "ask", uses: 2 },
+    { id: 3, text: "Answers about the weather should use Celsius.", created: ago(30), locked: false, learned: true, kind: "preference", source: "ask", uses: 1 },
   ],
   reminders: [
     { id: 1, due: at(1, 7), text: "", timer: false, repeat: "weekdays", kind: "alarm", paused: false, missed: "", done: false },
@@ -582,9 +594,66 @@ function mailStatusFor(a: { id: string; preset: string; email: string; imapHost:
 function allMailStatuses() {
   return (settings.mailAccounts as { id: string; preset: string; email: string; imapHost: string; smtpHost: string; enabled: boolean }[]).map(mailStatusFor);
 }
-function phase5(cmd: string): unknown {
+const memFacts = demo ? structuredClone(P5.facts) : [];
+let nextFactId = 100;
+const memUndoLog = new Map<number, { op: "added" | "updated" | "forgot"; id: number; prev?: (typeof P5.facts)[number] }>();
+function memoryCmd(cmd: string, args: Args): unknown {
+  if (cmd === "memory_list") return structuredClone(memFacts);
+  if (cmd === "memory_add") {
+    const text = String(args.text ?? "").trim();
+    if (!text) return null;
+    const f = { id: ++nextFactId, text, created: new Date().toISOString(), locked: false, learned: false, kind: "", source: "", uses: 0 };
+    memFacts.push(f);
+    return structuredClone(f);
+  }
+  if (cmd === "memory_update") {
+    const f = memFacts.find((x) => x.id === Number(args.id));
+    if (f) {
+      f.text = String(args.text ?? f.text).trim();
+      f.learned = false;
+    }
+    return null;
+  }
+  if (cmd === "memory_lock") {
+    const f = memFacts.find((x) => x.id === Number(args.id));
+    if (f) f.locked = !!args.locked;
+    return null;
+  }
+  if (cmd === "memory_keep") {
+    const f = memFacts.find((x) => x.id === Number(args.id));
+    if (f) f.learned = false;
+    return null;
+  }
+  if (cmd === "memory_delete") {
+    const idx = memFacts.findIndex((x) => x.id === Number(args.id));
+    if (idx >= 0) memFacts.splice(idx, 1);
+    return null;
+  }
+  if (cmd === "memory_clear") {
+    memFacts.length = 0;
+    return null;
+  }
+  if (cmd === "memory_undo") {
+    const cid = Number(args.changeId ?? args.change_id ?? 0);
+    const entry = memUndoLog.get(cid);
+    if (!entry) return false;
+    memUndoLog.delete(cid);
+    if (entry.op === "added") {
+      const idx = memFacts.findIndex((x) => x.id === entry.id);
+      if (idx >= 0) memFacts.splice(idx, 1);
+    } else if (entry.prev) {
+      const idx = memFacts.findIndex((x) => x.id === entry.id);
+      if (idx >= 0) memFacts[idx] = entry.prev;
+      else memFacts.push(entry.prev);
+    }
+    return true;
+  }
+  return undefined;
+}
+function phase5(cmd: string, args: Args): unknown {
+  const mem = memoryCmd(cmd, args);
+  if (mem !== undefined) return mem;
   if (cmd === "speech_models") return P5.models;
-  if (cmd === "memory_list") return P5.facts;
   if (cmd === "reminders_list") return P5.reminders;
   if (cmd === "connectors_status") return P5.status;
   if (cmd === "builtin_terms") return P5.builtin;
@@ -915,7 +984,7 @@ function answer(cmd: string, args: Args): unknown {
     }
     const act = activityMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (act !== undefined) return act;
-    const p5 = demo ? phase5(cmd) : undefined;
+    const p5 = demo ? phase5(cmd, args) : memoryCmd(cmd, args);
     if (p5 !== undefined) return p5;
     if (cmd === "get_settings") return structuredClone(settings);
     if (cmd === "save_settings") {
@@ -1036,10 +1105,85 @@ function answer(cmd: string, args: Args): unknown {
   }
 }
 
+// ?ink=click|double|right|hover|type|key|scroll|window|confirm: the screen cue app control draws
+// for one step, over a stand-in desktop (light on the left, dark on the right). &x, &y, &w and
+// &h place the control, &label, &keys and &dir set its words, and ?calm is reduced motion.
+// ?ink=run walks a whole run: the window, a click, typing, keys, a held step, then Done.
+// ?ink=idle draws nothing. Later cues can be sent with __harness.emit("vellum://ink", …).
+const inkMode = q.get("ink");
 // ?overlay=dictate|command|ask (listening), plus &phase=processing|done|cancelled|error, or
 // ?overlay=answer for the assistant's card mid-answer.
 const overlayMode = q.get("overlay");
-if (overlayMode) {
+if (inkMode) {
+  const desk = document.createElement("div");
+  const bg = q.get("bg");
+  const fill = bg === "dark" ? "#0d0d10" : bg === "light" ? "#f7f7f8" : "linear-gradient(90deg,#f7f7f8 0 50%,#101012 50%)";
+  desk.style.cssText = `position:fixed;inset:0;z-index:-1;background:${fill}`;
+  const canvas = document.createElement("canvas");
+  canvas.id = "ink";
+  canvas.style.cssText = "display:block;width:100vw;height:100vh";
+  document.body.style.cssText = "margin:0;height:100vh;overflow:hidden;background:transparent";
+  document.body.replaceChildren(desk, canvas);
+  const nextFrame = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => {
+    H.frames += 1;
+    return nextFrame(cb);
+  };
+  H.inkcue = await import("../src/lib/inkcue");
+  await import("../src/ink");
+  const num = (k: string, d: number) => (q.has(k) ? Number(q.get(k)) : d);
+  // The ink layer works in physical pixels: the stand-in "display" is this window.
+  const dpr = window.devicePixelRatio || 1;
+  const px = (v: number) => Math.round(v * dpr);
+  const win: [number, number, number, number] = [px(60), px(50), px(innerWidth - 120), px(innerHeight - 100)];
+  const cue = (act: string, r: [number, number, number, number], label: string, step: number, extra: Record<string, unknown> = {}) =>
+    emit("vellum://ink", { kind: "focus", act, x: px(r[0]), y: px(r[1]), w: px(r[2]), h: px(r[3]), label, step, hold: false, win, ...extra });
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  setTimeout(async () => {
+    if (inkMode === "idle") return;
+    const whole: [number, number, number, number] = [60, 50, innerWidth - 120, innerHeight - 100];
+    if (inkMode === "run") {
+      const send: [number, number, number, number] = [innerWidth - 220, innerHeight - 150, 96, 34];
+      const box: [number, number, number, number] = [200, innerHeight - 150, innerWidth - 440, 34];
+      await cue("window", whole, "Working in Mail", 0);
+      await pause(900);
+      await cue("click", [200, 120, 150, 30], "Clicking “New message”", 1, { px: px(275), py: px(135) });
+      await pause(900);
+      await cue("type", box, "Typing in “Message”", 2);
+      await pause(900);
+      await cue("key", whole, "Pressing Ctrl+K Ctrl+S", 3, { keys: "Ctrl+K Ctrl+S" });
+      await pause(900);
+      await cue("confirm", send, "Waiting for your yes: clicking “Send”", 4, { hold: true });
+      await pause(1600);
+      await cue("click", send, "Clicking “Send”", 4, { px: px(send[0] + 48), py: px(send[1] + 17) });
+      await pause(700);
+      await emit("vellum://ink", { kind: "focus-end", ok: true });
+      return;
+    }
+    const windowed = inkMode === "key" || inkMode === "window";
+    const r: [number, number, number, number] = windowed ? whole : [num("x", 240), num("y", 220), num("w", 180), num("h", 36)];
+    const words: Record<string, string> = {
+      click: "Clicking “Send”",
+      double: "Double-clicking “report.docx”",
+      right: "Right-clicking “notes.txt”",
+      hover: "Pointing at “File”",
+      type: "Typing in “Search”",
+      key: "Pressing Ctrl+K Ctrl+S",
+      scroll: "Scrolling down",
+      window: "Working in Notepad",
+      confirm: "Waiting for your yes: clicking “Send”",
+    };
+    const extra: Record<string, unknown> = {};
+    if (inkMode === "click" || inkMode === "double" || inkMode === "right" || inkMode === "hover") {
+      extra.px = px(r[0] + r[2] / 2);
+      extra.py = px(r[1] + r[3] / 2);
+    }
+    if (inkMode === "key") extra.keys = q.get("keys") ?? "Ctrl+K Ctrl+S";
+    if (inkMode === "scroll") extra.dir = q.get("dir") ?? "down";
+    if (inkMode === "confirm") extra.hold = true;
+    await cue(inkMode, r, q.get("label") ?? words[inkMode] ?? "", num("step", inkMode === "window" ? 0 : 3), extra);
+  }, 300);
+} else if (overlayMode) {
   const host = document.createElement("div");
   host.id = "overlay";
   // The overlay window is transparent over whatever app is open: stand in a desktop behind it,
@@ -1090,6 +1234,25 @@ if (overlayMode) {
       await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Checking Google Calendar", state: "running" });
       return;
     }
+    if (overlayMode === "answer-memory") {
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", turn: 41, question: "We moved to Toronto last month — what's the weather like tomorrow?", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: 'Searching "Toronto weather tomorrow"', state: "ok" });
+      await emit("vellum://assistant", {
+        kind: "delta",
+        text: "Tomorrow in Toronto: crisp and mostly sunny, high of 11°C with light winds.",
+      });
+      await emit("vellum://assistant", { kind: "done" });
+      const added = { id: 99, text: "The user lives in Toronto.", created: new Date().toISOString(), locked: false, learned: true, kind: "place", source: "ask", uses: 1 };
+      memFacts.push(added);
+      memUndoLog.set(701, { op: "added", id: added.id });
+      await emit("vellum://assistant", {
+        kind: "memory",
+        turn: 41,
+        changes: [{ changeId: 701, op: "added", id: added.id, text: added.text }],
+      });
+      return;
+    }
     if (overlayMode === "answer") {
       await state("answer", "ask");
       await emit("vellum://assistant", { kind: "start", question: "What's on my calendar tomorrow afternoon?", reminder: false, newThread: true });
@@ -1099,6 +1262,49 @@ if (overlayMode) {
         text: "Two things after lunch: the design review with Priya at 2:00, then a dentist appointment at 4:30. You're free from 3:00 to 4:15.",
       });
       await emit("vellum://assistant", { kind: "speaking", on: true });
+      return;
+    }
+    // ?overlay=operate: app control at work in another app (&step=N, &act=click|type|key|scroll|…,
+    // &stage=reading for the first look). ?overlay=operate-confirm: a step held for the user's
+    // yes; Confirm and Cancel send their answer as a new question (ask_text, in __harness.calls).
+    if (overlayMode === "operate" || overlayMode === "operate-confirm") {
+      const app = q.get("app") ?? "Microsoft Teams";
+      const held = overlayMode === "operate-confirm";
+      await state("answer", "ask");
+      await emit("vellum://assistant", { kind: "start", question: "Tell Maya in Teams that I'm running ten minutes late.", reminder: false, newThread: true });
+      await emit("vellum://assistant", { kind: "tool", id: "t1", label: `Opened ${app}`, state: "ok" });
+      if (held) {
+        await emit("vellum://assistant", { kind: "tool", id: "t2", label: "Waiting for confirmation", state: "ask" });
+        await emit("vellum://assistant", { kind: "operate", id: "t2", app, step: 4, max: 22, act: "key", label: "Pressing Enter", state: "confirm" });
+        await emit("vellum://assistant", { kind: "delta", text: `Should I press Enter in ${app}? That sends it.` });
+        await emit("vellum://assistant", { kind: "done" });
+        return;
+      }
+      const reading = q.get("stage") === "reading";
+      const act = q.get("act") ?? "type";
+      const lines: Record<string, string> = {
+        click: "Clicking “New chat”",
+        double: "Double-clicking “Maya Okafor”",
+        right: "Right-clicking “Maya Okafor”",
+        hover: "Pointing at “Chat”",
+        type: "Typing in “Type a message”",
+        key: "Pressing Ctrl+N",
+        scroll: "Scrolling down",
+        window: `Switching to ${app}`,
+        wait: "Waiting",
+      };
+      const label = reading ? `Reading ${app}` : (q.get("label") ?? lines[act] ?? "Working");
+      await emit("vellum://assistant", { kind: "tool", id: "t2", label: `${label}…`, state: "running" });
+      await emit("vellum://assistant", {
+        kind: "operate",
+        id: "t2",
+        app,
+        step: Number(q.get("step") ?? (reading ? 1 : 3)),
+        max: 22,
+        act: reading ? "read" : act,
+        label,
+        state: reading ? "reading" : "acting",
+      });
       return;
     }
     // ?overlay=confirmed: a held action, then the follow-up turn that confirms it.
@@ -1124,7 +1330,7 @@ if (overlayMode) {
       if (pill === "ready" || pill === "answers") await emit("vellum://pill-hover", true);
       if (pill === "answers") {
         setTimeout(() => {
-          document.querySelector<HTMLButtonElement>(".ans-trigger")?.click();
+          document.querySelector<HTMLButtonElement>(".ans-trigger, .notch-ans-btn")?.click();
           if (q.has("read")) {
             setTimeout(() => document.querySelector<HTMLButtonElement>(".ans-open")?.click(), 120);
           }
