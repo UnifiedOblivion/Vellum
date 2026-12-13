@@ -2,6 +2,15 @@
 
 All notable changes to Vellum are documented in this file.
 
+## v0.6.1
+
+Protects Windows startup and in-app updates from development and Cargo build-tree binaries, preventing broken dev overlays and console windows after a reboot.
+
+### What was fixed
+
+- **Windows startup protection (`settings.rs`, `lib.rs`):** Development builds (`tauri::is_dev()` / debug builds) and unbundled binaries launched directly from a Cargo `target\` directory no longer register or modify the `Start with Windows` registry entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Vellum`). Running a dev copy can no longer hijack Windows login startup with a debug binary that opens a console window and fails to reach Vite (`ERR_CONNECTION_REFUSED`) on reboot. Installed and portable release builds continue to manage startup normally with zero added idle overhead.
+- **In-app updater guard for dev builds (`update.rs`):** Background and manual update checks stay disabled in development and Cargo build-tree binaries so dev runs never poll GitHub, consume `update-pending.json` meant for the installed app, or launch the installer over the installed copy.
+
 ## v0.6.0
 
 Refined macOS-style hardware notch widgets and multi-monitor screen-edge Assistant sidebar, reliable automatic memory with inline undo, dramatically upgraded PC and in-app assistant automation with on-screen step cues, smoother extended transitions, and deep CPU/RAM optimizations.

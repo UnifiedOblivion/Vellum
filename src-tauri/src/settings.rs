@@ -839,6 +839,38 @@ pub fn is_portable() -> bool {
     portable_data_dir().is_some()
 }
 
+/// True when `exe` sits inside a Cargo build output directory (`<target>/<profile>/<bin>` or
+/// `<target>/<triple>/<profile>/<bin>`). Binaries launched straight from a repo's `target\`
+/// tree must never register themselves in Windows startup or run the in-app updater.
+pub(crate) fn is_cargo_target_exe(exe: &std::path::Path) -> bool {
+    let Some(exe_dir) = exe.parent() else { return false };
+    if exe_dir.join(".cargo-lock").is_file() {
+        return true;
+    }
+    let target_candidates = [exe_dir.parent(), exe_dir.parent().and_then(std::path::Path::parent)];
+    target_candidates.into_iter().flatten().any(|dir| {
+        dir.join(".rustc_info.json").is_file()
+            || (dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("target"))
+                && dir.parent().is_some_and(|p| p.join("Cargo.toml").is_file()))
+    })
+}
+
+/// True when this process is a development or Cargo build-tree binary rather than an installed
+/// or portable release copy:
+/// - `tauri::is_dev()` (`!custom-protocol`): WebViews load `devUrl` (`http://localhost:1427`),
+///   which fails with `ERR_CONNECTION_REFUSED` if Windows launches it at login without Vite;
+/// - `cfg!(debug_assertions)`: Windows debug builds omit `windows_subsystem = "windows"`,
+///   opening a console window at login and echoing logs to stderr;
+/// - `is_cargo_target_exe(...)`: launched directly from Cargo's `target\` directory instead of
+///   an installed or extracted portable folder.
+pub(crate) fn is_dev_binary() -> bool {
+    if tauri::is_dev() || cfg!(debug_assertions) {
+        return true;
+    }
+    static IN_TARGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN_TARGET.get_or_init(|| std::env::current_exe().ok().is_some_and(|p| is_cargo_target_exe(&p)))
+}
+
 /// Dedicated WebView2 user-data directory for portable mode (`<exe_dir>\data\webview`), or `None`
 /// for normal installs (which use WebView2's default `%LOCALAPPDATA%` location).
 pub fn webview_data_dir() -> Option<PathBuf> {
@@ -1238,6 +1270,50 @@ mod tests {
 
         std::fs::create_dir_all(root.join("data")).unwrap();
         assert_eq!(portable_dir_in(&root), Some(root.join("data")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cargo_target_exe_detection_matches_build_trees_and_ignores_installs() {
+        let root = std::env::temp_dir().join(format!("vellum-target-exe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Installed or extracted portable copy: never treated as a Cargo build tree.
+        let installed = root.join("AppData").join("Local").join("Vellum").join("vellum.exe");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        assert!(!is_cargo_target_exe(&installed));
+
+        // Folder literally named "target" without Cargo markers or sibling Cargo.toml: safe.
+        let benign_target = root.join("tools").join("target").join("Vellum").join("vellum.exe");
+        std::fs::create_dir_all(benign_target.parent().unwrap()).unwrap();
+        assert!(!is_cargo_target_exe(&benign_target));
+
+        // Standard Cargo layout: <crate>/Cargo.toml + <crate>/target/release/vellum.exe
+        let crate_dir = root.join("repo").join("src-tauri");
+        let release_exe = crate_dir.join("target").join("release").join("vellum.exe");
+        std::fs::create_dir_all(release_exe.parent().unwrap()).unwrap();
+        std::fs::write(crate_dir.join("Cargo.toml"), b"[package]\nname = \"vellum\"\n").unwrap();
+        assert!(is_cargo_target_exe(&release_exe));
+
+        // Target-triple layout: <crate>/target/x86_64-pc-windows-msvc/release/vellum.exe
+        let triple_exe = crate_dir.join("target").join("x86_64-pc-windows-msvc").join("release").join("vellum.exe");
+        std::fs::create_dir_all(triple_exe.parent().unwrap()).unwrap();
+        assert!(is_cargo_target_exe(&triple_exe));
+
+        // Custom CARGO_TARGET_DIR with `.rustc_info.json` and no adjacent Cargo.toml.
+        let custom_target = root.join("cargo-out");
+        let custom_exe = custom_target.join("release").join("vellum.exe");
+        std::fs::create_dir_all(custom_exe.parent().unwrap()).unwrap();
+        std::fs::write(custom_target.join(".rustc_info.json"), b"{}").unwrap();
+        assert!(is_cargo_target_exe(&custom_exe));
+
+        // Profile dir carrying `.cargo-lock` directly next to the binary.
+        let lock_dir = root.join("custom-profile");
+        let lock_exe = lock_dir.join("vellum.exe");
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        std::fs::write(lock_dir.join(".cargo-lock"), b"").unwrap();
+        assert!(is_cargo_target_exe(&lock_exe));
 
         let _ = std::fs::remove_dir_all(&root);
     }

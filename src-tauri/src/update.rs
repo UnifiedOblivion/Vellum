@@ -212,11 +212,25 @@ fn publish(app: &AppHandle) {
     let _ = app.emit_to("main", "vellum://update", s);
 }
 
+/// Pure check for build modes where the in-app updater must stay inactive (sandbox, portable, or
+/// development / Cargo build-tree binaries).
+fn update_disabled_reason(sandbox_system: bool, portable: bool, dev_binary: bool) -> Option<&'static str> {
+    if !sandbox_system {
+        Some("Updates are off in a sandbox build.")
+    } else if portable {
+        Some("Portable builds update by replacing Vellum.exe from GitHub Releases (keep your data folder).")
+    } else if dev_binary {
+        Some("Updates are off in a development build.")
+    } else {
+        None
+    }
+}
+
 /// Called once from setup: notes an update that just installed, then checks in the background.
 /// Returns true when this launch follows an update, so the main window opens even if the
 /// installer restarted Vellum with `--background`.
 pub fn start(app: &AppHandle) -> bool {
-    if !crate::sandbox::system() || crate::settings::is_portable() {
+    if update_disabled_reason(crate::sandbox::system(), crate::settings::is_portable(), crate::settings::is_dev_binary()).is_some() {
         return false;
     }
     let current = app.package_info().version.to_string();
@@ -281,11 +295,8 @@ fn show_tray(app: &AppHandle, visible: bool) {
 }
 
 async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
-    if !crate::sandbox::system() {
-        return Err("Updates are off in a sandbox build.".into());
-    }
-    if crate::settings::is_portable() {
-        return Err("Portable builds update by replacing Vellum.exe from GitHub Releases (keep your data folder).".into());
+    if let Some(reason) = update_disabled_reason(crate::sandbox::system(), crate::settings::is_portable(), crate::settings::is_dev_binary()) {
+        return Err(reason.into());
     }
     // Mid-install, a check could swap the release out from under the download.
     if INSTALLING.load(Ordering::Acquire) {
@@ -543,5 +554,15 @@ mod tests {
         write_declined_to(&path, "0.3.2").unwrap();
         assert_eq!(read_declined_from(&path).as_deref(), Some("0.3.2"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn updater_stays_off_in_sandbox_portable_and_dev_builds() {
+        assert_eq!(update_disabled_reason(true, false, false), None);
+        assert_eq!(update_disabled_reason(false, false, false), Some("Updates are off in a sandbox build."));
+        assert!(update_disabled_reason(true, true, false).unwrap().contains("Portable builds"));
+        assert_eq!(update_disabled_reason(true, false, true), Some("Updates are off in a development build."));
+        assert_eq!(update_disabled_reason(false, true, true), Some("Updates are off in a sandbox build."));
+        assert!(update_disabled_reason(true, true, true).unwrap().contains("Portable builds"));
     }
 }

@@ -319,10 +319,21 @@ pub(crate) async fn edit_settings(app: &AppHandle, state: &Arc<AppState>, edit: 
     Ok(next)
 }
 
+/// Pure decision for whether this process may touch Windows' `Start with Windows` Run entry.
+/// Sandbox builds, `tauri dev`/debug binaries, and unbundled Cargo `target\` builds stay off it so
+/// running a dev copy can never overwrite the installed app's startup path.
+fn autostart_allowed(sandbox_system: bool, dev_binary: bool) -> bool {
+    sandbox_system && !dev_binary
+}
+
+fn can_manage_autostart() -> bool {
+    autostart_allowed(sandbox::system(), settings::is_dev_binary())
+}
+
 async fn save_settings_locked(app: &AppHandle, state: &Arc<AppState>, settings: Settings) -> Result<(), String> {
     let prev = state.settings();
     let onboarded_now = !prev.onboarded && settings.onboarded;
-    let login = (prev.launch_at_login != settings.launch_at_login && sandbox::system()).then_some(settings.launch_at_login);
+    let login = (prev.launch_at_login != settings.launch_at_login && can_manage_autostart()).then_some(settings.launch_at_login);
     let (h, to_disk) = (app.clone(), settings.clone());
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         settings::save(&to_disk).map_err(|e| e.to_string())?;
@@ -1420,8 +1431,12 @@ pub fn run() {
             sounds::preload();
             sounds::set_enabled(settings.sounds);
             apply_bindings(&settings);
-            if settings.launch_at_login && sandbox::system() {
-                let _ = handle.autolaunch().enable();
+            if settings.launch_at_login {
+                if can_manage_autostart() {
+                    let _ = handle.autolaunch().enable();
+                } else if sandbox::system() && settings::is_dev_binary() {
+                    log::info!("autostart: skipped in development build");
+                }
             }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             pill::set_sender(tx.clone());
@@ -1491,5 +1506,13 @@ mod tests {
         assert_eq!(tray_tooltip(&keys(&["Ctrl", "Win"])), "Vellum — hold Ctrl+Win to dictate");
         assert_eq!(tray_tooltip(&keys(&["Alt", "F9"])), "Vellum — hold Alt+F9 to dictate");
         assert_eq!(tray_tooltip(&[]), "Vellum");
+    }
+
+    #[test]
+    fn autostart_is_only_allowed_in_non_sandbox_release_installs() {
+        assert!(autostart_allowed(true, false));
+        assert!(!autostart_allowed(true, true));
+        assert!(!autostart_allowed(false, false));
+        assert!(!autostart_allowed(false, true));
     }
 }
